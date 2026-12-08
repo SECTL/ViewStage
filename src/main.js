@@ -592,6 +592,9 @@ let strokeQuadTree = null;
 let state = {
     drawMode: 'move',
     isDrawing: false,
+    // 当前笔画所属指针 ID：多点触控下只允许该指针续写/收笔，
+    // 避免第二根手指或手掌落地时把坐标混入同一笔（#15）
+    strokePointerId: null,
     isDragging: false,
     isScaling: false,
     isZooming: false,         // 双指缩放进行中，用于延迟 tile/overlay 更新
@@ -1559,17 +1562,40 @@ function main_handle_resize() {
     resizeTimeout = setTimeout(() => {
         resizeTimeout = null;
         const container = dom.canvasContainer;
-    const newScreenW = Math.max(1, container.clientWidth);
-    const newScreenH = Math.max(1, container.clientHeight);
-        
+        if (!container) return;
+        const newScreenW = container.clientWidth;
+        const newScreenH = container.clientHeight;
+
+        // 窗口最小化 / 隐藏时容器会退化为 0×0（或被钳到 1），此处若照常重建，
+        // 画布会被压成 2×2 并丢失比例；恢复时又不一定有新的 resize 事件，
+        // 于是后续拍照/清屏/滑动都按错误比例布局（#15-3）。
+        if (newScreenW <= 1 || newScreenH <= 1) return;
+
         if (newScreenW !== DRAW_CONFIG.screenW || newScreenH !== DRAW_CONFIG.screenH) {
             main_update_canvas_size(newScreenW, newScreenH);
         }
     }, 150);
 }
 
+/**
+ * 窗口从最小化/隐藏恢复后主动补一次布局。
+ * WebView2 在恢复时并不保证再派发 resize，若最小化期间画布尺寸被改坏，
+ * 这里按当前容器真实尺寸重建，避免比例错乱、拍不到画面边缘（#15-3）。
+ */
+async function main_force_relayout_if_needed() {
+    if (!dom.canvasContainer) return;
+    main_delete_cached_rect();
+    const w = dom.canvasContainer.clientWidth;
+    const h = dom.canvasContainer.clientHeight;
+    if (w <= 1 || h <= 1) return;
+    if (w === DRAW_CONFIG.screenW && h === DRAW_CONFIG.screenH) return;
+    await main_update_canvas_size(w, h);
+}
+
 // 调整画布大小
 async function main_update_canvas_size(newScreenW, newScreenH) {
+    // 防御：最小化时容器尺寸为 0，按此重建会把画布压成 2×2（#15-3）
+    if (!(newScreenW > 1) || !(newScreenH > 1)) return;
     const oldScale = state.scale;
     const oldCanvasX = state.canvasX;
     const oldCanvasY = state.canvasY;
@@ -1754,10 +1780,9 @@ function main_setup_gesture_system() {
         if (window.PointerEvent && DRAW_CONFIG.palmEraserEnabled && ev.originEvent?.pointerType) {
             const palmResult = main_is_palm_pointer(ev.originEvent);
             if (palmResult.isPalm) {
-                if (state.isDrawing) {
-                    state.isDrawing = false;
-                    main_hide_drawing_mode();
-                }
+                // 手掌落地时若还有未提交的笔画，先落笔提交再进入手掌擦除，
+                // 否则当前笔画会被直接丢弃（#15-1）
+                await main_finish_active_stroke();
                 const size = window.__palmEraser.compute_palm_eraser_size_from_pointer(palmResult.width, palmResult.height);
                 main_start_palm_erase(ev.position.x, ev.position.y, size);
                 return;
@@ -1792,10 +1817,7 @@ function main_setup_gesture_system() {
                 }
 
                 if (isPalm) {
-                    if (state.isDrawing) {
-                        state.isDrawing = false;
-                        main_hide_drawing_mode();
-                    }
+                    await main_finish_active_stroke();
                     main_start_palm_erase(centerX, centerY, DRAW_CONFIG.palmEraserSize);
                     return;
                 }
@@ -1804,8 +1826,13 @@ function main_setup_gesture_system() {
 
         // 绘制模式（comment / eraser）
         if (state.drawMode !== 'move' && !state.isScaling) {
+            // 一笔未结束时不接受新的触点：第二根手指/手掌落地会把
+            // currentStroke 覆盖掉，或在同一笔里穿插另一个触点的坐标，
+            // 表现为“莫名其妙出现的笔迹”（#15-1、#15-4）
+            if (state.isDrawing) return;
             main_hide_pen_control_panel();
             state.isDrawing = true;
+            state.strokePointerId = ev.id;
             main_start_drawing_mode();
             state.cachedInvScale = 1 / main_fetch_safe_scale();
             state.lastX = (ev.position.x - state.drawCanvasRect.left) * state.cachedInvScale;
@@ -1840,6 +1867,9 @@ function main_setup_gesture_system() {
         }
 
         if (state.isDrawing && state.drawMode !== 'move') {
+            // 只接受起始该笔画的指针的坐标，其它触点（第二根手指/手掌）的
+            // 移动一律丢弃，否则笔迹会在两个触点之间来回跳跃
+            if (state.strokePointerId !== null && ev.id !== state.strokePointerId) return;
             const rect = state.drawCanvasRect;
             if (!rect) return;
             const invScale = state.cachedInvScale;
@@ -1885,6 +1915,9 @@ function main_setup_gesture_system() {
             return;
         }
         if (state.isDrawing) {
+            // 非起始指针抬起不结束当前笔画（还有其它触点在屏幕上时），
+            // 否则笔迹会被提前截断并遗留在中途
+            if (state.strokePointerId !== null && ev.id !== state.strokePointerId && input.activeCount > 0) return;
             main_flush_last_segment(ev.position.x, ev.position.y);
             main_hide_drawing_mode();
             await main_submit_stroke();
@@ -1959,6 +1992,7 @@ function main_setup_gesture_system() {
 
         if (state.isDrawing) {
             state.isDrawing = false;
+            state.strokePointerId = null;
             main_hide_drawing_mode();
             // flush 最后一段并提交到历史，保留已有批注内容不丢失
             if (ev.finger0) {
@@ -2259,6 +2293,7 @@ async function main_update_mode(mode) {
     // 切换模式前提交当前未完成的笔画并重置绘制状态
     if (state.isDrawing) {
         state.isDrawing = false;
+        state.strokePointerId = null;
         main_hide_drawing_mode();
         await main_submit_stroke();
         batchDrawManager.batch_draw_delete_all();
@@ -2495,6 +2530,7 @@ function main_setup_minimize_listeners() {
             if (isRestoring) return;
             isRestoring = true;
             try {
+                await main_force_relayout_if_needed();
                 await main_init_camera_if_needed();
             } finally {
                 setTimeout(() => {
@@ -2847,6 +2883,19 @@ function main_is_palm_pointer(e) {
     return mod.is_palm_by_pointer(e);
 }
 
+/**
+ * 结束（提交）当前进行中的笔画。
+ * 用于手掌落地、多点触控接管等“状态被抢占”的场景：先把已画内容提交进历史，
+ * 而不是直接丢弃 currentStroke（#15-1）。
+ */
+async function main_finish_active_stroke() {
+    if (!state.isDrawing) return;
+    state.isDrawing = false;
+    state.strokePointerId = null;
+    main_hide_drawing_mode();
+    await main_submit_stroke();
+}
+
 function main_show_palm_eraser_hint() {
     if (!dom.palmEraserHint) return;
     dom.palmEraserHint.classList.add('active');
@@ -2905,6 +2954,7 @@ function main_get_palm_session() {
             onSessionEnd() {
                 state.isPalmErasing = false;
                 state.isDrawing = false;
+                state.strokePointerId = null;
                 main_hide_drawing_mode();
                 state.drawMode = state.savedDrawMode || 'move';
                 state.savedDrawMode = null;
@@ -3176,6 +3226,7 @@ async function main_submit_stroke() {
         }
     }
     state.currentStroke = null;
+    state.strokePointerId = null;
 
     await batchDrawManager.batch_draw_handle_end();
 
