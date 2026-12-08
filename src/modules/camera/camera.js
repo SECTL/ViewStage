@@ -295,8 +295,14 @@ export class CameraManager {
         const cache = this._lastVideoStyleCache;
         if (cache.drawW === drawW && cache.drawH === drawH && cache.offsetX === offsetX &&
             cache.offsetY === offsetY && cache.rotation === rotation && cache.isMirrored === state.isMirrored &&
-            cache.fill2x === fill2x) return;
-        this._lastVideoStyleCache = { drawW, drawH, offsetX, offsetY, rotation, isMirrored: state.isMirrored, fill2x };
+            cache.fill2x === fill2x && cache.screenW === DRAW_CONFIG.screenW &&
+            cache.screenH === DRAW_CONFIG.screenH) return;
+        // 缓存键包含屏幕/画布尺寸：最小化恢复后若只比较绘制尺寸，
+        // 尺寸碰巧相同（如 16:9 → 16:9 的另一分辨率）会跳过重排（#15-3）
+        this._lastVideoStyleCache = {
+            drawW, drawH, offsetX, offsetY, rotation, isMirrored: state.isMirrored, fill2x,
+            screenW: DRAW_CONFIG.screenW, screenH: DRAW_CONFIG.screenH
+        };
 
         const transforms = [];
         if (rotation !== 0) transforms.push(`rotate(${rotation}deg)`);
