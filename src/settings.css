@@ -2202,20 +2202,6 @@ button, .btn-base, .btn-primary, .btn-secondary, .btn-action,
     align-items: center;
 }
 
-.association-status {
-    font-size: 13px;
-    font-weight: 500;
-    white-space: nowrap;
-}
-
-.association-status.associated {
-    color: #2ecc71;
-}
-
-.association-status.not-associated {
-    color: var(--color-muted, #888);
-}
-
 .slider {
     width: 120px;
     height: 4px;

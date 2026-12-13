@@ -992,66 +992,16 @@ function main_fetch_cached_canvas_rect() {
     return cachedCanvasRect;
 }
 
-// 监听系统关联打开的PDF文件
-function main_setup_pdf_file_open() {
+// 监听应用级事件（设置变更、摄像头、镜像等）
+function main_setup_app_events() {
     if (!window.__TAURI__) {
-        console.log('非 Tauri 环境，跳过文件打开监听');
+        console.log('非 Tauri 环境，跳过事件监听');
         return;
     }
     
-    console.log('开始注册文件打开事件监听...');
+    console.log('开始注册应用事件监听...');
     
     const { listen } = window.__TAURI__.event;
-    
-    listen('file-opened', (event) => {
-        console.log('========== 收到文件打开事件 ==========');
-        console.log('完整事件对象:', JSON.stringify(event, null, 2));
-        console.log('Payload 类型:', typeof event.payload);
-        console.log('Payload 内容:', event.payload);
-        
-        let filePath = event.payload;
-        
-        if (typeof filePath === 'string') {
-            if (filePath.startsWith('file://')) {
-                filePath = decodeURIComponent(filePath.replace('file://', ''));
-            }
-            console.log('最终文件路径:', filePath);
-            main_load_pdf_from_path(filePath, true);
-        } else {
-            console.error('无法解析文件路径，payload:', event.payload);
-            main_show_error_dialog(
-                window.i18n?.format_translate('errors.fileError') || '文件错误',
-                window.i18n?.format_translate('errors.fileParseError') || '无法解析文件路径'
-            );
-        }
-    }).then(() => {
-        console.log('file-opened 事件监听注册成功');
-    }).catch(err => {
-        console.error('注册 file-opened 事件监听失败:', err);
-    });
-    
-    listen('opener://open-file', (event) => {
-        console.log('========== 收到 opener 事件 ==========');
-        console.log('完整事件对象:', JSON.stringify(event, null, 2));
-        
-        let filePath = null;
-        
-        if (typeof event.payload === 'string') {
-            filePath = event.payload;
-        } else if (event.payload && typeof event.payload === 'object') {
-            filePath = event.payload.path || event.payload.url || event.payload.filePath || event.payload.uri;
-        }
-        
-        if (filePath) {
-            if (filePath.startsWith('file://')) {
-                filePath = decodeURIComponent(filePath.replace('file://', ''));
-            }
-            console.log('最终文件路径:', filePath);
-            main_load_pdf_from_path(filePath, true);
-        }
-    }).catch(err => {
-        console.log('opener 事件监听可选:', err);
-    });
     
     listen('rotate-image', (event) => {
         const direction = event.payload;
@@ -4603,7 +4553,7 @@ function main_delete_all_pdf_blob_urls() {
 }
 
 window.main_setup_all_events = main_setup_all_events;
-window.main_setup_pdf_file_open = main_setup_pdf_file_open;
+window.main_setup_app_events = main_setup_app_events;
 window.main_init_camera = main_init_camera;
 window.main_update_camera_state = main_update_camera_state;
 window.main_init_without_camera = main_init_without_camera;
