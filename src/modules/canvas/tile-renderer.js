@@ -17,6 +17,7 @@ class TileRenderer {
         this._quadtree = null;
         this._baseCaches = new Map();
         this._baseCacheLoadId = 0;
+        this._baseCacheScaleKey = null;
         this._dprSettleTimerId = null;
         this._DPR_SETTLE_MS = 300;
         this._idleShrinkTimerId = null;
@@ -140,9 +141,21 @@ class TileRenderer {
         if (!img) {
             this._clear_base_caches();
             this._baseCacheLoadId = loadId;
+            this._baseCacheScaleKey = null;
             return;
         }
-        if (this._baseCacheLoadId === loadId && this._baseCaches.size > 0) return;
+        // 底图像素尺寸不一定等于画布逻辑尺寸（历史压缩快照按 DPR 渲染），
+        // 这里必须按比例把图像坐标映射到画布坐标再取样。
+        // 旧实现按 1:1 取样，快照中的笔画会整体放大并偏移一段距离（#15-2）。
+        const cw = this._get_canvas_w();
+        const ch = this._get_canvas_h();
+        const iw = img.naturalWidth || img.width || cw;
+        const ih = img.naturalHeight || img.height || ch;
+        const sx = iw / cw;
+        const sy = ih / ch;
+        const scaleKey = `${iw}x${ih}@${cw}x${ch}`;
+        if (this._baseCacheLoadId === loadId && this._baseCacheScaleKey === scaleKey &&
+            this._baseCaches.size > 0) return;
         for (const info of this.tileInfos) {
             const rect = info.rect;
             let entry = this._baseCaches.get(info.key);
@@ -157,9 +170,14 @@ class TileRenderer {
             const ctx = entry.ctx;
             ctx.setTransform(1, 0, 0, 1, 0, 0);
             ctx.clearRect(0, 0, rect.width, rect.height);
-            ctx.drawImage(img, rect.x, rect.y, rect.width, rect.height, 0, 0, rect.width, rect.height);
+            ctx.drawImage(
+                img,
+                rect.x * sx, rect.y * sy, rect.width * sx, rect.height * sy,
+                0, 0, rect.width, rect.height
+            );
         }
         this._baseCacheLoadId = loadId;
+        this._baseCacheScaleKey = scaleKey;
     }
 
     _clear_base_caches() {
@@ -590,6 +608,7 @@ class TileRenderer {
         }
         this._clear_base_caches();
         this._baseCacheLoadId = 0;
+        this._baseCacheScaleKey = null;
         this._strokeIndex = null;
         this._strokeIndexVersion = -1;
         this.dirty.clear();
