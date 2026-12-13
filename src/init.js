@@ -6,16 +6,6 @@ import { history_init_manager, history_validate_undo } from './modules/history.j
 import './modules/canvas/tile-renderer.js';
 console.log('[init] module loaded, readyState:', document.readyState);
 
-if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', () => {
-        console.log('[init] DOMContentLoaded -> initPdfJs');
-        window.main_init_pdfjs();
-    });
-} else {
-    console.log('[init] already loaded, calling initPdfJs immediately');
-    window.main_init_pdfjs();
-}
-
 // 通过 Tauri 后端初始化缓存、配置、图片保存等目录路径
 async function dir_init_cache_path() {
     if (window.__TAURI__) {
@@ -69,7 +59,6 @@ function dom_init_all() {
     dom.btnLight = document.getElementById('btnLight');
     dom.btnSettings = document.getElementById('btnSettings');
     dom.btnExpand = document.getElementById('btnExpand');
-    dom.btnSave = document.getElementById('btnSave');
     dom.btnMinimize = document.getElementById('btnMinimize');
     dom.btnMenu = document.getElementById('btnMenu');
     dom.btnBlackboard = document.getElementById('btnBlackboard');
@@ -77,18 +66,6 @@ function dom_init_all() {
     dom.blackboardCanvasWrap = document.getElementById('blackboardCanvasWrap');
     dom.blackboardCanvas = document.getElementById('blackboardCanvas');
     dom.bbClose = document.getElementById('bbClose');
-
-    dom.documentReaderPanel = document.getElementById('documentReaderPanel');
-    dom.docReaderScrollContainer = document.getElementById('docReaderScrollContainer');
-    dom.drPagePrev = document.getElementById('drPagePrev');
-    dom.drPageNext = document.getElementById('drPageNext');
-    dom.drPageIndicator = document.getElementById('drPageIndicator');
-    dom.drBtnMove = document.getElementById('drBtnMove');
-    dom.drBtnComment = document.getElementById('drBtnComment');
-    dom.drBtnEraser = document.getElementById('drBtnEraser');
-    dom.drBtnUndo = document.getElementById('drBtnUndo');
-    dom.drBtnClose = document.getElementById('drBtnClose');
-    dom.drToolGroup = document.getElementById('drToolGroup');
 
     if (!dom.imageElement || !dom.canvasContainer) {
         console.error('必需的元素未找到');
@@ -355,7 +332,7 @@ function history_update_button_status() {
 
 /**
  * 主初始化入口，按顺序执行：
- * 国际化 → OOBE 检查 → PDF 文件关联 → DOM 构建 → 设置加载 → 画布初始化 →
+ * 国际化 → OOBE 检查 → 文件事件注册 → DOM 构建 → 设置加载 → 画布初始化 →
  * 历史管理器 → 事件绑定 → 快照保存 → 摄像头检测与初始化 → 关闭启动屏
  */
 async function main_init_all() {
@@ -380,8 +357,8 @@ async function main_init_all() {
                 console.log('[init] OOBE active, returning');
                 return;
             }
-            app_emit_splash_progress(0, '正在注册文件关联...');
-            window.main_setup_pdf_file_open();
+            app_emit_splash_progress(0, '正在注册文件事件...');
+            window.main_setup_file_open_events();
         }
 
         app_emit_splash_progress(0, '正在构建界面...');
@@ -406,18 +383,13 @@ async function main_init_all() {
         canvas_init_all();
         console.log(`[init] canvas_init_all done in ${(performance.now() - t_canvas).toFixed(0)}ms`);
 
-        // 黑板与文档阅读器并行初始化
-        app_emit_splash_progress(2, '正在加载白板和文档阅读器...');
+        // 黑板初始化
+        app_emit_splash_progress(2, '正在加载白板...');
         const t_components = performance.now();
-        await Promise.all([
-            window.__blackboardEnabled !== false
-                ? window.blackboard_ensure_loaded(dom.canvasContainer).catch(e => { console.error('[init] blackboard lazy load error:', e); })
-                : Promise.resolve(),
-            window.documentReaderManager
-                ? Promise.resolve(window.documentReaderManager.init())
-                : Promise.resolve()
-        ]);
-        console.log(`[init] blackboard+docReader done in ${(performance.now() - t_components).toFixed(0)}ms`);
+        if (window.__blackboardEnabled !== false) {
+            await window.blackboard_ensure_loaded(dom.canvasContainer).catch(e => { console.error('[init] blackboard lazy load error:', e); });
+        }
+        console.log(`[init] blackboard done in ${(performance.now() - t_components).toFixed(0)}ms`);
         app_emit_splash_progress(2, '正在加载历史记录...');
         const t_history = performance.now();
         history_init_manager({
@@ -460,11 +432,6 @@ async function main_init_all() {
                     const h = Math.max(1, dom.canvasContainer.clientHeight);
                     window.blackboardManager.resize(w, h);
                 }, 100);
-            }
-            if (window.documentReaderManager && dom.canvasContainer) {
-                const w = Math.max(1, dom.canvasContainer.clientWidth);
-                const h = Math.max(1, dom.canvasContainer.clientHeight);
-                window.documentReaderManager.resize(w, h);
             }
         };
         window.addEventListener('resize', window.__handle_secondary_resize);
@@ -584,25 +551,6 @@ async function main_init_all() {
                 }
             } catch (_) {}
         }, 2000);
-
-        // 恢复上次打开的文档（延迟执行，确保主窗口已完全加载）
-        if (window.documentReaderManager) {
-            setTimeout(() => {
-                // 检查是否启用了恢复上次文档状态
-                window.getSettings().then(result => {
-                    const settings = (result && typeof result === 'object' && result.settings)
-                        ? result.settings : {};
-                    window.__restoreLastDocEnabled = settings.restoreLastDoc !== false;
-                    if (window.__restoreLastDocEnabled) {
-                        window.documentReaderManager.restore_last_document().catch(e => {
-                            console.log('[init] 恢复上次文档失败:', e);
-                        });
-                    }
-                }).catch(e => {
-                    console.log('[init] 读取设置失败:', e);
-                });
-            }, 500);
-        }
     } catch (error) {
         console.error('初始化失败:', error);
         window.main_show_error_dialog(
@@ -685,19 +633,6 @@ if (document.readyState === 'loading') {
 
 document.addEventListener('beforeunload', () => {
     window.main_delete_image_blob_urls?.();
-    window.main_delete_all_pdf_blob_urls?.();
-    // 如果启用了恢复上次文档状态，保存状态但不清理缓存
-    // 默认安全策略：如果尚未加载设置（undefined），视为启用保存
-    if (window.documentReaderManager) {
-        if (window.__restoreLastDocEnabled !== false) {
-            // 保存状态到缓存和 config
-            window.documentReaderManager._save_annotations_to_cache?.();
-            window.documentReaderManager._save_last_doc_state?.();
-        } else {
-            window.documentReaderManager.destroy?.();
-            window.documentReaderManager.delete_annotation_cache_files?.();
-        }
-    }
     // 清理 resize 监听器
     if (window.__handle_secondary_resize) {
         window.removeEventListener('resize', window.__handle_secondary_resize);

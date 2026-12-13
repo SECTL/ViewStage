@@ -1012,12 +1012,6 @@ button, .btn-base, .btn-primary, .btn-secondary, .btn-action,
     line-height: 1.4;
 }
 
-.file-associations {
-    display: flex;
-    flex-direction: column;
-    gap: var(--spacing-xs, 8px);
-}
-
 .checkbox-item {
     display: flex;
     align-items: center;
@@ -2200,20 +2194,6 @@ button, .btn-base, .btn-primary, .btn-secondary, .btn-action,
     display: flex;
     gap: 10px;
     align-items: center;
-}
-
-.association-status {
-    font-size: 13px;
-    font-weight: 500;
-    white-space: nowrap;
-}
-
-.association-status.associated {
-    color: #2ecc71;
-}
-
-.association-status.not-associated {
-    color: var(--color-muted, #888);
 }
 
 .slider {

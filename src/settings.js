@@ -431,11 +431,6 @@ document.addEventListener('DOMContentLoaded', async () => {
                     }
                 }
 
-                const restoreLastDocToggle = document.getElementById('restoreLastDocToggle');
-                if (restoreLastDocToggle) {
-                    restoreLastDocToggle.checked = settings.restoreLastDoc !== false;
-                }
-
                 const frameRateModeGroup = document.getElementById('frameRateModeGroup');
                 if (frameRateModeGroup) {
                     const mode = settings.frameRateMode || 'adaptive';
@@ -465,21 +460,6 @@ document.addEventListener('DOMContentLoaded', async () => {
                     }
                 }
 
-                const docReaderZoomGroup = document.getElementById('docReaderZoomGroup');
-                if (docReaderZoomGroup) {
-                    const zoom = settings.docReaderDefaultZoom || 'fitWidth';
-                    docReaderZoomGroup.dataset.active = zoom;
-                    const buttons = docReaderZoomGroup.querySelectorAll('.option-btn');
-                    buttons.forEach(btn => {
-                        btn.classList.toggle('active', btn.dataset.value === zoom);
-                    });
-                }
-
-                const docReaderShowMinimizeToggle = document.getElementById('docReaderShowMinimizeToggle');
-                if (docReaderShowMinimizeToggle) {
-                    docReaderShowMinimizeToggle.checked = settings.docReaderShowMinimize !== false;
-                }
-                
                 // 主题设置 — 卡片模式
                 const savedTheme = settings.theme || 'com.viewstage.theme.simplify';
                 settings_load_user_themes(savedTheme);
@@ -539,27 +519,6 @@ document.addEventListener('DOMContentLoaded', async () => {
                     canvasFill2xToggle.checked = settings.canvasFill2x === true;
                 }
 
-                // 文档关联状态检测（功能检测）
-                async function checkAssociation(ext, statusElId) {
-                    const statusEl = document.getElementById(statusElId);
-                    if (!statusEl || !window.__TAURI__) return;
-                    try {
-                        const { invoke } = window.__TAURI__.core;
-                        const cmd = ext === 'pdf' ? 'filetype_validate_pdf_default' : 'filetype_validate_word_default';
-                        const ok = await invoke(cmd);
-                        statusEl.textContent = ok ? '✓' : '✗';
-                        statusEl.className = 'association-status ' + (ok ? 'associated' : 'not-associated');
-                        statusEl.title = ok
-                            ? (window.i18n?.format_translate('settings.defaultSet') || '已设为默认')
-                            : (window.i18n?.format_translate('settings.defaultNotSet') || '未关联');
-                    } catch (_) {
-                        statusEl.textContent = '✗';
-                        statusEl.className = 'association-status not-associated';
-                    }
-                }
-                checkAssociation('pdf', 'pdfDefaultStatus');
-                checkAssociation('word', 'wordDefaultStatus');
-                
                 return settings;
             } catch (error) {
                 console.error('加载设置失败:', error);
@@ -1534,23 +1493,6 @@ document.addEventListener('DOMContentLoaded', async () => {
         });
     }
 
-    // 恢复上次文档状态开关
-    const restoreLastDocToggle = document.getElementById('restoreLastDocToggle');
-    if (restoreLastDocToggle) {
-        restoreLastDocToggle.addEventListener('change', async () => {
-            const enabled = restoreLastDocToggle.checked;
-            await settings_save_all_local({ restoreLastDoc: enabled });
-            window.__restoreLastDocEnabled = enabled;
-            // 关闭时立即清理保存的文档状态和缓存
-            if (!enabled) {
-                await settings_save_all_local({ lastOpenDoc: null });
-                if (window.documentReaderManager) {
-                    await window.documentReaderManager.delete_annotation_cache_files?.();
-                }
-            }
-        });
-    }
-
     // 帧率模式选择
     const frameRateModeGroup = document.getElementById('frameRateModeGroup');
     if (frameRateModeGroup) {
@@ -1588,28 +1530,6 @@ document.addEventListener('DOMContentLoaded', async () => {
         });
     }
 
-    // 文档阅读器默认缩放
-    const docReaderZoomGroup = document.getElementById('docReaderZoomGroup');
-    if (docReaderZoomGroup) {
-        const buttons = docReaderZoomGroup.querySelectorAll('.option-btn');
-        buttons.forEach(btn => {
-            btn.addEventListener('click', async () => {
-                const zoom = btn.dataset.value;
-                docReaderZoomGroup.dataset.active = zoom;
-                buttons.forEach(b => b.classList.toggle('active', b === btn));
-                await settings_save_all_local({ docReaderDefaultZoom: zoom });
-            });
-        });
-    }
-
-    // 文档阅读器显示最小化按钮
-    const docReaderShowMinimizeToggle = document.getElementById('docReaderShowMinimizeToggle');
-    if (docReaderShowMinimizeToggle) {
-        docReaderShowMinimizeToggle.addEventListener('change', async () => {
-            await settings_save_all_local({ docReaderShowMinimize: docReaderShowMinimizeToggle.checked });
-        });
-    }
-    
     // 主题卡片选择
     const themeGrid = document.getElementById('themeGrid');
     if (themeGrid) {
@@ -1681,65 +1601,6 @@ document.addEventListener('DOMContentLoaded', async () => {
                 closeSelect(defaultRotationSelect);
                 await settings_save_all_local({ defaultRotation: value });
             });
-        });
-    }
-    
-    // 默认打开方式按钮
-    const btnSetPdf = document.getElementById('btnSetPdf');
-    if (btnSetPdf) {
-        btnSetPdf.addEventListener('click', async () => {
-            if (!window.__TAURI__) return;
-            const { invoke } = window.__TAURI__.core;
-            const origText = btnSetPdf.textContent;
-            btnSetPdf.disabled = true;
-            btnSetPdf.textContent = window.i18n?.format_translate('settings.setSetting') || '设置中...';
-            try {
-                await invoke('filetype_set_icons');
-                settings_show_dialog(
-                    window.i18n?.format_translate('common.success') || '成功',
-                    window.i18n?.format_translate('settings.pdfDefaultSetSuccess') || 'PDF 已设置为默认打开方式',
-                    'success'
-                );
-            } catch (e) {
-                console.error('设置 PDF 默认打开方式:', e);
-                settings_show_dialog(
-                    window.i18n?.format_translate('common.success') || '成功',
-                    window.i18n?.format_translate('settings.setDefaultManual') || '部分关联已注册，请在系统设置中手动设置默认程序',
-                    'info'
-                );
-            } finally {
-                btnSetPdf.disabled = false;
-                btnSetPdf.textContent = origText;
-            }
-        });
-    }
-
-    const btnSetWord = document.getElementById('btnSetWord');
-    if (btnSetWord) {
-        btnSetWord.addEventListener('click', async () => {
-            if (!window.__TAURI__) return;
-            const { invoke } = window.__TAURI__.core;
-            const origText = btnSetWord.textContent;
-            btnSetWord.disabled = true;
-            btnSetWord.textContent = window.i18n?.format_translate('settings.setSetting') || '设置中...';
-            try {
-                await invoke('filetype_set_icons');
-                settings_show_dialog(
-                    window.i18n?.format_translate('common.success') || '成功',
-                    window.i18n?.format_translate('settings.wordDefaultSetSuccess') || 'Word 文档已设置为默认打开方式',
-                    'success'
-                );
-            } catch (e) {
-                console.error('设置 Word 默认打开方式:', e);
-                settings_show_dialog(
-                    window.i18n?.format_translate('common.success') || '成功',
-                    window.i18n?.format_translate('settings.setDefaultManual') || '部分关联已注册，请在系统设置中手动设置默认程序',
-                    'info'
-                );
-            } finally {
-                btnSetWord.disabled = false;
-                btnSetWord.textContent = origText;
-            }
         });
     }
     
@@ -2338,7 +2199,6 @@ document.addEventListener('DOMContentLoaded', async () => {
                 'btnStorage': 'pageStorage',
                 'btnCanvas': 'pageCanvas',
                 'btnSource': 'pageSource',
-                'btnDocReader': 'pageDocReader',
                 'btnTheme': 'pageTheme',
                 'btnAbout': 'pageAbout'
             };

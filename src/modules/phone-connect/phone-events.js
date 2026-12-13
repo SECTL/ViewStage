@@ -119,19 +119,10 @@ export function phone_events_init() {
 function phone_dispatch_control(action, params) {
     switch (action) {
         case 'next':
-            phone_doc_next();
+            phone_page_next();
             break;
         case 'prev':
-            phone_doc_prev();
-            break;
-        case 'first-page':
-            phone_doc_first();
-            break;
-        case 'last-page':
-            phone_doc_last();
-            break;
-        case 'goto-page':
-            phone_doc_goto(params?.page);
+            phone_page_prev();
             break;
         case 'annotate':
             phone_set_draw_mode('comment');
@@ -179,102 +170,49 @@ function phone_dispatch_control(action, params) {
 
 // ==================== 指令实现 ====================
 
-// --- 文档翻页（提交笔画后再翻页） ---
+// --- 翻页 ---
 
-function phone_doc_next() {
-    const dr = window.documentReaderManager;
-    if (dr?.is_open) {
-        dr.handle_page_nav_next?.();
-    } else if (window.blackboardManager?.is_open) {
+function phone_page_next() {
+    if (window.blackboardManager?.is_open) {
         window.blackboardManager.handle_page_nav_next?.();
     }
 }
 
-function phone_doc_prev() {
-    const dr = window.documentReaderManager;
-    if (dr?.is_open) {
-        dr.handle_page_nav_prev?.();
-    } else if (window.blackboardManager?.is_open) {
+function phone_page_prev() {
+    if (window.blackboardManager?.is_open) {
         window.blackboardManager.handle_page_nav_prev?.();
     }
 }
 
-function phone_doc_first() {
-    const dr = window.documentReaderManager;
-    if (dr?.is_open) {
-        dr._scroll_to_page(0);
-    }
-}
-
-function phone_doc_last() {
-    const dr = window.documentReaderManager;
-    if (dr?.is_open) {
-        const last = dr.page_manager.get_page_count() - 1;
-        if (last >= 0) dr._scroll_to_page(last);
-    }
-}
-
-function phone_doc_goto(page) {
-    const dr = window.documentReaderManager;
-    if (dr?.is_open && typeof page === 'number') {
-        const idx = page - 1; // 手机端传 1-based 页码
-        if (idx >= 0 && idx < dr.page_manager.get_page_count()) {
-            dr._scroll_to_page(idx);
-        }
-    }
-}
-
-// --- 画笔模式（适配阅读器） ---
+// --- 画笔模式 ---
 
 function phone_set_draw_mode(mode) {
-    const dr = window.documentReaderManager;
-    if (dr?.is_open) {
-        dr._set_draw_mode(mode);
-    } else {
-        window.main_update_mode?.(mode);
-    }
+    window.main_update_mode?.(mode);
 }
 
-// --- 缩放（适配阅读器） ---
+// --- 缩放 ---
 
 function phone_zoom(factor) {
-    const dr = window.documentReaderManager;
-    if (dr?.is_open) {
-        const delta = factor > 1 ? 0.15 : -0.15;
-        dr._dr_zoom_by_step(delta);
-    } else {
-        const state = window.state;
-        if (!state) return;
-        const newScale = Math.max(0.1, Math.min(10, state.scale * factor));
-        state.scale = newScale;
-        window.main_update_canvas_transform?.();
-    }
+    const state = window.state;
+    if (!state) return;
+    const newScale = Math.max(0.1, Math.min(10, state.scale * factor));
+    state.scale = newScale;
+    window.main_update_canvas_transform?.();
 }
 
 function phone_zoom_reset() {
-    const dr = window.documentReaderManager;
-    if (dr?.is_open) {
-        dr.dr_scale = 1;
-        dr._dr_apply_scale?.();
-    } else {
-        const state = window.state;
-        if (!state) return;
-        state.scale = 1;
-        state.canvasX = 0;
-        state.canvasY = 0;
-        window.main_update_canvas_transform?.();
-    }
+    const state = window.state;
+    if (!state) return;
+    state.scale = 1;
+    state.canvasX = 0;
+    state.canvasY = 0;
+    window.main_update_canvas_transform?.();
 }
 
-// --- 清除批注（适配阅读器） ---
+// --- 清除批注 ---
 
 function phone_clear_annotations() {
-    const dr = window.documentReaderManager;
-    if (dr?.is_open) {
-        dr.handle_clear?.();
-    } else {
-        window.main_delete_all_drawings?.();
-    }
+    window.main_delete_all_drawings?.();
 }
 
 // --- 其他 ---
@@ -305,10 +243,7 @@ function phone_toggle_mirror() {
 }
 
 function phone_undo() {
-    const dr = window.documentReaderManager;
-    if (dr?.is_open) {
-        dr.handle_undo?.();
-    } else if (window.blackboardManager?.is_open) {
+    if (window.blackboardManager?.is_open) {
         window.blackboardManager.handle_undo?.();
     }
 }
@@ -359,12 +294,9 @@ function phone_take_screenshot() {
 
 function phone_handle_file(path, name) {
     const ext = name.split('.').pop()?.toLowerCase();
-    const docExts = ['pdf', 'doc', 'docx'];
     const imgExts = ['jpg', 'jpeg', 'png', 'bmp', 'gif', 'webp'];
 
-    if (docExts.includes(ext)) {
-        window.main_load_pdf_from_path?.(path, true);
-    } else if (imgExts.includes(ext)) {
+    if (imgExts.includes(ext)) {
         const info = window.phone_server_info?.();
         if (!info) {
             console.error('[phone] 服务信息不可用，无法加载图片');

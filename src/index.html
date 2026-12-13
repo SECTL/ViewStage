@@ -13,7 +13,6 @@
     <link rel="stylesheet" href="blackboard.css">
     <link rel="stylesheet" href="modules/phone-connect/phone-connect.css">
     <script src="modules/settings_cache.js"></script>
-    <script type="module" src="modules/pdf/pdf.min.mjs"></script>
     <script src="modules/i18n.js" defer></script>
     <script>
         window.__TAURI__?.core.invoke('main_signal_loaded').catch(()=>{});
@@ -23,11 +22,7 @@
                 await import('./themes/theme.js');
                 await import('./main.js');
                 // 以下模块互不依赖且都依赖 main.js 全局，可并行求值以缩短启动耗时
-                await Promise.all([
-                    import('./modules/canvas/pen_tessellator.js'),
-                    import('./modules/pdf/document_reader_page.js'),
-                    import('./modules/pdf/document_reader.js')
-                ]);
+                await import('./modules/canvas/pen_tessellator.js');
 
                 // 手机互联：按配置条件加载
                 try {
@@ -129,7 +124,7 @@
                             <img data-icon="chevron-left" width="16" height="16" alt="上一页">
                             <span data-i18n="common.prevPage">上一页</span>
                         </button>
-                        <span class="dr-page-indicator" id="bbPageIndicator">1 / 1</span>
+                        <span class="page-indicator" id="bbPageIndicator">1 / 1</span>
                         <button class="toolbar-btn" id="bbPageNext">
                             <img data-icon="chevron-right" width="16" height="16" alt="下一页">
                             <span data-i18n="common.nextPage">下一页</span>
@@ -184,10 +179,6 @@
                         <span class="eraser-hint-text" id="eraserHintText">拖动清空笔迹</span>
                     </div>
                 </div>
-            </div>
-            
-            <div class="document-reader-panel" id="documentReaderPanel">
-                <div class="doc-reader-scroll-container" id="docReaderScrollContainer"></div>
             </div>
             
             <div class="toolbar">
@@ -246,55 +237,9 @@
                 </div>
                 
                 <div class="toolbar-right">
-                    <div class="toolbar-dr-group" id="drToolGroup" style="display:none">
-                        <button class="toolbar-btn function-btn" id="drBtnMinimize">
-                            <img data-icon="minimize" width="16" height="16" alt="最小化">
-                            <span data-i18n="toolbar.minimize" style="display: none;">最小化</span>
-                        </button>
-                        <button class="toolbar-btn function-btn" id="drBtnClose">
-                            <img data-icon="dismiss" width="16" height="16" alt="关闭">
-                            <span data-i18n="common.close">关闭</span>
-                        </button>
-                        <div class="toolbar-separator"></div>
-                        <button class="toolbar-btn function-btn" id="drBtnMove" data-mode="move">
-                            <img data-icon="move" width="16" height="16" alt="移动">
-                            <span data-i18n="toolbar.move">移动</span>
-                        </button>
-                        <button class="toolbar-btn function-btn active" id="drBtnComment" data-mode="comment">
-                            <img data-icon="pen" width="16" height="16" alt="批注">
-                            <span data-i18n="toolbar.comment">批注</span>
-                        </button>
-                        <button class="toolbar-btn function-btn" id="drBtnEraser" data-mode="eraser">
-                            <img data-icon="eraser" width="16" height="16" alt="橡皮">
-                            <span data-i18n="toolbar.eraser">橡皮</span>
-                        </button>
-                        <button class="toolbar-btn function-btn" id="drBtnUndo">
-                            <img data-icon="undo" width="16" height="16" alt="撤销">
-                            <span data-i18n="toolbar.undo">撤销</span>
-                        </button>
-                        <button class="toolbar-btn function-btn" id="drBtnBlackboard">
-                            <img data-icon="blackboard" width="16" height="16" alt="小黑板">
-                            <span data-i18n="settings.blackboardEnabled">黑板</span>
-                        </button>
-                        <div class="toolbar-separator"></div>
-                        <button class="toolbar-btn function-btn" id="drPagePrev" disabled>
-                            <img data-icon="chevron-left" width="16" height="16" alt="上一页">
-                            <span data-i18n="common.prevPage">上一页</span>
-                        </button>
-                        <span class="dr-page-indicator" id="drPageIndicator">1 / 1</span>
-                        <button class="toolbar-btn function-btn" id="drPageNext">
-                            <img data-icon="chevron-right" width="16" height="16" alt="下一页">
-                            <span data-i18n="common.nextPage">下一页</span>
-                        </button>
-                    </div>
-
                     <button class="toolbar-btn" id="btnExpand">
                         <img data-icon="image" width="16" height="16" alt="图片">
                         <span data-i18n="toolbar.image">图片</span>
-                    </button>
-                    <button class="toolbar-btn" id="btnSave">
-                        <img data-icon="file" width="16" height="16" alt="文件">
-                        <span data-i18n="toolbar.file">文件</span>
                     </button>
                 </div>
             </div>

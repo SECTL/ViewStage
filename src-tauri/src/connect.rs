@@ -810,7 +810,6 @@ async fn handle_file_download(
         Some("gif") => "image/gif",
         Some("webp") => "image/webp",
         Some("bmp") => "image/bmp",
-        Some("pdf") => "application/pdf",
         _ => "application/octet-stream",
     };
 
