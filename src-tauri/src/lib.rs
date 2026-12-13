@@ -1680,85 +1680,6 @@ fn write_atomic(temp_path: &std::path::Path, config_path: &std::path::Path, valu
     Ok(())
 }
 
-/// Tauri IPC 命令（Windows）：检测 ViewStage 是否已设为 PDF 默认打开程序
-///
-/// 分别检查 HKCU UserChoice 和 HKCR 注册表路径
-#[cfg(target_os = "windows")]
-#[tauri::command]
-async fn filetype_validate_pdf_default() -> Result<bool, String> {
-    use winreg::RegKey;
-    use winreg::enums::*;
-    
-    let hkcu = RegKey::predef(HKEY_CURRENT_USER);
-    
-    if let Ok(prog_id_key) = hkcu.open_subkey("Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\FileExts\\.pdf\\UserChoice") {
-        if let Ok(prog_id) = prog_id_key.get_value::<String, _>("ProgId") {
-            if prog_id.contains("ViewStage") || prog_id.contains("viewstage") {
-                return Ok(true);
-            }
-        }
-    }
-    
-    let hkcr = RegKey::predef(HKEY_CLASSES_ROOT);
-    if let Ok(pdf_key) = hkcr.open_subkey(".pdf") {
-        if let Ok(default_prog) = pdf_key.get_value::<String, _>("") {
-            if default_prog.contains("ViewStage") || default_prog.contains("viewstage") {
-                return Ok(true);
-            }
-        }
-    }
-    
-    Ok(false)
-}
-
-/// Tauri IPC 命令（非 Windows）：PDF 默认程序检测始终返回 false
-#[cfg(not(target_os = "windows"))]
-#[tauri::command]
-async fn filetype_validate_pdf_default() -> Result<bool, String> {
-    Ok(false)
-}
-
-/// Tauri IPC 命令（Windows）：检测 Word 文档（.docx/.doc）是否关联到 ViewStage
-#[cfg(target_os = "windows")]
-#[tauri::command]
-async fn filetype_validate_word_default() -> Result<bool, String> {
-    use winreg::RegKey;
-    use winreg::enums::*;
-
-    fn check_ext(hkcu: &RegKey, ext: &str) -> Result<bool, String> {
-        let path = format!("Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\FileExts\\{}\\UserChoice", ext);
-        if let Ok(prog_id_key) = hkcu.open_subkey(&path) {
-            if let Ok(prog_id) = prog_id_key.get_value::<String, _>("ProgId") {
-                if prog_id.contains("ViewStage") || prog_id.contains("viewstage") {
-                    return Ok(true);
-                }
-            }
-        }
-        let hkcr = RegKey::predef(HKEY_CLASSES_ROOT);
-        if let Ok(ext_key) = hkcr.open_subkey(ext) {
-            if let Ok(default_prog) = ext_key.get_value::<String, _>("") {
-                if default_prog.contains("ViewStage") || default_prog.contains("viewstage") {
-                    return Ok(true);
-                }
-            }
-        }
-        Ok(false)
-    }
-
-    let hkcu = RegKey::predef(HKEY_CURRENT_USER);
-    if check_ext(&hkcu, ".docx")? || check_ext(&hkcu, ".doc")? {
-        return Ok(true);
-    }
-    Ok(false)
-}
-
-/// Tauri IPC 命令（非 Windows）：Word 文档检测始终返回 false
-#[cfg(not(target_os = "windows"))]
-#[tauri::command]
-async fn filetype_validate_word_default() -> Result<bool, String> {
-    Ok(false)
-}
-
 /// 重启当前应用
 fn app_restart(app: &tauri::AppHandle) {
     app.restart();
@@ -3261,281 +3182,6 @@ fn office_convert_wps(docx_path: &str, pdf_path: &str) -> Result<(), String> {
     }
 }
 
-/// Tauri IPC 命令：设置文件类型关联（PDF / DOC / DOCX）
-///
-/// 平台差异：Windows 通过注册表创建 ProgID，Linux 通过 XDG 规范
-#[tauri::command]
-async fn filetype_set_icons(app: tauri::AppHandle) -> Result<(), String> {
-    #[cfg(target_os = "windows")]
-    {
-        return filetype_set_icons_windows(app).await;
-    }
-    #[cfg(target_os = "linux")]
-    {
-        return filetype_set_icons_linux(&app);
-    }
-    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
-    Err("此功能仅支持 Windows 和 Linux 系统".to_string())
-}
-
-/// Linux 平台：通过 XDG 规范注册 ViewStage 为 PDF/DOCX/DOC 默认程序
-#[cfg(target_os = "linux")]
-fn filetype_set_icons_linux(app: &tauri::AppHandle) -> Result<(), String> {
-    use std::process::Command;
-
-    let resource_dir = app.path().resource_dir()
-        .map_err(|e| format!("获取资源目录失败: {}", e))?;
-
-    let data_home = std::env::var("XDG_DATA_HOME")
-        .unwrap_or_else(|_| {
-            let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
-            format!("{}/.local/share", home)
-        });
-
-    let applications_dir = std::path::Path::new(&data_home).join("applications");
-    let mime_packages_dir = std::path::Path::new(&data_home).join("mime").join("packages");
-    let icons_dir = std::path::Path::new(&data_home).join("icons").join("hicolor").join("scalable").join("apps");
-
-    std::fs::create_dir_all(&applications_dir).map_err(|e| e.to_string())?;
-    std::fs::create_dir_all(&mime_packages_dir).map_err(|e| e.to_string())?;
-    std::fs::create_dir_all(&icons_dir).map_err(|e| e.to_string())?;
-
-    let exe_path = std::env::current_exe().map_err(|e| e.to_string())?;
-
-    // Copy icon files if available
-    for (icon_name, ext) in &[("viewstage", "png"), ("viewstage", "svg")] {
-        let src = resource_dir.join("icons").join(format!("{}.{}", icon_name, ext));
-        if src.exists() {
-            let dst = icons_dir.join(format!("{}.{}", icon_name, ext));
-            let _ = std::fs::copy(&src, &dst);
-        }
-    }
-
-    // Create .desktop file
-    let desktop_entry = format!(
-        "[Desktop Entry]\n\
-         Type=Application\n\
-         Name=ViewStage\n\
-         Exec={} %f\n\
-         MimeType=application/pdf;application/vnd.openxmlformats-officedocument.wordprocessingml.document;application/msword;\n\
-         Icon=viewstage\n\
-         Categories=Office;Viewer;\n\
-         NoDisplay=true\n",
-        exe_path.display()
-    );
-    std::fs::write(applications_dir.join("viewstage.desktop"), &desktop_entry)
-        .map_err(|e| format!("写入 .desktop 文件失败: {}", e))?;
-
-    // Create MIME XML
-    let mime_xml = r#"<?xml version="1.0"?>
-<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
-  <mime-type type="application/pdf">
-    <comment>PDF Document</comment>
-    <glob pattern="*.pdf"/>
-  </mime-type>
-  <mime-type type="application/vnd.openxmlformats-officedocument.wordprocessingml.document">
-    <comment>Word Document</comment>
-    <glob pattern="*.docx"/>
-  </mime-type>
-  <mime-type type="application/msword">
-    <comment>Word 97-2003 Document</comment>
-    <glob pattern="*.doc"/>
-  </mime-type>
-</mime-info>"#;
-    std::fs::write(mime_packages_dir.join("viewstage-mime.xml"), mime_xml)
-        .map_err(|e| format!("写入 MIME XML 文件失败: {}", e))?;
-
-    // Set as default for PDF using xdg-mime
-    let _ = Command::new("xdg-mime")
-        .args(["default", "viewstage.desktop", "application/pdf"])
-        .output();
-    let _ = Command::new("xdg-mime")
-        .args(["default", "viewstage.desktop", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"])
-        .output();
-    let _ = Command::new("xdg-mime")
-        .args(["default", "viewstage.desktop", "application/msword"])
-        .output();
-
-    // Update desktop and MIME databases
-    let _ = Command::new("update-desktop-database")
-        .arg(&applications_dir)
-        .output();
-    let _ = Command::new("update-mime-database")
-        .arg(std::path::Path::new(&data_home).join("mime"))
-        .output();
-
-    log::info!("Linux 文件关联设置完成");
-    Ok(())
-}
-
-/// Windows 平台：通过注册表创建 ProgID 和 UserChoice 设置文件关联
-///
-/// 为 .pdf / .docx / .doc 分别创建 ProgID，注册关联并设置默认程序，最后刷新图标缓存
-#[cfg(target_os = "windows")]
-async fn filetype_set_icons_windows(app: tauri::AppHandle) -> Result<(), String> {
-    use std::process::Command;
-    use winreg::RegKey;
-    use winreg::enums::*;
-    
-    let resource_dir = app.path().resource_dir()
-        .map_err(|e| format!("获取资源目录失败: {}", e))?;
-    
-    let pdf_icon = resource_dir.join("icons").join("pdf.ico").display().to_string();
-    let word_icon = resource_dir.join("icons").join("word.ico").display().to_string();
-    
-    let exe_path = std::env::current_exe()
-        .map_err(|e| format!("获取可执行文件路径失败: {}", e))?;
-    let exe_path_str = exe_path.display().to_string();
-    
-    let app_id = "SECTL.ViewStage";
-    
-    log::info!("开始设置文件关联");
-    log::info!("可执行文件: {}", exe_path_str);
-    log::info!("PDF 图标: {}", pdf_icon);
-    log::info!("Word 图标: {}", word_icon);
-    
-    let hkcu = RegKey::predef(HKEY_CURRENT_USER);
-    let classes_key = hkcu.create_subkey("Software\\Classes")
-        .map_err(|e| format!("创建 Classes 键失败: {}", e))?.0;
-    
-    /// 在 HKCU\Software\Classes 下创建 ProgID，包含 DefaultIcon 和 shell/open/command
-    fn filetype_create_progid(
-        classes_key: &RegKey,
-        prog_id: &str,
-        icon_path: &str,
-        exe_path: &str,
-        friendly_name: &str,
-    ) -> Result<(), String> {
-        let (prog_key, _) = classes_key
-            .create_subkey(prog_id)
-            .map_err(|e| format!("创建 {} 键失败: {}", prog_id, e))?;
-        
-        prog_key
-            .set_value("", &friendly_name)
-            .map_err(|e| format!("设置 {} 友好名称失败: {}", prog_id, e))?;
-        
-        let (icon_key, _) = prog_key
-            .create_subkey("DefaultIcon")
-            .map_err(|e| format!("创建 {}\\DefaultIcon 键失败: {}", prog_id, e))?;
-        icon_key
-            .set_value("", &icon_path)
-            .map_err(|e| format!("设置 {} 图标失败: {}", prog_id, e))?;
-        
-        let (command_key, _) = prog_key
-            .create_subkey("shell\\open\\command")
-            .map_err(|e| format!("创建 {}\\shell\\open\\command 键失败: {}", prog_id, e))?;
-        let command = format!("\"{}\" \"%1\"", exe_path);
-        command_key
-            .set_value("", &command)
-            .map_err(|e| format!("设置 {} 命令失败: {}", prog_id, e))?;
-        
-        log::info!("ProgID {} 设置完成", prog_id);
-        Ok(())
-    }
-    
-    filetype_create_progid(&classes_key, &format!("{}.pdf", app_id), &pdf_icon, &exe_path_str, "ViewStage PDF Document")?;
-    filetype_create_progid(&classes_key, &format!("{}.docx", app_id), &word_icon, &exe_path_str, "ViewStage Word Document")?;
-    filetype_create_progid(&classes_key, &format!("{}.doc", app_id), &word_icon, &exe_path_str, "ViewStage Word 97-2003 Document")?;
-    
-    /// 在扩展名下注册关联，设置默认值使图标生效
-    fn filetype_create_association(classes_key: &RegKey, ext: &str, prog_id: &str) -> Result<(), String> {
-        let (ext_key, _) = classes_key
-            .create_subkey(ext)
-            .map_err(|e| format!("创建 {} 键失败: {}", ext, e))?;
-        
-        ext_key
-            .set_value("", &prog_id)
-            .map_err(|e| format!("设置 {} 默认值失败: {}", ext, e))?;
-        
-        let (openwith_key, _) = ext_key
-            .create_subkey("OpenWithProgids")
-            .map_err(|e| format!("创建 {}\\OpenWithProgids 键失败: {}", ext, e))?;
-        
-        openwith_key
-            .set_value(prog_id, &"")
-            .map_err(|e| format!("关联 {} 到 {} 失败: {}", ext, prog_id, e))?;
-        
-        log::info!("文件扩展名 {} 已关联到 {}", ext, prog_id);
-        Ok(())
-    }
-    
-    filetype_create_association(&classes_key, ".pdf", &format!("{}.pdf", app_id))?;
-    filetype_create_association(&classes_key, ".docx", &format!("{}.docx", app_id))?;
-    filetype_create_association(&classes_key, ".doc", &format!("{}.doc", app_id))?;
-    
-    /// 通过 UserChoice 设置扩展名的默认打开程序（可能需要管理员权限）
-    fn filetype_update_default(hkcu: &RegKey, ext: &str, prog_id: &str) -> Result<(), String> {
-        let user_choice_path = format!(
-            "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\FileExts\\{}\\UserChoice",
-            ext
-        );
-        
-        let result = hkcu.create_subkey(&user_choice_path);
-        
-        match result {
-            Ok((user_choice_key, _)) => {
-                match user_choice_key.set_value("ProgId", &prog_id) {
-                    Ok(_) => {
-                        log::info!("成功设置 {} 为 {} 的默认程序", prog_id, ext);
-                        Ok(())
-                    }
-                    Err(e) => {
-                        log::warn!("设置 UserChoice 失败（可能需要管理员权限）: {}", e);
-                        Err(format!("设置默认程序失败，请手动在系统设置中设置: {}", e))
-                    }
-                }
-            }
-            Err(e) => {
-                log::warn!("创建 UserChoice 键失败: {}", e);
-                Err(format!("无法设置默认程序，请手动在系统设置中设置: {}", e))
-            }
-        }
-    }
-    
-    let mut errors = Vec::new();
-    
-    if let Err(e) = filetype_update_default(&hkcu, ".pdf", &format!("{}.pdf", app_id)) {
-        errors.push(e);
-    }
-    
-    if let Err(e) = filetype_update_default(&hkcu, ".docx", &format!("{}.docx", app_id)) {
-        errors.push(e);
-    }
-    
-    if let Err(e) = filetype_update_default(&hkcu, ".doc", &format!("{}.doc", app_id)) {
-        errors.push(e);
-    }
-    
-    let ps_script = r#"
-        $code = @'
-        [DllImport("shell32.dll")]
-        public static extern void SHChangeNotify(int wEventId, uint uFlags, IntPtr dwItem1, IntPtr dwItem2);
-'@
-        Add-Type -MemberDefinition $code -Name Shell -Namespace WinAPI
-        [WinAPI.Shell]::SHChangeNotify(0x8000000, 0x1000, [IntPtr]::Zero, [IntPtr]::Zero)
-        Write-Host "图标缓存已刷新"
-    "#;
-    
-    let output = Command::new("powershell")
-        .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", ps_script])
-        .creation_flags(CREATE_NO_WINDOW)
-        .output()
-        .map_err(|e| format!("刷新图标缓存失败: {}", e))?;
-    
-    if !output.status.success() {
-        log::warn!("刷新图标缓存失败");
-    }
-    
-    if errors.is_empty() {
-        log::info!("文件关联设置完成，已设置为默认程序");
-        Ok(())
-    } else {
-        let error_msg = errors.join("\n");
-        log::warn!("部分设置失败:\n{}", error_msg);
-        Err(error_msg)
-    }
-}
-
 /// 卸载时清理文件关联：删除注册的 ProgID、OpenWithProgids、UserChoice
 #[cfg(target_os = "windows")]
 pub fn filetype_delete_icons_windows_sync() -> Result<(), String> {
@@ -3799,13 +3445,7 @@ pub fn app_init_run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_dialog::init())
-        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
-            println!("单实例回调: args={:?}", args);
-            if args.len() > 1 {
-                let file_path = args[1].clone();
-                println!("从第二个实例接收文件: {}", file_path);
-                let _ = app.emit("file-opened", file_path);
-            }
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             if let Some(window) = app.get_webview_window("main") {
                 let _ = window.set_focus();
                 let _ = window.unminimize();
@@ -3867,23 +3507,6 @@ pub fn app_init_run() {
                 }
             } else {
                 let _ = window.set_fullscreen(true);
-                
-                let args: Vec<String> = std::env::args().collect();
-                println!("启动参数: {:?}", args);
-                
-                if args.len() > 1 {
-                    let file_path = args[1].clone();
-                    println!("检测到文件参数: {}", file_path);
-                    
-                    let app_handle = app.handle().clone();
-                    std::thread::spawn(move || {
-                        std::thread::sleep(std::time::Duration::from_millis(2000));
-                        println!("发送文件打开事件: {}", file_path);
-                        let _ = app_handle.emit("file-opened", file_path.clone());
-                        println!("已发送文件打开事件: {}", file_path);
-                    });
-                }
-                
             }
 
             Ok(())
@@ -3918,8 +3541,6 @@ pub fn app_init_run() {
             settings_save_all,
             settings_delete_all,
             app_restart_process,
-            filetype_validate_pdf_default,
-            filetype_validate_word_default,
             window_hide_splashscreen,
             oobe_submit_complete,
             oobe_check_active,
@@ -3930,7 +3551,6 @@ pub fn app_init_run() {
             office_check_runtime,
             office_convert_docx_to_pdf,
             office_convert_docx_to_pdf_bytes,
-            filetype_set_icons,
             device_detect_all,
             get_device_uuid,
             telemetry_http_post,

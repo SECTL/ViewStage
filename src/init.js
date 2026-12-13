@@ -355,7 +355,7 @@ function history_update_button_status() {
 
 /**
  * 主初始化入口，按顺序执行：
- * 国际化 → OOBE 检查 → PDF 文件关联 → DOM 构建 → 设置加载 → 画布初始化 →
+ * 国际化 → OOBE 检查 → 应用事件监听 → DOM 构建 → 设置加载 → 画布初始化 →
  * 历史管理器 → 事件绑定 → 快照保存 → 摄像头检测与初始化 → 关闭启动屏
  */
 async function main_init_all() {
@@ -380,8 +380,8 @@ async function main_init_all() {
                 console.log('[init] OOBE active, returning');
                 return;
             }
-            app_emit_splash_progress(0, '正在注册文件关联...');
-            window.main_setup_pdf_file_open();
+            app_emit_splash_progress(0, '正在初始化应用事件...');
+            window.main_setup_app_events();
         }
 
         app_emit_splash_progress(0, '正在构建界面...');

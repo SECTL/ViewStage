@@ -542,27 +542,6 @@ document.addEventListener('DOMContentLoaded', async () => {
                     canvasFill2xToggle.checked = settings.canvasFill2x === true;
                 }
 
-                // 文档关联状态检测（功能检测）
-                async function checkAssociation(ext, statusElId) {
-                    const statusEl = document.getElementById(statusElId);
-                    if (!statusEl || !window.__TAURI__) return;
-                    try {
-                        const { invoke } = window.__TAURI__.core;
-                        const cmd = ext === 'pdf' ? 'filetype_validate_pdf_default' : 'filetype_validate_word_default';
-                        const ok = await invoke(cmd);
-                        statusEl.textContent = ok ? '✓' : '✗';
-                        statusEl.className = 'association-status ' + (ok ? 'associated' : 'not-associated');
-                        statusEl.title = ok
-                            ? (window.i18n?.format_translate('settings.defaultSet') || '已设为默认')
-                            : (window.i18n?.format_translate('settings.defaultNotSet') || '未关联');
-                    } catch (_) {
-                        statusEl.textContent = '✗';
-                        statusEl.className = 'association-status not-associated';
-                    }
-                }
-                checkAssociation('pdf', 'pdfDefaultStatus');
-                checkAssociation('word', 'wordDefaultStatus');
-                
                 return settings;
             } catch (error) {
                 console.error('加载设置失败:', error);
@@ -1684,65 +1663,6 @@ document.addEventListener('DOMContentLoaded', async () => {
                 closeSelect(defaultRotationSelect);
                 await settings_save_all_local({ defaultRotation: value });
             });
-        });
-    }
-    
-    // 默认打开方式按钮
-    const btnSetPdf = document.getElementById('btnSetPdf');
-    if (btnSetPdf) {
-        btnSetPdf.addEventListener('click', async () => {
-            if (!window.__TAURI__) return;
-            const { invoke } = window.__TAURI__.core;
-            const origText = btnSetPdf.textContent;
-            btnSetPdf.disabled = true;
-            btnSetPdf.textContent = window.i18n?.format_translate('settings.setSetting') || '设置中...';
-            try {
-                await invoke('filetype_set_icons');
-                settings_show_dialog(
-                    window.i18n?.format_translate('common.success') || '成功',
-                    window.i18n?.format_translate('settings.pdfDefaultSetSuccess') || 'PDF 已设置为默认打开方式',
-                    'success'
-                );
-            } catch (e) {
-                console.error('设置 PDF 默认打开方式:', e);
-                settings_show_dialog(
-                    window.i18n?.format_translate('common.success') || '成功',
-                    window.i18n?.format_translate('settings.setDefaultManual') || '部分关联已注册，请在系统设置中手动设置默认程序',
-                    'info'
-                );
-            } finally {
-                btnSetPdf.disabled = false;
-                btnSetPdf.textContent = origText;
-            }
-        });
-    }
-
-    const btnSetWord = document.getElementById('btnSetWord');
-    if (btnSetWord) {
-        btnSetWord.addEventListener('click', async () => {
-            if (!window.__TAURI__) return;
-            const { invoke } = window.__TAURI__.core;
-            const origText = btnSetWord.textContent;
-            btnSetWord.disabled = true;
-            btnSetWord.textContent = window.i18n?.format_translate('settings.setSetting') || '设置中...';
-            try {
-                await invoke('filetype_set_icons');
-                settings_show_dialog(
-                    window.i18n?.format_translate('common.success') || '成功',
-                    window.i18n?.format_translate('settings.wordDefaultSetSuccess') || 'Word 文档已设置为默认打开方式',
-                    'success'
-                );
-            } catch (e) {
-                console.error('设置 Word 默认打开方式:', e);
-                settings_show_dialog(
-                    window.i18n?.format_translate('common.success') || '成功',
-                    window.i18n?.format_translate('settings.setDefaultManual') || '部分关联已注册，请在系统设置中手动设置默认程序',
-                    'info'
-                );
-            } finally {
-                btnSetWord.disabled = false;
-                btnSetWord.textContent = origText;
-            }
         });
     }
     
