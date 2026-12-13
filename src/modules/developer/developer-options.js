@@ -191,13 +191,6 @@ function developer_options_show_main(currentWidthRatio, currentMaxScale, perfMon
             </div>
         </div>
         <div class="setting-item">
-            <span class="setting-label">${_tk('developer.phoneConnect')}<span class="experimental-badge">${_tk('developer.experimental')}</span></span>
-            <label class="toggle-switch">
-                <input type="checkbox" id="devPhoneConnectToggle">
-                <span class="toggle-slider"></span>
-            </label>
-        </div>
-        <div class="setting-item">
             <span class="setting-label">${_tk('developer.docDetection')}</span>
             <span id="devGoDetection" style="cursor:pointer;font-size:18px;color:var(--color-muted, #888);padding:4px;">→</span>
         </div>
@@ -378,41 +371,6 @@ function developer_options_show_main(currentWidthRatio, currentMaxScale, perfMon
             const enabled = toggle.checked;
             if (invoke) {
                 invoke('settings_save_all', { settings: { ellipseStrokeEnabled: enabled, developerMode: true } });
-            }
-        });
-    })();
-
-    // 手机互联开关
-    (function setup_phone_connect_toggle() {
-        const toggle = document.getElementById('devPhoneConnectToggle');
-        if (!toggle) return;
-
-        // 从 config 读取持久化设置，同时检查运行状态
-        if (invoke) {
-            Promise.all([
-                window.getSettings(),
-                invoke('phone_server_status')
-            ]).then(([settingsResult, statusResult]) => {
-                const settings = settingsResult?.settings || {};
-                // 优先看运行状态，其次看 config
-                toggle.checked = !!statusResult || !!settings.phoneServerEnabled;
-            }).catch(() => {});
-        }
-
-        toggle.addEventListener('change', async () => {
-            const enabled = toggle.checked;
-            if (!invoke) return;
-            try {
-                if (enabled) {
-                    await invoke('phone_server_start');
-                } else {
-                    await invoke('phone_server_stop');
-                }
-                // 保存设置，下次启动时自动恢复
-                await invoke('settings_save_all', { settings: { phoneServerEnabled: enabled } });
-            } catch (e) {
-                console.error('[phone] 切换服务状态失败:', e);
-                toggle.checked = !enabled;
             }
         });
     })();

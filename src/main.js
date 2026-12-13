@@ -651,8 +651,6 @@ let state = {
     defaultCameraId: null,
     cameraWidth: null,
     cameraHeight: null,
-    phoneCameraActive: false,
-    phoneCameraReady: false,
     wasCameraOpenBeforeMinimize: false,
     currentImage: null,
     imageList: [],

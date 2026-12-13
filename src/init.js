@@ -572,19 +572,6 @@ async function main_init_all() {
             } catch (_) {}
         }, 3000);
 
-        // 手机互联服务由 Rust setup 根据 config.phoneServerEnabled 自动启动
-        // 此处仅记录日志，无需前端干预
-        setTimeout(async () => {
-            const invoke = window.__TAURI__?.core?.invoke;
-            if (!invoke) return;
-            try {
-                const status = await invoke('phone_server_status');
-                if (status) {
-                    console.log('[init] 手机互联服务已运行:', `http://${status.ip}:${status.port}`);
-                }
-            } catch (_) {}
-        }, 2000);
-
         // 恢复上次打开的文档（延迟执行，确保主窗口已完全加载）
         if (window.documentReaderManager) {
             setTimeout(() => {

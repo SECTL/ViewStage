@@ -30,7 +30,6 @@
 | 📸 **截图** | 画布合并导出 PNG，摄像头帧捕获，源切换自动保存批注快照 |
 | 🧩 **源管理** | 摄像头/图片/文档三源统一管理，缩放状态与批注自动保存恢复 |
 | 🖥 **渲染** | 双图层 + 平铺渲染 + 动态 DPR + 四叉树索引 + 自适应帧率 |
-| 📱 **手机互联** | LAN 局域网连接，UDP 自动发现，远程控制（翻页/批注/截图等 18 种操作），文件上传，手机摄像头推流（JPEG + H.264） |
 | 💡 **展台灯** | Seewo 文档摄像头灯光控制，USB HID 协议，支持 12 款型号，自动检测连接状态 |
 | 🖤 **黑板** | 全屏黑板模式，多页绘图，独立绘图引擎 |
 | ✋ **手掌擦除** | 多触点手掌识别，自动切换橡皮擦模式 |
@@ -111,10 +110,7 @@ CI 触发器：推送 `v*` 标签或手动触发。
 - [winreg](https://github.com/gentoo90/winreg-rs) — Windows 注册表操作（文件关联）
 - [simplelog](https://github.com/dermesser/simplelog) — 日志记录
 - [windows-sys](https://github.com/microsoft/windows-rs) — Windows API 绑定（内存清理 FFI）
-- [axum](https://github.com/tokio-rs/axum) — HTTP 服务器框架（手机互联）
 - [hidapi](https://github.com/ruabmbua/hidapi-rs) — USB HID 设备通信（展台灯控制）
-- [tower-http](https://github.com/tower-rs/tower-http) — HTTP 中间件（CORS）
-- [local-ip-address](https://github.com/EstebanBorai/local-ip-address) — 本机 IP 地址检测
 - [sysinfo](https://github.com/GuillaumeGomez/sysinfo) — 系统信息获取
 
 ### Tauri 插件

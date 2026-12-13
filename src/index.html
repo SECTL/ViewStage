@@ -11,7 +11,6 @@
     <title>ViewStage</title>
     <link rel="stylesheet" href="styles.css">
     <link rel="stylesheet" href="blackboard.css">
-    <link rel="stylesheet" href="modules/phone-connect/phone-connect.css">
     <script src="modules/settings_cache.js"></script>
     <script type="module" src="modules/pdf/pdf.min.mjs"></script>
     <script src="modules/i18n.js" defer></script>
@@ -28,18 +27,6 @@
                     import('./modules/pdf/document_reader_page.js'),
                     import('./modules/pdf/document_reader.js')
                 ]);
-
-                // 手机互联：按配置条件加载
-                try {
-                    const cfg = await window.getSettings();
-                    if (cfg?.settings?.phoneServerEnabled) {
-                        // TODO: phone-camera.js 未完成，暂不加载
-                        // const { PhoneCameraManager } = await import('./modules/camera/phone-camera.js');
-                        // window.phoneCameraManager = new PhoneCameraManager({...});
-                        await import('./modules/phone-connect/phone-events.js');
-                        await import('./modules/phone-connect/phone-connect.js');
-                    }
-                } catch(e) { console.warn('[boot] 手机互联模块加载跳过:', e); }
 
                 await import('./init.js');
             } catch(e) {
