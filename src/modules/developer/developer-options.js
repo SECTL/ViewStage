@@ -177,10 +177,6 @@ function developer_options_show_main(currentWidthRatio, currentMaxScale, perfMon
             </div>
         </div>
         <div class="setting-item">
-            <span class="setting-label">${_tk('memclean.title')}</span>
-            <span id="devGoMemclean" style="cursor:pointer;font-size:18px;color:var(--color-muted, #888);padding:4px;">→</span>
-        </div>
-        <div class="setting-item">
             <span class="setting-label">${_tk('developer.ellipseStroke')}<span class="experimental-badge">${_tk('developer.experimental')}</span></span>
             <div style="display:flex;flex-direction:column;align-items:flex-end;gap:4px;">
                 <label class="toggle-switch">
@@ -197,7 +193,6 @@ function developer_options_show_main(currentWidthRatio, currentMaxScale, perfMon
     `;
 
     document.getElementById('devGoDetection')?.addEventListener('click', developer_options_show_detection);
-    document.getElementById('devGoMemclean')?.addEventListener('click', developer_options_show_memclean);
 
     // 初始化下拉框（复用 settings.js 的统一逻辑）
     if (typeof window.settings_init_all_selects === 'function') {
@@ -374,54 +369,6 @@ function developer_options_show_main(currentWidthRatio, currentMaxScale, perfMon
             }
         });
     })();
-
-    // 动态加载 memclean 模块（供子页面使用）
-    if (typeof memclean_init !== 'function') {
-        const script = document.createElement('script');
-        script.src = './modules/memclean/memclean.js';
-        document.body.appendChild(script);
-    }
-}
-
-function developer_options_show_memclean() {
-    const page = document.getElementById('pageDevOptions');
-    if (!page) return;
-
-    page.innerHTML = `
-        <div style="display:flex;align-items:center;gap:8px;margin-bottom:16px;">
-            <span id="devBackFromMemclean" style="cursor:pointer;font-size:18px;color:var(--color-muted, #888);padding:4px;">${_tk('developer.backToMain')}</span>
-            <h2 class="page-title" style="margin:0;">${_tk('memclean.title')}</h2>
-        </div>
-        <div class="memclean-status" id="memcleanStatusRow">
-            <span class="memclean-status-dot inactive" id="memcleanStatusDot"></span>
-            <span class="memclean-status-text" id="memcleanStatusText">${_tk('memclean.statusChecking')}</span>
-        </div>
-        <h3 class="memclean-section-title" style="margin-top:12px;">${_tk('memclean.regionHeader')}</h3>
-        <div class="memclean-regions" id="memcleanRegions"></div>
-        <hr class="memclean-divider">
-        <div class="memclean-btn-row">
-            <button class="btn-action" id="memcleanCleanBtn">${_tk('memclean.cleanNow')}</button>
-            <div id="memcleanSetupRow">
-                <button class="btn-action" id="memcleanSetupBtn">${_tk('memclean.setupTask')}</button>
-            </div>
-            <div id="memcleanUninstallRow" style="display:none;">
-                <button class="btn-action" id="memcleanUninstallBtn" style="color:var(--color-muted,#888);border-color:rgba(128,128,128,0.2);font-size:12px;padding:6px 14px;">${_tk('memclean.uninstallTask')}</button>
-            </div>
-        </div>
-        <div class="memclean-hint">${_tk('memclean.hint')}</div>
-    `;
-
-    document.getElementById('devBackFromMemclean')?.addEventListener('click', developer_options_init);
-
-    // 加载并初始化 memclean 模块
-    if (typeof memclean_init === 'function') {
-        memclean_init();
-    } else {
-        const script = document.createElement('script');
-        script.src = './modules/memclean/memclean.js';
-        script.onload = () => { if (typeof memclean_init === 'function') memclean_init(); };
-        document.body.appendChild(script);
-    }
 }
 
 function developer_options_show_detection() {

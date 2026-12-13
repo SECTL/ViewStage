@@ -109,7 +109,6 @@ CI 触发器：推送 `v*` 标签或手动触发。
 - [reqwest](https://github.com/seanmonstar/reqwest) — HTTP 客户端
 - [winreg](https://github.com/gentoo90/winreg-rs) — Windows 注册表操作（文件关联）
 - [simplelog](https://github.com/dermesser/simplelog) — 日志记录
-- [windows-sys](https://github.com/microsoft/windows-rs) — Windows API 绑定（内存清理 FFI）
 - [hidapi](https://github.com/ruabmbua/hidapi-rs) — USB HID 设备通信（展台灯控制）
 - [sysinfo](https://github.com/GuillaumeGomez/sysinfo) — 系统信息获取
 

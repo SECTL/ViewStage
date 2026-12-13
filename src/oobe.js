@@ -17,7 +17,6 @@ const state = {
   frameRateMode: 'adaptive',
   blackboardEnabled: true,
   restoreLastDoc: true,
-  memCleanEnabled: true,
   cameraDeviceId: '',
   cameraWidth: null,
   cameraHeight: null,
@@ -250,8 +249,6 @@ function gatherStepData(step) {
     if (sel) state.theme = sel.dataset.theme;
   }
   if (step === 3) {
-    const memToggle = document.getElementById('memCleanToggle');
-    state.memCleanEnabled = memToggle ? memToggle.checked : true;
     const frGroup = document.getElementById('frameRateModeGroup');
     const frActive = frGroup?.querySelector('.option-btn.active');
     if (frActive) state.frameRateMode = frActive.dataset.value;
@@ -341,17 +338,6 @@ const STEP_TPL = [
     <div class="step-icon"></div>
     <div class="step-title">${_t('oobe.performance')}</div>
     <div class="step-subtitle">${_t('oobe.performanceDesc')}</div>
-    <div class="toggle-row">
-      <div>
-        <div class="toggle-label">${_t('settings.memreductClean')}</div>
-        <div class="toggle-desc">${_t('oobe.memCleanAdminHint')}</div>
-      </div>
-      <label class="toggle-switch">
-        <input type="checkbox" id="memCleanToggle" ${state.memCleanEnabled ? 'checked' : ''}>
-        <span class="toggle-slider"></span>
-      </label>
-    </div>
-    <div class="divider"></div>
     <div class="setting-row">
       <div class="setting-row-label">${_t('settings.frameRateMode')}</div>
       <div class="option-group" id="frameRateModeGroup">
@@ -580,25 +566,6 @@ function setupPerformance() {
       frGroup.querySelectorAll('.option-btn').forEach(b => b.classList.remove('active'));
       btn.classList.add('active');
     });
-  }
-  const toggle = document.getElementById('memCleanToggle');
-  if (toggle) {
-    toggle.addEventListener('change', (e) => {
-      state.memCleanEnabled = e.target.checked;
-    });
-    (async () => {
-      if (!invoke) return;
-      try {
-        const exists = await invoke('memreduct_check_skipuac');
-        if (!exists) {
-          state.memCleanEnabled = false;
-          toggle.checked = false;
-        }
-      } catch (_) {
-        state.memCleanEnabled = false;
-        toggle.checked = false;
-      }
-    })();
   }
 }
 
@@ -850,18 +817,6 @@ async function _checkForUpdate() {
 async function performFinalSave() {
   gatherStepData(state.step);
   saveCameraSettings();
-
-  if (state.memCleanEnabled && invoke) {
-    try {
-      const exists = await invoke('memreduct_check_skipuac');
-      if (!exists) {
-        await invoke('memreduct_setup');
-      }
-    } catch (err) {
-      console.warn('MemClean scheduled task setup failed, disabling:', err);
-      state.memCleanEnabled = false;
-    }
-  }
 
   const finalSettings = mergeSettings();
   await invoke('device_detect_all');
@@ -1204,7 +1159,6 @@ function mergeSettings() {
     blackboardEnabled: state.blackboardEnabled,
     restoreLastDoc: state.restoreLastDoc,
     defaultRotation: state.defaultRotation,
-    memreductCleanEnabled: state.memCleanEnabled,
     defaultCamera: state.cameraDeviceId,
     cameraWidth: state.cameraWidth,
     cameraHeight: state.cameraHeight,

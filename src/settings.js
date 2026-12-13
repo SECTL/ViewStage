@@ -13,16 +13,6 @@ import { checkForUpdate, startDownload, installDownload, onProgress, offProgress
 document.addEventListener('DOMContentLoaded', async () => {
     await i18n.init_start();
 
-    // Linux平台隐藏内存清理相关UI
-    try {
-        const { invoke } = window.__TAURI__.core;
-        const platform = await invoke('app_fetch_platform');
-        if (platform === 'linux') {
-            const el = document.getElementById('memreductCleanItem');
-            if (el) el.style.display = 'none';
-        }
-    } catch (_) {}
-    
     // ==================== 自定义弹窗函数 ====================
     function settings_show_dialog(title, message, type = 'info') {
         const existing = document.getElementById('settingsDialog');
@@ -2078,45 +2068,6 @@ document.addEventListener('DOMContentLoaded', async () => {
                 if (restartModal) restartModal.classList.add('active');
             } else {
                 settings_show_dialog(window.i18n?.format_translate('settings.saveFailed') || '保存失败', window.i18n?.format_translate('settings.saveFailedRetry') || '保存设置失败，请重试', 'error');
-            }
-        });
-    }
-
-    // 内存自动清理开关
-    const memreductCleanToggle = document.getElementById('memreductCleanToggle');
-    if (memreductCleanToggle) {
-        const invoke = window.__TAURI__?.core?.invoke;
-        if (invoke) {
-            (async () => {
-                try {
-                    const exists = await invoke('memreduct_check_skipuac');
-                    if (exists) {
-                        const r = await window.getSettings();
-                        memreductCleanToggle.checked = r.settings?.memreductCleanEnabled !== false;
-                    } else {
-                        memreductCleanToggle.checked = false;
-                        await invoke('settings_save_all', { settings: { memreductCleanEnabled: false } });
-                    }
-                } catch (_) {
-                    memreductCleanToggle.checked = false;
-                }
-            })();
-        }
-        memreductCleanToggle.addEventListener('change', async () => {
-            if (!invoke) return;
-            if (memreductCleanToggle.checked) {
-                try {
-                    const exists = await invoke('memreduct_check_skipuac');
-                    if (!exists) {
-                        await invoke('memreduct_setup');
-                    }
-                    await invoke('settings_save_all', { settings: { memreductCleanEnabled: true } });
-                } catch (e) {
-                    console.warn('memory auto clean: 计划任务设置失败', e);
-                    memreductCleanToggle.checked = false;
-                }
-            } else {
-                await invoke('settings_save_all', { settings: { memreductCleanEnabled: false } });
             }
         });
     }
