@@ -26,6 +26,7 @@ import { CameraManager, camera_format_blob_to_data_url } from './modules/camera/
 import { resetContextState, updateContextState } from './modules/canvas/context-state.js';
 import { renderStrokesToContext, getPenEffectMode } from './modules/canvas/stroke-renderer.js';
 import { createHistoryCompactor } from './modules/canvas/history-compactor.js';
+import { create_auto_update_controller } from './modules/update/auto-update.js';
 
 // === 全局变量 ===
 let last_canvas_transform = { x: null, y: null, scale: null };
@@ -877,6 +878,13 @@ let dom = {};  // DOM 元素引用缓存
 window.dom = dom;
 window.state = state;
 
+// 自动更新控制器：启动后延迟检查、后台静默下载。定时器只活在主窗口，
+// 安装必须经用户确认（on_ready 里弹确认框），绝不自动安装。
+const autoUpdate = create_auto_update_controller({
+    on_ready: () => { main_prompt_install_update(); },
+});
+window.autoUpdate = autoUpdate;
+
 const cameraManager = new CameraManager({
     state, dom, DRAW_CONFIG, ThemeManager,
     saveCurrentSourceData: () => main_save_current_source_data(),
@@ -1080,7 +1088,10 @@ function main_setup_pdf_file_open() {
     listen('settings-changed', (event) => {
         const settings = event.payload;
         console.log('收到设置更改通知:', settings);
-        
+
+        // 自动更新开关变化：关闭后停止周期检查与自动下载，手动更新 UI 不受影响。
+        window.autoUpdate?.on_settings_changed(settings);
+
         let needRestartCamera = false;
         
         if (settings.defaultCamera !== undefined) {
@@ -3463,6 +3474,44 @@ function main_show_settings_window() {
         invoke('window_show_settings').catch(error => {
             console.error('打开设置窗口失败:', error);
         });
+    }
+}
+
+// 设置窗口打开时写入的时间戳（settings.js 维护）。自动更新下载完成后，
+// 设置窗口开着就让更新页自己显示「立即安装」；否则在主窗口弹确认框。
+const SETTINGS_WINDOW_OPENED_KEY = 'viewstage.settingsWindowOpenedAt';
+const SETTINGS_WINDOW_TRUST_MS = 30 * 60 * 1000;
+
+function main_settings_window_likely_open() {
+    try {
+        const opened_at = Number(localStorage.getItem(SETTINGS_WINDOW_OPENED_KEY)) || 0;
+        return opened_at > 0 && (Date.now() - opened_at) < SETTINGS_WINDOW_TRUST_MS;
+    } catch (_) {
+        return false;
+    }
+}
+
+async function main_prompt_install_update() {
+    if (main_settings_window_likely_open()) return;
+    const ask = window.__TAURI__?.dialog?.ask;
+    if (!ask) return;
+
+    const translate = (key, fallback) => {
+        const value = window.i18n?.format_translate(key);
+        return (value && value !== key) ? value : fallback;
+    };
+
+    try {
+        const confirmed = await ask(
+            translate('settings.updateReadyPrompt', '新版本已下载完成，是否立即安装？应用将重新启动。'),
+            {
+                title: translate('settings.updateReadyTitle', '更新已就绪'),
+                kind: 'info',
+            }
+        );
+        if (confirmed) await window.autoUpdate?.install();
+    } catch (e) {
+        console.warn('[auto-update] 安装确认失败:', e);
     }
 }
 

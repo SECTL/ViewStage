@@ -554,6 +554,15 @@ async function main_init_all() {
             console.warn('[init] telemetry init failed:', e);
         });
 
+        // 自动更新：回放设置后由控制器自己延迟 10 秒再检查，不阻塞启动。
+        window.getSettings().then(result => {
+            const settings = (result && typeof result === 'object' && result.settings)
+                ? result.settings : {};
+            window.autoUpdate?.start(settings);
+        }).catch(e => {
+            console.warn('[init] auto update start failed:', e);
+        });
+
         // 缓存清理验证（延迟执行，不阻塞启动）
         setTimeout(() => {
             window.__TAURI__?.core?.invoke('cache_validate_auto_clear').catch(() => {});

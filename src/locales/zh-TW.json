@@ -223,7 +223,12 @@
     "wordDefaultSetFailed": "設定 Word 預設開啟方式失敗",
     "wordDefaultRemoved": "已取消 Word 文件預設開啟方式設定",
     "pinchZoomV2": "捏合縮放演算法 V2",
-    "pinchZoomV2Hint": "增量式縮放 + 中點錨點（需重啟）"
+    "pinchZoomV2Hint": "增量式縮放 + 中點錨點（需重啟）",
+    "autoCheckUpdate": "自動檢查更新",
+    "autoCheckUpdateHint": "背景自動檢查並下載更新，安裝前仍需確認",
+    "updateDownloadedHint": "新版本已下載完成，點擊「立即安裝」重新啟動後生效",
+    "updateReadyTitle": "更新已就緒",
+    "updateReadyPrompt": "新版本已下載完成，是否立即安裝？應用程式將重新啟動。"
   },
   "oobe": {
     "welcome": "歡迎使用 ViewStage",
