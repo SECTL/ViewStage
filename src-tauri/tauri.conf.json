@@ -55,30 +55,6 @@
       "icons/Square1024x1024Logo.png",
       "icons/Square1024x1024Logo.png",
       "icons/icon.ico"
-    ],
-    "resources": [
-      "icons/pdf.ico",
-      "icons/word.ico"
-    ],
-    "fileAssociations": [
-      {
-        "ext": ["pdf"],
-        "name": "PDF Document",
-        "role": "Viewer",
-        "mimeType": "application/pdf"
-      },
-      {
-        "ext": ["docx"],
-        "name": "Word Document",
-        "role": "Viewer",
-        "mimeType": "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
-      },
-      {
-        "ext": ["doc"],
-        "name": "Word 97-2003 Document",
-        "role": "Viewer",
-        "mimeType": "application/msword"
-      }
     ]
   },
   "plugins": {

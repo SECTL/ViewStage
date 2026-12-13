@@ -598,17 +598,8 @@ body {
     border-radius: 1px;
 }
 
-/* 阅读器翻页器指示器 */
-.toolbar-right .dr-page-indicator {
-    min-width: 64px;
-    min-height: 64px;
-    padding: 0 16px;
-    font-size: 16px;
-    font-weight: 700;
-}
-
 /* 小黑板翻页器指示器 */
-.bb-mode-group .dr-page-indicator {
+.bb-mode-group .page-indicator {
     min-width: 64px;
     min-height: 64px;
     padding: 0 16px;
@@ -711,19 +702,6 @@ body {
     z-index: 100;
     opacity: 0;
     animation: sidebarExpand 0.25s cubic-bezier(0.4, 0, 0.2, 1) forwards;
-}
-
-.sidebar.file-sidebar {
-    width: 346px;
-    overflow-x: hidden;
-}
-
-.sidebar.file-sidebar .sidebar-content {
-    overflow-x: hidden;
-}
-
-.sidebar.file-sidebar .sidebar-thumbnail {
-    max-width: 100%;
 }
 
 .sidebar.collapse {

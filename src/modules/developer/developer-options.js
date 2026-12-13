@@ -186,13 +186,7 @@ function developer_options_show_main(currentWidthRatio, currentMaxScale, perfMon
                 <span class="setting-hint">${_tk('developer.restartRequired')}</span>
             </div>
         </div>
-        <div class="setting-item">
-            <span class="setting-label">${_tk('developer.docDetection')}</span>
-            <span id="devGoDetection" style="cursor:pointer;font-size:18px;color:var(--color-muted, #888);padding:4px;">→</span>
-        </div>
     `;
-
-    document.getElementById('devGoDetection')?.addEventListener('click', developer_options_show_detection);
 
     // 初始化下拉框（复用 settings.js 的统一逻辑）
     if (typeof window.settings_init_all_selects === 'function') {
@@ -369,70 +363,4 @@ function developer_options_show_main(currentWidthRatio, currentMaxScale, perfMon
             }
         });
     })();
-}
-
-function developer_options_show_detection() {
-    const page = document.getElementById('pageDevOptions');
-    if (!page) return;
-
-    page.innerHTML = `
-        <div style="display:flex;align-items:center;gap:8px;margin-bottom:16px;">
-            <span id="devBackToMain" style="cursor:pointer;font-size:18px;color:var(--color-muted, #888);padding:4px;">${_tk('developer.backToMain')}</span>
-            <h2 class="page-title" style="margin:0;">${_tk('developer.detectionTitle')}</h2>
-        </div>
-        <div class="setting-item">
-            <span class="setting-label">${_tk('developer.detectMsOffice')}</span>
-            <div style="display:flex;align-items:center;gap:8px;">
-                <span id="devWordStatus" style="font-size:13px;color:var(--color-muted, #888);">${_tk('developer.notDetected')}</span>
-                <button class="btn-action" data-check="word">${_tk('developer.docDetection')}</button>
-            </div>
-        </div>
-        <div class="setting-item">
-            <span class="setting-label">${_tk('developer.detectWps')}</span>
-            <div style="display:flex;align-items:center;gap:8px;">
-                <span id="devWpsStatus" style="font-size:13px;color:var(--color-muted, #888);">${_tk('developer.notDetected')}</span>
-                <button class="btn-action" data-check="wps">${_tk('developer.docDetection')}</button>
-            </div>
-        </div>
-        <div class="setting-item">
-            <span class="setting-label">${_tk('developer.detectLibreOffice')}</span>
-            <div style="display:flex;align-items:center;gap:8px;">
-                <span id="devLibreStatus" style="font-size:13px;color:var(--color-muted, #888);">${_tk('developer.notDetected')}</span>
-                <button class="btn-action" data-check="libreoffice">${_tk('developer.docDetection')}</button>
-            </div>
-        </div>
-    `;
-
-    document.getElementById('devBackToMain')?.addEventListener('click', developer_options_init);
-
-    const statusIds = { word: 'devWordStatus', wps: 'devWpsStatus', libreoffice: 'devLibreStatus' };
-    const invoke = window.__TAURI__?.core?.invoke;
-    if (!invoke) return;
-
-    document.querySelectorAll('[data-check]').forEach(btn => {
-        btn.addEventListener('click', () => {
-            const check = btn.dataset.check;
-            const statusEl = document.getElementById(statusIds[check]);
-            if (!statusEl) return;
-
-            statusEl.textContent = _tk('developer.detecting');
-            statusEl.style.color = 'var(--color-muted, #888)';
-            statusEl.style.fontSize = '13px';
-            statusEl.style.fontWeight = 'normal';
-
-            invoke('office_check_runtime').then(r => r[check])
-                .then(ok => {
-                    statusEl.textContent = ok ? '✓' : '✗';
-                    statusEl.style.color = ok ? '#2ecc71' : '#e74c3c';
-                    statusEl.style.fontSize = '20px';
-                    statusEl.style.fontWeight = 'bold';
-                })
-                .catch(() => {
-                    statusEl.textContent = '✗';
-                    statusEl.style.color = '#e74c3c';
-                    statusEl.style.fontSize = '20px';
-                    statusEl.style.fontWeight = 'bold';
-                });
-        });
-    });
 }

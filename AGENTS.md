@@ -32,7 +32,7 @@ Requires Visual Studio 2022+ with "Desktop development with C++" workload. The e
 
 ## Frontend (`src/`)
 
-- **Entrypoint**: `src/index.html` loads `JS/pdf.min.js`, `JS/pdf.worker.min.js`, `i18n.js`, then module scripts `themes/theme.js`, `main.js`, `init.js`.
+- **Entrypoint**: `src/index.html` loads `modules/settings_cache.js`, `i18n.js`, then module scripts `themes/theme.js`, `main.js`, `init.js`.
 - **No bundler** — ES modules loaded directly; use `type="module"` for imports.
 - Init flow: `init.js` DOMContentLoaded → init i18n → initDOM → initCanvas → bindAllEvents → load settings → openCamera → close splashscreen.
 - Architecture: image layer (`<img>`) + annotation layer (`<canvas>`) in a `canvas-wrapper`.
@@ -58,7 +58,6 @@ None found. No test framework is configured.
 
 ## Key Quirks
 
-- Office document conversion uses PowerShell COM interop (Word/WPS/LibreOffice) — **Windows only**.
 - `tauri.conf.json:bundle.targets` is `"all"` — produces both MSI and NSIS installers.
 - NSIS installer hooks at `installer-hooks.nsh` — runs `ViewStage.exe --uninstall-cleanup` on uninstall.
 - `model/` and `cache/` dirs are gitignored; ONNX model files go under `%APPDATA%/SECTL/ViewStage/models/`.

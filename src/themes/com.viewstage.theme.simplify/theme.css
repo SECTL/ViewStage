@@ -590,12 +590,6 @@ body {
     margin-right: 0;
 }
 
-.toolbar-dr-group {
-    display: inline-flex;
-    align-items: center;
-    gap: 2px;
-}
-
 .toolbar-separator {
     width: 1px;
     height: 24px;
@@ -671,7 +665,7 @@ body {
     padding: 8px;
 }
 
-:is(.toolbar, .bb-toolbar).hide-text .dr-page-indicator {
+:is(.toolbar, .bb-toolbar).hide-text .page-indicator {
     min-height: 36px;
 }
 
@@ -699,19 +693,6 @@ body {
     z-index: 100;
     opacity: 0;
     animation: sidebarExpand 0.25s cubic-bezier(0.4, 0, 0.2, 1) forwards;
-}
-
-.sidebar.file-sidebar {
-    width: 288px;
-    overflow-x: hidden;
-}
-
-.sidebar.file-sidebar .sidebar-content {
-    overflow-x: hidden;
-}
-
-.sidebar.file-sidebar .sidebar-thumbnail {
-    max-width: 100%;
 }
 
 .sidebar.collapse {

@@ -20,15 +20,14 @@
 |------|------|
 | 📷 **摄像头** | 实时画面采集，多设备/分辨率切换，旋转/镜像/黑白/亮度对比度调节，降噪，最小化自动关开 |
 | 🖼 **图片** | 导入本地图片，缩略图侧边栏，旋转/居中/删除 |
-| 📄 **文档** | PDF.js 渲染 PDF；PowerShell COM 自动转换 Word（Office/WPS/LibreOffice）为 PDF；系统文件关联 |
 | ✏️ **批注** | 移动/批注/橡皮擦三模式，压感笔锋，Catmull-Rom 平滑，自定义颜色粗细，笔画分割擦除 |
 | ↩️ **撤销** | Command 模式撤销重做，上限 50 步，超限自动压缩快照 |
 | 🎨 **主题** | 深色/浅色双内置主题，支持 .vst 自定义导入，实时切换 |
 | 🌐 **国际化** | 简体中文、繁体中文、英文、日语、韩语、法语、德语、西班牙语、俄语（9 种语言） |
-| ⚙️ **设置** | 画布/画笔/信号源/文件关联/缓存/日志管理，设置导入导出 JSON |
+| ⚙️ **设置** | 画布/画笔/信号源/缓存/日志管理，设置导入导出 JSON |
 | 🔄 **更新** | 检查 GitHub Release，多镜像下载，进度条，自动安装 |
 | 📸 **截图** | 画布合并导出 PNG，摄像头帧捕获，源切换自动保存批注快照 |
-| 🧩 **源管理** | 摄像头/图片/文档三源统一管理，缩放状态与批注自动保存恢复 |
+| 🧩 **源管理** | 摄像头/图片双源统一管理，缩放状态与批注自动保存恢复 |
 | 🖥 **渲染** | 双图层 + 平铺渲染 + 动态 DPR + 四叉树索引 + 自适应帧率 |
 | 💡 **展台灯** | Seewo 文档摄像头灯光控制，USB HID 协议，支持 12 款型号，自动检测连接状态 |
 | 🖤 **黑板** | 全屏黑板模式，多页绘图，独立绘图引擎 |
@@ -42,8 +41,6 @@
 | **前端** | Vanilla HTML5 + CSS3 + JavaScript (ES Module) — 无 bundler、无 Node.js 构建 |
 | **后端** | Rust |
 | **桌面框架** | Tauri v2 |
-| **PDF 渲染** | PDF.js |
-| **Word 转换** | PowerShell COM 互操作 (Office/WPS/LibreOffice) |
 | **日志** | simplelog |
 
 
@@ -61,10 +58,6 @@
 - **摄像头**：用于展台功能（可选）
 - **内存**：建议 4GB 以上
 - **存储**：约 100MB（含运行时）
-
-### 可选依赖
-
-- **Microsoft Office** / **WPS Office** / **LibreOffice**：用于 Word 文档转换
 
 ## 开发环境要求
 
@@ -95,10 +88,6 @@ CI 触发器：推送 `v*` 标签或手动触发。
 - [Tauri](https://tauri.app/) — 构建更安全、更轻量的桌面应用
 - [Tokio](https://tokio.rs/) — Rust 异步运行时
 
-### 前端库
-
-- [PDF.js](https://mozilla.github.io/pdf.js/) — Mozilla 的 PDF 渲染库
-
 ### Rust 库
 
 - [image](https://github.com/image-rs/image) — 图像编解码与处理
@@ -107,7 +96,7 @@ CI 触发器：推送 `v*` 标签或手动触发。
 - [rayon](https://github.com/rayon-rs/rayon) — 数据并行计算
 - [chrono](https://github.com/chronotope/chrono) — 日期时间库
 - [reqwest](https://github.com/seanmonstar/reqwest) — HTTP 客户端
-- [winreg](https://github.com/gentoo90/winreg-rs) — Windows 注册表操作（文件关联）
+- [winreg](https://github.com/gentoo90/winreg-rs) — Windows 注册表操作
 - [simplelog](https://github.com/dermesser/simplelog) — 日志记录
 - [hidapi](https://github.com/ruabmbua/hidapi-rs) — USB HID 设备通信（展台灯控制）
 - [sysinfo](https://github.com/GuillaumeGomez/sysinfo) — 系统信息获取

@@ -428,11 +428,6 @@ document.addEventListener('DOMContentLoaded', async () => {
                     }
                 }
 
-                const restoreLastDocToggle = document.getElementById('restoreLastDocToggle');
-                if (restoreLastDocToggle) {
-                    restoreLastDocToggle.checked = settings.restoreLastDoc !== false;
-                }
-
                 const frameRateModeGroup = document.getElementById('frameRateModeGroup');
                 if (frameRateModeGroup) {
                     const mode = settings.frameRateMode || 'adaptive';
@@ -462,21 +457,6 @@ document.addEventListener('DOMContentLoaded', async () => {
                     }
                 }
 
-                const docReaderZoomGroup = document.getElementById('docReaderZoomGroup');
-                if (docReaderZoomGroup) {
-                    const zoom = settings.docReaderDefaultZoom || 'fitWidth';
-                    docReaderZoomGroup.dataset.active = zoom;
-                    const buttons = docReaderZoomGroup.querySelectorAll('.option-btn');
-                    buttons.forEach(btn => {
-                        btn.classList.toggle('active', btn.dataset.value === zoom);
-                    });
-                }
-
-                const docReaderShowMinimizeToggle = document.getElementById('docReaderShowMinimizeToggle');
-                if (docReaderShowMinimizeToggle) {
-                    docReaderShowMinimizeToggle.checked = settings.docReaderShowMinimize !== false;
-                }
-                
                 // 主题设置 — 卡片模式
                 const savedTheme = settings.theme || 'com.viewstage.theme.simplify';
                 settings_load_user_themes(savedTheme);
@@ -1516,23 +1496,6 @@ document.addEventListener('DOMContentLoaded', async () => {
         });
     }
 
-    // 恢复上次文档状态开关
-    const restoreLastDocToggle = document.getElementById('restoreLastDocToggle');
-    if (restoreLastDocToggle) {
-        restoreLastDocToggle.addEventListener('change', async () => {
-            const enabled = restoreLastDocToggle.checked;
-            await settings_save_all_local({ restoreLastDoc: enabled });
-            window.__restoreLastDocEnabled = enabled;
-            // 关闭时立即清理保存的文档状态和缓存
-            if (!enabled) {
-                await settings_save_all_local({ lastOpenDoc: null });
-                if (window.documentReaderManager) {
-                    await window.documentReaderManager.delete_annotation_cache_files?.();
-                }
-            }
-        });
-    }
-
     // 帧率模式选择
     const frameRateModeGroup = document.getElementById('frameRateModeGroup');
     if (frameRateModeGroup) {
@@ -1570,28 +1533,6 @@ document.addEventListener('DOMContentLoaded', async () => {
         });
     }
 
-    // 文档阅读器默认缩放
-    const docReaderZoomGroup = document.getElementById('docReaderZoomGroup');
-    if (docReaderZoomGroup) {
-        const buttons = docReaderZoomGroup.querySelectorAll('.option-btn');
-        buttons.forEach(btn => {
-            btn.addEventListener('click', async () => {
-                const zoom = btn.dataset.value;
-                docReaderZoomGroup.dataset.active = zoom;
-                buttons.forEach(b => b.classList.toggle('active', b === btn));
-                await settings_save_all_local({ docReaderDefaultZoom: zoom });
-            });
-        });
-    }
-
-    // 文档阅读器显示最小化按钮
-    const docReaderShowMinimizeToggle = document.getElementById('docReaderShowMinimizeToggle');
-    if (docReaderShowMinimizeToggle) {
-        docReaderShowMinimizeToggle.addEventListener('change', async () => {
-            await settings_save_all_local({ docReaderShowMinimize: docReaderShowMinimizeToggle.checked });
-        });
-    }
-    
     // 主题卡片选择
     const themeGrid = document.getElementById('themeGrid');
     if (themeGrid) {
@@ -2230,7 +2171,6 @@ document.addEventListener('DOMContentLoaded', async () => {
                 'btnStorage': 'pageStorage',
                 'btnCanvas': 'pageCanvas',
                 'btnSource': 'pageSource',
-                'btnDocReader': 'pageDocReader',
                 'btnTheme': 'pageTheme',
                 'btnAbout': 'pageAbout'
             };

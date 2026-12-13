@@ -101,8 +101,6 @@ export class CameraManager {
         await this.d.updateSource('cam');
 
         state.currentImageIndex = -1;
-        state.currentFolderIndex = -1;
-        state.currentFolderPageIndex = -1;
 
         this.hideNoCameraMessage();
 
@@ -158,11 +156,6 @@ export class CameraManager {
         if (state.currentImage && state.currentImageIndex >= 0) {
             const imgData = state.imageList[state.currentImageIndex];
             if (imgData?.sourceId) await this.d.updateSource(imgData.sourceId);
-            this.d.renderImageCentered(state.currentImage);
-        } else if (state.currentImage && state.currentFolderIndex >= 0 && state.currentFolderPageIndex >= 0) {
-            const folder = state.fileList[state.currentFolderIndex];
-            const page = folder.pages[state.currentFolderPageIndex];
-            if (page?.sourceId) await this.d.updateSource(page.sourceId);
             this.d.renderImageCentered(state.currentImage);
         } else {
             this.d.deleteImageLayer();
@@ -476,8 +469,7 @@ export class CameraManager {
             newState = 'camera';
             html = `${ThemeManager.theme_fetch_icon('camera', { alt: photoText })}${showText ? photoText : ''}`;
             title = window.i18n?.format_translate('camera.captureFrame') || '捕获摄像头画面';
-        } else if ((state.currentImageIndex >= 0 && state.imageList.length > 0) ||
-                   (state.currentFolderIndex >= 0 && state.currentFolderPageIndex >= 0)) {
+        } else if (state.currentImageIndex >= 0 && state.imageList.length > 0) {
             newState = 'switch';
             html = `${ThemeManager.theme_fetch_icon('camera-fill', { alt: switchToCameraText })}${showText ? switchToCameraText : ''}`;
             title = window.i18n?.format_translate('camera.switchToCamera') || '返回摄像头';

@@ -20,7 +20,6 @@ import {
     history_format_compact,
     MAX_HISTORY_STEPS
 } from './modules/history.js';
-import { DocLoader } from './modules/pdf/document_loader.js';
 import { InputSource, DragTapSource, PinchZoomSource, PinchZoomSourceV2, ZoomWallDamper, TOLERANCE } from './modules/gesture/index.js';
 import { CameraManager, camera_format_blob_to_data_url } from './modules/camera/camera.js';
 import { resetContextState, updateContextState } from './modules/canvas/context-state.js';
@@ -218,15 +217,6 @@ function main_update_gesture_velocity(isTwoFinger) {
 
     state._lastCanvasX = state.canvasX;
     state._lastCanvasY = state.canvasY;
-}
-
-// === PDF.js 配置 ===
-function main_init_pdfjs() {
-    return DocLoader.init_pdfjs();
-}
-
-async function main_wait_pdfjs(maxWait = 5000) {
-    return DocLoader.wait_pdfjs(maxWait);
 }
 
 // === 全局配置 ===
@@ -656,11 +646,6 @@ let state = {
     currentImage: null,
     imageList: [],
     currentImageIndex: -1,
-    fileList: [],
-    currentFolderIndex: -1,
-    currentFolderPageIndex: -1,
-    pdfDocuments: new Map(),
-    loadedPages: new Set(),
     currentPressure: 0.5,
     currentVelocity: 0,
     isPalmErasing: false,
@@ -668,98 +653,12 @@ let state = {
     palmEraserSize: 60
 };
 
-const MAX_PDF_CACHE = 10;
-
 // === 源ID管理系统 ===
-// 统一管理所有源（摄像头、图片、文档）的缩放和批注数据
+// 统一管理所有源（摄像头、图片）的缩放和批注数据
 
 let sourceIdCounters = {
-    pic: 0,
-    doc: 0
+    pic: 0
 };
-
-function main_calculate_md5(bytes) {
-    const data = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
-    const original_len = data.length;
-    const padded_len = (((original_len + 8) >> 6) + 1) << 6;
-    const buffer = new Uint8Array(padded_len);
-    buffer.set(data);
-    buffer[original_len] = 0x80;
-
-    const bit_len = original_len * 8;
-    for (let i = 0; i < 8; i++) {
-        buffer[padded_len - 8 + i] = Math.floor(bit_len / Math.pow(256, i)) & 0xff;
-    }
-
-    const shifts = [
-        7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22,
-        5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14, 20,
-        4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23,
-        6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21
-    ];
-    const table = Array.from({ length: 64 }, (_, i) =>
-        Math.floor(Math.abs(Math.sin(i + 1)) * 0x100000000) >>> 0
-    );
-
-    let a0 = 0x67452301;
-    let b0 = 0xefcdab89;
-    let c0 = 0x98badcfe;
-    let d0 = 0x10325476;
-
-    const add32 = (a, b) => (a + b) >>> 0;
-    const left_rotate = (x, c) => ((x << c) | (x >>> (32 - c))) >>> 0;
-
-    for (let offset = 0; offset < padded_len; offset += 64) {
-        const m = new Uint32Array(16);
-        for (let i = 0; i < 16; i++) {
-            const j = offset + i * 4;
-            m[i] = (buffer[j] | (buffer[j + 1] << 8) | (buffer[j + 2] << 16) | (buffer[j + 3] << 24)) >>> 0;
-        }
-
-        let a = a0;
-        let b = b0;
-        let c = c0;
-        let d = d0;
-
-        for (let i = 0; i < 64; i++) {
-            let f;
-            let g;
-            if (i < 16) {
-                f = (b & c) | (~b & d);
-                g = i;
-            } else if (i < 32) {
-                f = (d & b) | (~d & c);
-                g = (5 * i + 1) % 16;
-            } else if (i < 48) {
-                f = b ^ c ^ d;
-                g = (3 * i + 5) % 16;
-            } else {
-                f = c ^ (b | ~d);
-                g = (7 * i) % 16;
-            }
-            const tmp = d;
-            d = c;
-            c = b;
-            b = add32(b, left_rotate(add32(add32(a, f >>> 0), add32(table[i], m[g])), shifts[i]));
-            a = tmp;
-        }
-
-        a0 = add32(a0, a);
-        b0 = add32(b0, b);
-        c0 = add32(c0, c);
-        d0 = add32(d0, d);
-    }
-
-    const word_to_hex = (word) => {
-        let out = '';
-        for (let i = 0; i < 4; i++) {
-            out += ((word >>> (i * 8)) & 0xff).toString(16).padStart(2, '0');
-        }
-        return out;
-    };
-
-    return word_to_hex(a0) + word_to_hex(b0) + word_to_hex(c0) + word_to_hex(d0);
-}
 
 let currentSourceId = null;
 
@@ -768,22 +667,14 @@ let sourceDataStore = {};
 const MAX_SOURCE_CACHE = 50;
 
 // 生成源ID
-function main_create_source_id(type, pageIndex = null) {
+function main_create_source_id(type) {
     if (type === 'cam') {
         return 'cam';
     } else if (type === 'pic') {
         sourceIdCounters.pic++;
         return `pic-${sourceIdCounters.pic}`;
-    } else if (type === 'doc') {
-        if (pageIndex !== null && pageIndex !== undefined) {
-            return `doc-${sourceIdCounters.doc}-${pageIndex}`;
-        } else {
-            console.error('[错误] main_create_source_id: 文档类型必须提供pageIndex参数');
-            sourceIdCounters.doc++;
-            return `doc-${sourceIdCounters.doc}-unknown`;
-        }
     }
-    
+
     console.error(`[错误] main_create_source_id: 未知的类型参数: ${type}`);
     return `unknown-${Date.now()}`;
 }
@@ -1195,303 +1086,6 @@ function main_setup_app_events() {
         console.error('settings-changed 事件监听失败:', err);
     });
     
-}
-
-async function main_render_pdf_pages_lazy(pdf, totalPages, initialPages = 3, docNumber = null) {
-    return DocLoader.render_pdf_pages_lazy(pdf, totalPages, initialPages, docNumber);
-}
-
-const PDF_INITIAL_RENDER_PAGES = 20;
-
-async function main_load_pdf_from_path(filePath, autoOpen = false) {
-    if (currentSourceId) {
-        main_save_current_source_data();
-    }
-    
-    const wasCameraOpen = state.isCameraOpen;
-    
-    if (state.isCameraOpen) {
-        await main_update_camera_state(false);
-    }
-    
-    console.log('开始加载文件:', filePath);
-    
-    const fileName_lower = filePath.toLowerCase();
-    const isWord = fileName_lower.endsWith('.docx') || fileName_lower.endsWith('.doc');
-    
-    if (isWord) {
-        main_show_loading_overlay(window.i18n?.format_translate('loading.detectingOffice') || '正在检测 Office 软件...');
-        
-        const { invoke } = window.__TAURI__.core;
-        const { fs } = window.__TAURI__;
-        
-        let detection;
-        try {
-            detection = await invoke('office_detect_all');
-            console.log('Office 检测结果:', detection);
-            if (detection.recommended === 'None') {
-                main_hide_loading_overlay();
-                main_show_error_dialog(
-                    window.i18n?.format_translate('errors.officeNotInstalled') || 'Office 未安装',
-                    window.i18n?.format_translate('errors.officeNotInstalledDesc') || '未检测到可用的 Office 软件\n\n请安装以下软件之一：\n• Microsoft Word\n• WPS Office\n• LibreOffice\n\n或将 Word 文档另存为 PDF 后导入'
-                );
-                if (wasCameraOpen) await main_update_camera_state(true);
-                return;
-            }
-        } catch (e) {
-            main_hide_loading_overlay();
-            console.log('检测 Office 失败:', e);
-            main_show_error_dialog(
-                window.i18n?.format_translate('errors.officeDetectFailed') || '检测失败',
-                window.i18n?.format_translate('errors.officeDetectFailedDesc') || '检测 Office 软件失败，请重试'
-            );
-            if (wasCameraOpen) await main_update_camera_state(true);
-            return;
-        }
-        
-        main_update_loading_progress(window.i18n?.format_translate('loading.readingFile') || '正在读取文件...');
-        
-        let fileData;
-        try {
-            fileData = await fs.readFile(filePath);
-        } catch (readError) {
-            main_hide_loading_overlay();
-            console.error('文件读取失败:', readError);
-            main_show_error_dialog(
-                window.i18n?.format_translate('errors.readFailed') || '读取失败',
-                window.i18n?.format_translate('errors.readFailedDesc') || '无法读取文件'
-            );
-            if (wasCameraOpen) await main_update_camera_state(true);
-            return;
-        }
-        
-        let uint8Array;
-        if (Array.isArray(fileData)) {
-            uint8Array = new Uint8Array(fileData);
-        } else {
-            uint8Array = new Uint8Array(fileData);
-        }
-        
-        console.log('文件大小:', uint8Array.length, '字节');
-        const fileMd5 = main_calculate_md5(uint8Array);
-        
-        main_update_loading_progress(window.i18n?.format_translate('loading.processingWord') || '正在处理 Word 文档...');
-        
-        const fileName = filePath.split(/[\\/]/).pop();
-        const fileDataForConvert = Array.from(uint8Array);
-        fileData = null;
-        uint8Array = null;
-        
-        let pdfPath = null;
-        try {
-            pdfPath = await invoke('office_convert_docx_to_pdf_bytes', {
-                fileData: fileDataForConvert,
-                fileName: fileName
-            });
-            console.log('Word 文档已转换为 PDF:', pdfPath);
-        } catch (convertError) {
-            main_hide_loading_overlay();
-            console.error('Word 转换失败:', convertError);
-            const errorMsg = String(convertError);
-            let friendlyMsg = window.i18n?.format_translate('errors.wordConvertFailed') || 'Word 文档转换失败';
-            
-            if (errorMsg.includes('Office') || errorMsg.includes('Word') || errorMsg.includes('WPS')) {
-                friendlyMsg = window.i18n?.format_translate('errors.officeCallFailed') || 'Office 软件调用失败\n\n可能的原因：\n• Office 软件未正确安装\n• 文件被其他程序占用\n• 文件格式不支持';
-            }
-            
-            main_show_error_dialog(
-                window.i18n?.format_translate('errors.convertFailed') || '转换失败',
-                friendlyMsg,
-                () => {
-                    main_load_pdf_from_path(filePath);
-                }
-            );
-            if (wasCameraOpen) await main_update_camera_state(true);
-            return;
-        }
-        
-        main_update_loading_progress(window.i18n?.format_translate('loading.renderingPage') || '正在渲染页面...');
-        
-        try {
-            const pdfReady = await main_wait_pdfjs();
-            if (!pdfReady) {
-                main_hide_loading_overlay();
-                console.error('PDF.js 库加载超时');
-                main_show_error_dialog(
-                    window.i18n?.format_translate('errors.loadFailed') || '加载失败',
-                    window.i18n?.format_translate('errors.pdfLoadTimeout') || 'PDF 库加载超时\n\n请重启应用后重试'
-                );
-                if (wasCameraOpen) await main_update_camera_state(true);
-                return;
-            }
-            
-            let pdfBytes = await fs.readFile(pdfPath);
-            let pdfArrayBuffer = pdfBytes.buffer;
-            const pdf = await pdfjsLib.getDocument({
-                data: pdfArrayBuffer,
-                enableXfa: false,
-                useSystemFonts: false,
-                isEvalSupported: false
-            }).promise;
-            pdfBytes = null;
-            pdfArrayBuffer = null;
-            console.log('PDF加载成功，页数:', pdf.numPages);
-            
-            const totalPages = pdf.numPages;
-            const fileName = filePath.split(/[/\\]/).pop().replace(/\.(pdf|docx|doc)$/i, '');
-            const docNumber = sourceIdCounters.doc++;
-            
-            const folder = {
-                name: fileName,
-                pages: [],
-                isPdf: true,
-                pdfDoc: pdf,
-                totalPages: totalPages,
-                docNumber: docNumber,
-                fileMd5: fileMd5
-            };
-            
-            if (state.pdfDocuments.size >= MAX_PDF_CACHE) {
-                const firstKey = state.pdfDocuments.keys().next().value;
-                main_delete_pdf_blob_urls(firstKey);
-                state.pdfDocuments.delete(firstKey);
-                console.log(`[PDF缓存] 缓存已满,移除文档: ${firstKey}`);
-            }
-            
-            state.pdfDocuments.set(docNumber, pdf);
-            
-            const processedPages = await main_render_pdf_pages_lazy(pdf, totalPages, PDF_INITIAL_RENDER_PAGES, docNumber);
-            folder.pages = processedPages;
-            
-            state.fileList.push(folder);
-            main_update_file_sidebar_content();
-            main_show_file_sidebar();
-            
-            main_hide_loading_overlay();
-            console.log(`文件已导入: ${folder.name}，共${folder.pages.length}页`);
-
-            if (autoOpen && window.documentReaderManager) {
-                const fileIndex = state.fileList.length - 1;
-                main_hide_file_sidebar();
-                window.documentReaderManager.open(fileIndex);
-            }
-            
-            if (wasCameraOpen) await main_update_camera_state(true);
-            
-            try {
-                await fs.remove(pdfPath);
-            } catch (e) {
-                console.log('清理转换的 PDF 失败:', e);
-            }
-        } catch (error) {
-            main_hide_loading_overlay();
-            console.error('文件导入失败:', error);
-            main_show_error_dialog(
-                window.i18n?.format_translate('errors.importFailed') || '导入失败',
-                window.i18n?.format_translate('errors.importFailedDesc') || '文件导入失败，请确保文件格式正确'
-            );
-            if (wasCameraOpen) await main_update_camera_state(true);
-        }
-        
-        return;
-    }
-    
-    main_show_loading_overlay(window.i18n?.format_translate('loading.importingFile') || '正在导入文件...');
-    
-    try {
-        const pdfReady = await main_wait_pdfjs();
-        if (!pdfReady) {
-            main_hide_loading_overlay();
-            console.error('PDF.js 库加载超时');
-            main_show_error_dialog(
-                window.i18n?.format_translate('errors.loadFailed') || '加载失败',
-                window.i18n?.format_translate('errors.pdfLoadTimeout') || 'PDF 库加载超时\n\n请重启应用后重试'
-            );
-            if (wasCameraOpen) await main_update_camera_state(true);
-            return;
-        }
-        
-        const { fs } = window.__TAURI__;
-        
-        let fileData;
-        try {
-            fileData = await fs.readFile(filePath);
-            console.log('文件读取成功，数据类型:', typeof fileData, '是否数组:', Array.isArray(fileData));
-        } catch (readError) {
-            console.error('文件读取失败:', readError);
-            main_hide_loading_overlay();
-            main_show_error_dialog(
-                window.i18n?.format_translate('errors.readFailed') || '读取失败',
-                window.i18n?.format_translate('errors.readFailedDesc') || '无法读取文件'
-            );
-            if (wasCameraOpen) await main_update_camera_state(true);
-            return;
-        }
-        
-        let uint8Array;
-        if (Array.isArray(fileData)) {
-            uint8Array = new Uint8Array(fileData);
-        } else if (fileData instanceof ArrayBuffer) {
-            uint8Array = new Uint8Array(fileData);
-        } else {
-            uint8Array = new Uint8Array(fileData);
-        }
-        
-        console.log('PDF数据大小:', uint8Array.length);
-
-        // PDF 解析（Worker 线程）与 MD5（主线程）并发执行
-        const pdfPromise = pdfjsLib.getDocument({
-            data: uint8Array,
-            enableXfa: false,
-            useSystemFonts: false,
-            isEvalSupported: false
-        }).promise;
-        const fileMd5 = main_calculate_md5(uint8Array);
-        const pdf = await pdfPromise;
-        fileData = null;
-        uint8Array = null;
-        console.log('PDF加载成功，页数:', pdf.numPages);
-        
-        const totalPages = pdf.numPages;
-        const fileName = filePath.split(/[/\\]/).pop().replace(/\.(pdf|docx|doc)$/i, '');
-        const docNumber = sourceIdCounters.doc++;
-        
-        const folder = {
-            name: fileName,
-            pages: [],
-            isWord: false,
-            pdfDoc: pdf,
-            totalPages: totalPages,
-            docNumber: docNumber,
-            fileMd5: fileMd5
-        };
-        
-        const processedPages = await main_render_pdf_pages_lazy(pdf, totalPages, PDF_INITIAL_RENDER_PAGES, docNumber);
-        folder.pages = processedPages;
-        
-        state.fileList.push(folder);
-        main_update_file_sidebar_content();
-        main_show_file_sidebar();
-        
-        main_hide_loading_overlay();
-        console.log(`文件已导入: ${folder.name}，共${folder.pages.length}页`);
-        
-        if (autoOpen && window.documentReaderManager) {
-            const fileIndex = state.fileList.length - 1;
-            main_hide_file_sidebar();
-            window.documentReaderManager.open(fileIndex);
-        }
-        
-        if (wasCameraOpen) await main_update_camera_state(true);
-    } catch (error) {
-        main_hide_loading_overlay();
-        console.error('文件导入失败:', error);
-        main_show_error_dialog(
-            window.i18n?.format_translate('errors.importFailed') || '导入失败',
-            window.i18n?.format_translate('errors.importFailedDesc') || '文件导入失败，请确保文件格式正确'
-        );
-        if (wasCameraOpen) await main_update_camera_state(true);
-    }
 }
 
 // 处理窗口大小变化（防抖 150ms）
@@ -2108,11 +1702,6 @@ function main_setup_click_outside() {
         const isClickInsidePanel = panel.contains(e.target);
         const isClickOnBtnComment = dom.btnComment.contains(e.target);
         const isClickOnBtnEraser = dom.btnEraser.contains(e.target);
-        // 阅读器模式也有自己的笔/橡皮按钮
-        const drCommentBtn = document.getElementById('drBtnComment');
-        const drEraserBtn = document.getElementById('drBtnEraser');
-        const isClickOnDrBtnComment = drCommentBtn?.contains(e.target);
-        const isClickOnDrBtnEraser = drEraserBtn?.contains(e.target);
         // 小黑板自己的笔/橡皮按钮
         const bbCommentBtn = document.getElementById('bbBtnComment');
         const bbEraserBtn = document.getElementById('bbBtnEraser');
@@ -2120,7 +1709,6 @@ function main_setup_click_outside() {
         const isClickOnBbBtnEraser = bbEraserBtn?.contains(e.target);
         
         if (!isClickInsidePanel && !isClickOnBtnComment && !isClickOnBtnEraser
-            && !isClickOnDrBtnComment && !isClickOnDrBtnEraser
             && !isClickOnBbBtnComment && !isClickOnBbBtnEraser) {
             main_hide_pen_control_panel();
         }
@@ -2282,15 +1870,10 @@ function main_setup_tool_events() {
         } catch (_) {}
     }
     dom.btnSettings.addEventListener('click', main_show_settings);
-    dom.btnSave.addEventListener('click', main_handle_file_sidebar_toggle);
     dom.btnMinimize.addEventListener('click', main_hide_window);
     dom.btnMenu.addEventListener('click', main_handle_menu_toggle);
     dom.btnExpand.addEventListener('click', main_handle_sidebar_toggle);
     dom.btnBlackboard.addEventListener('click', async () => {
-        // 如果阅读器已打开，先关闭阅读器再打开小黑板
-        if (window.documentReaderManager?.is_open) {
-            await window.documentReaderManager.close();
-        }
         const bb = await window.blackboard_ensure_loaded(dom.canvasContainer);
         if (bb) {
             if (bb.is_open) {
@@ -2362,9 +1945,9 @@ function main_handle_menu_outside_click(e) {
 }
 
 // 展台灯开关
-// 状态统一存放在 window 上：camera.js / document_reader.js 通过
+// 状态统一存放在 window 上：camera.js 通过
 // window.__savedLightState / window.__lightOn 读写同一份状态，
-// 模块级变量会与之割裂导致重开摄像头/关闭阅读器后灯状态无法恢复
+// 模块级变量会与之割裂导致重开摄像头后灯状态无法恢复
 window.__lightOn = window.__lightOn === true;
 window.__savedLightState = window.__savedLightState === true;
 let __lightToggleBusy = false;
@@ -2472,7 +2055,6 @@ async function main_init_camera_if_needed() {
 // 关闭窗口
 async function main_submit_close_window() {
     if (window.__TAURI__?.window?.getCurrentWindow) {
-        await window.documentReaderManager?.delete_annotation_cache_files?.();
         const appWindow = window.__TAURI__.window.getCurrentWindow();
         await appWindow.close();
         console.log('窗口已关闭');
@@ -2579,8 +2161,6 @@ function main_setup_pen_control_events() {
             if (pct === '100') {
                 if (window.blackboardManager?.is_open) {
                     window.blackboardManager.handle_clear();
-                } else if (window.documentReaderManager?.is_open) {
-                    window.documentReaderManager.handle_clear();
                 } else {
                     main_delete_all_drawings();
                 }
@@ -3267,11 +2847,9 @@ function main_save_photo() {
         return;
     }
 
-    // 从图片或文档源切换回摄像头：优先打开摄像头（利用用户手势瞬态激活），再切换源
-    if (state.currentImageIndex >= 0 || state.currentFolderIndex >= 0) {
+    // 从图片源切换回摄像头：优先打开摄像头（利用用户手势瞬态激活），再切换源
+    if (state.currentImageIndex >= 0) {
         (async () => {
-            // 记录当前源类型和清理回调
-            const is_image = state.currentImageIndex >= 0 && state.imageList.length > 0;
             try {
                 // 1. 先尝试打开摄像头（此时用户手势激活尚未过期）
                 if (!state.isCameraOpen) {
@@ -3280,14 +2858,8 @@ function main_save_photo() {
                 // 2. 摄像头已打开，清理旧源状态
                 // 注意：main_update_camera_state 已通过 main_save_current_source_data + main_update_source('cam')
                 // 完成源保存和切换，此处只需清理额外 UI 状态
-                if (is_image) {
-                    state.currentImageIndex = -1;
-                    state.currentImage = null;
-                } else {
-                    state.currentFolderIndex = -1;
-                    state.currentFolderPageIndex = -1;
-                    state.currentImage = null;
-                }
+                state.currentImageIndex = -1;
+                state.currentImage = null;
                 main_delete_image_layer();
                 main_delete_draw_canvas();
                 main_update_sidebar_selection();
@@ -3581,13 +3153,7 @@ function main_setup_sidebar_lazy_loader(sidebarContent) {
 }
 
 function main_handle_sidebar_toggle() {
-    const existingSidebar = document.querySelector('.sidebar:not(.file-sidebar)');
-    const existingFileSidebar = document.querySelector('.file-sidebar');
-    
-    if (existingFileSidebar) {
-        main_hide_file_sidebar();
-    }
-    
+    const existingSidebar = document.querySelector('.sidebar');
     if (existingSidebar) {
         main_hide_sidebar();
     } else {
@@ -3697,8 +3263,6 @@ async function main_update_image_selection(index) {
     }
     
     state.currentImageIndex = index;
-    state.currentFolderIndex = -1;
-    state.currentFolderPageIndex = -1;
     
     // 使用源ID切换源（自动保存当前并加载目标源的数据）
     const imgData = state.imageList[index];
@@ -3779,7 +3343,7 @@ let lastSidebarSelection = -2;
 function main_update_sidebar_selection() {
     if (lastSidebarSelection === state.currentImageIndex) return;
     
-    const sidebarContent = document.querySelector('.sidebar:not(.file-sidebar) .sidebar-content');
+    const sidebarContent = document.querySelector('.sidebar .sidebar-content');
     if (!sidebarContent) return;
     
     const items = sidebarContent.querySelectorAll('.sidebar-image-item');
@@ -3802,14 +3366,10 @@ function main_update_sidebar_selection() {
     }
     
     lastSidebarSelection = state.currentImageIndex;
-    
-    document.querySelectorAll('.file-sidebar .sidebar-image-item').forEach(item => {
-        item.classList.remove('active');
-    });
 }
 
 function main_update_sidebar_content() {
-    const sidebarContent = document.querySelector('.sidebar:not(.file-sidebar) .sidebar-content');
+    const sidebarContent = document.querySelector('.sidebar .sidebar-content');
     if (!sidebarContent) return;
     
     const noImagesText = window.i18n?.format_translate('common.noImages') || '暂无图片';
@@ -3876,391 +3436,63 @@ function main_hide_sidebar() {
     console.log('收起侧边栏');
 }
 
-// 文件侧边栏
-function main_handle_file_sidebar_toggle() {
-    const existingFileSidebar = document.querySelector('.file-sidebar');
-    const existingSidebar = document.querySelector('.sidebar:not(.file-sidebar)');
-    
-    if (existingSidebar) {
-        main_hide_sidebar();
-    }
-    
-    if (existingFileSidebar) {
-        main_hide_file_sidebar();
-    } else {
-        main_show_file_sidebar();
-    }
-}
-
-function main_show_file_sidebar() {
-    const existingSidebar = document.querySelector('.file-sidebar');
-    if (existingSidebar) {
-        main_update_file_sidebar_content();
-        return;
-    }
-    
-    const noFilesText = window.i18n?.format_translate('common.noFiles') || '暂无文件';
-    const fileListText = window.i18n?.format_translate('sidebar.fileList') || '文件列表';
-    const addFileText = window.i18n?.format_translate('sidebar.addFile') || '添加文件';
-    const collapseText = window.i18n?.format_translate('common.collapse') || '收起';
-    
-    const fileSidebarElement = document.createElement('div');
-    fileSidebarElement.classList.add('sidebar', 'file-sidebar');
-    
-    let contentHTML = '';
-    if (state.fileList.length === 0) {
-        contentHTML = `<div class="sidebar-empty">${noFilesText}</div>`;
-    } else {
-        state.fileList.forEach((folder, index) => {
-            const isWord = folder.isWord === true;
-            const iconName = isWord ? 'word' : 'pdf';
-            const fileAlt = window.i18n?.format_translate('toolbar.file') || '文件';
-            const pagesText = window.i18n?.format_translate('sidebar.pages', { n: folder.pages.length }) || `${folder.pages.length}页`;
-            contentHTML += `
-                <div class="sidebar-folder-item" data-index="${index}">
-                    ${ThemeManager.theme_fetch_icon(iconName, { alt: fileAlt })}
-                    <span class="folder-name">${folder.name}</span>
-                    <span class="folder-count">${pagesText}</span>
-                </div>
-            `;
-        });
-    }
-    
-    fileSidebarElement.innerHTML = `
-        <div class="sidebar-header"><span class="sidebar-header-text">${fileListText}</span></div>
-        <div class="sidebar-content">
-            ${contentHTML}
-        </div>
-        <button class="sidebar-import-btn" id="btnAddFile">
-            ${ThemeManager.theme_fetch_icon('addFile', { alt: addFileText })}
-            ${addFileText}
-        </button>
-    `;
-    
-    dom.canvasContainer.appendChild(fileSidebarElement);
-    
-    document.getElementById('btnAddFile')?.addEventListener('click', () => {
-        main_load_pdf();
-    });
-    
-    document.querySelectorAll('.sidebar-folder-item').forEach(item => {
-        item.addEventListener('click', () => {
-            const index = parseInt(item.dataset.index);
-            if (window.documentReaderManager) {
-                main_hide_file_sidebar();
-                window.documentReaderManager.open(index);
-            }
-        });
-    });
-    
-    const showText = ThemeManager.theme_fetch_toolbar_text();
-    dom.btnSave.innerHTML = `
-        ${ThemeManager.theme_fetch_icon('collapse', { alt: collapseText })}
-        ${showText ? collapseText : ''}
-    `;
-    console.log('展开文件侧边栏');
-}
-
-
-
-function main_update_file_sidebar_content() {
-    const sidebarContent = document.querySelector('.file-sidebar .sidebar-content');
-    if (!sidebarContent) return;
-    
-    const noFilesText = window.i18n?.format_translate('common.noFiles') || '暂无文件';
-    
-    let contentHTML = '';
-    if (state.fileList.length === 0) {
-        contentHTML = `<div class="sidebar-empty">${noFilesText}</div>`;
-    } else {
-        state.fileList.forEach((folder, index) => {
-            const isWord = folder.isWord === true;
-            const iconName = isWord ? 'word' : 'pdf';
-            console.log(`文件夹 ${folder.name}: isWord=${isWord}, iconName=${iconName}`);
-            const fileAlt = window.i18n?.format_translate('toolbar.file') || '文件';
-            const pagesText = window.i18n?.format_translate('sidebar.pages', { n: folder.pages.length }) || `${folder.pages.length}页`;
-            contentHTML += `
-                <div class="sidebar-folder-item" data-index="${index}">
-                    ${ThemeManager.theme_fetch_icon(iconName, { alt: fileAlt })}
-                    <span class="folder-name">${folder.name}</span>
-                    <span class="folder-count">${pagesText}</span>
-                </div>
-            `;
-        });
-    }
-    
-    sidebarContent.innerHTML = contentHTML;
-    
-    document.querySelectorAll('.sidebar-folder-item').forEach(item => {
-        item.addEventListener('click', () => {
-            const index = parseInt(item.dataset.index);
-            if (window.documentReaderManager) {
-                main_hide_file_sidebar();
-                window.documentReaderManager.open(index);
-            }
-        });
-    });
-}
-
-function main_load_pdf() {
-    const input = document.createElement('input');
-    input.type = 'file';
-    input.accept = '.pdf,.docx,.doc';
-    
-    input.onchange = async (e) => {
-        const file = e.target.files[0];
-        if (!file) return;
-        
-        if (currentSourceId) {
-            main_save_current_source_data();
-        }
-        
-        const wasCameraOpen = state.isCameraOpen;
-        
-        if (state.isCameraOpen) {
-            await main_update_camera_state(false);
-        }
-        
-        const fileName = file.name.toLowerCase();
-        const isWord = fileName.endsWith('.docx') || fileName.endsWith('.doc');
-        
-        if (isWord) {
-            main_show_loading_overlay(window.i18n?.format_translate('loading.detectingOffice') || '正在检测 Office 软件...');
-            
-            const { invoke } = window.__TAURI__.core;
-            
-            let detection;
-            try {
-                detection = await invoke('office_detect_all');
-                console.log('Office 检测结果:', detection);
-                if (detection.recommended === 'None') {
-                    main_hide_loading_overlay();
-                    main_show_error_dialog(
-                        window.i18n?.format_translate('errors.officeNotInstalled') || 'Office 未安装',
-                        window.i18n?.format_translate('errors.officeNotInstalledDesc') || '未检测到可用的 Office 软件\n\n请安装以下软件之一：\n• Microsoft Word\n• WPS Office\n• LibreOffice\n\n或将 Word 文档另存为 PDF 后导入'
-                    );
-                    if (wasCameraOpen) await main_update_camera_state(true);
-                    return;
-                }
-            } catch (e) {
-                main_hide_loading_overlay();
-                console.log('检测 Office 失败:', e);
-                main_show_error_dialog(
-                    window.i18n?.format_translate('errors.officeDetectFailed') || '检测失败',
-                    window.i18n?.format_translate('errors.officeDetectFailedDesc') || '检测 Office 软件失败，请重试'
-                );
-                if (wasCameraOpen) await main_update_camera_state(true);
-                return;
-            }
-            
-            main_update_loading_progress(window.i18n?.format_translate('loading.readingFile') || '正在读取文件...');
-            
-            let arrayBuffer = await file.arrayBuffer();
-            let uint8Array = new Uint8Array(arrayBuffer);
-            const fileMd5 = main_calculate_md5(uint8Array);
-            
-            console.log('文件大小:', uint8Array.length, '字节');
-            
-            main_update_loading_progress(window.i18n?.format_translate('loading.processingWord') || '正在处理 Word 文档...');
-            
-            let pdfPath = null;
-            try {
-                const fileDataForConvert = Array.from(uint8Array);
-                arrayBuffer = null;
-                uint8Array = null;
-                pdfPath = await invoke('office_convert_docx_to_pdf_bytes', {
-                    fileData: fileDataForConvert,
-                    fileName: file.name
-                });
-                console.log('Word 文档已转换为 PDF:', pdfPath);
-            } catch (convertError) {
-                main_hide_loading_overlay();
-                console.error('Word 转换失败:', convertError);
-                const errorMsg = String(convertError);
-                let friendlyMsg = window.i18n?.format_translate('errors.wordConvertFailed') || 'Word 文档转换失败';
-                
-                if (errorMsg.includes('Office') || errorMsg.includes('Word') || errorMsg.includes('WPS')) {
-                    friendlyMsg = window.i18n?.format_translate('errors.officeCallFailed') || 'Office 软件调用失败\n\n可能的原因：\n• Office 软件未正确安装\n• 文件被其他程序占用\n• 文件格式不支持';
-                }
-                
-                main_show_error_dialog(
-                    window.i18n?.format_translate('errors.convertFailed') || '转换失败',
-                    friendlyMsg,
-                    () => {
-                        main_load_pdf();
-                    }
-                );
-                if (wasCameraOpen) await main_update_camera_state(true);
-                return;
-            }
-            
-            main_update_loading_progress(window.i18n?.format_translate('loading.renderingPage') || '正在渲染页面...');
-            
-            try {
-                const pdfReady = await main_wait_pdfjs();
-                if (!pdfReady) {
-                    main_hide_loading_overlay();
-                    main_show_error_dialog(
-                        window.i18n?.format_translate('errors.loadFailed') || '加载失败',
-                        window.i18n?.format_translate('errors.pdfLoadTimeout') || 'PDF 库加载超时\n\n请重启应用后重试'
-                    );
-                    if (wasCameraOpen) await main_update_camera_state(true);
-                    return;
-                }
-                
-                const { readFile, remove } = window.__TAURI__.fs;
-                let pdfBytes = await readFile(pdfPath);
-                let pdfArrayBuffer = pdfBytes.buffer;
-                const pdf = await pdfjsLib.getDocument({
-                    data: pdfArrayBuffer,
-                    enableXfa: false,
-                    useSystemFonts: false,
-                    isEvalSupported: false
-                }).promise;
-                pdfBytes = null;
-                pdfArrayBuffer = null;
-                
-                const totalPages = pdf.numPages;
-                const docNumber = sourceIdCounters.doc++;
-                const folder = {
-                    name: file.name.replace(/\.(pdf|docx|doc)$/i, ''),
-                    pages: [],
-                    isWord: true,
-                    pdfDoc: pdf,
-                    totalPages: totalPages,
-                    docNumber: docNumber,
-                    fileMd5: fileMd5
-                };
-                
-                folder.pages = await main_render_pdf_pages_lazy(pdf, totalPages, PDF_INITIAL_RENDER_PAGES, docNumber);
-                
-                state.fileList.push(folder);
-                main_update_file_sidebar_content();
-                
-                const existingFileSidebar = document.querySelector('.file-sidebar');
-                if (!existingFileSidebar) {
-                    main_show_file_sidebar();
-                }
-                
-                main_hide_loading_overlay();
-                console.log(`文件已导入: ${folder.name}，共${folder.pages.length}页`);
-
-                if (wasCameraOpen) await main_update_camera_state(true);
-                
-                try {
-                    await remove(pdfPath);
-                } catch (e) {
-                    console.log('清理转换的 PDF 失败:', e);
-                }
-            } catch (error) {
-                main_hide_loading_overlay();
-                console.error('文件导入失败:', error);
-                main_show_error_dialog(
-                    window.i18n?.format_translate('errors.importFailed') || '导入失败',
-                    window.i18n?.format_translate('errors.importFailedDesc') || '文件导入失败，请确保文件格式正确'
-                );
-                if (wasCameraOpen) await main_update_camera_state(true);
-            }
-        } else {
-            main_show_loading_overlay(window.i18n?.format_translate('loading.importingFile') || '正在导入文件...');
-            
-            try {
-                const pdfReady = await main_wait_pdfjs();
-                if (!pdfReady) {
-                    main_hide_loading_overlay();
-                    main_show_error_dialog(
-                        window.i18n?.format_translate('errors.loadFailed') || '加载失败',
-                        window.i18n?.format_translate('errors.pdfLoadTimeout') || 'PDF 库加载超时\n\n请重启应用后重试'
-                    );
-                    if (wasCameraOpen) await main_update_camera_state(true);
-                    return;
-                }
-                
-                let pdfArrayBuffer = await file.arrayBuffer();
-
-                // PDF 解析（Worker 线程）与 MD5（主线程）并发执行
-                const pdfPromise = pdfjsLib.getDocument({
-                    data: pdfArrayBuffer,
-                    enableXfa: false,
-                    useSystemFonts: false,
-                    isEvalSupported: false
-                }).promise;
-                const fileMd5 = main_calculate_md5(new Uint8Array(pdfArrayBuffer));
-                const pdf = await pdfPromise;
-                pdfArrayBuffer = null;
-                
-                const totalPages = pdf.numPages;
-                const docNumber = sourceIdCounters.doc++;
-                const folder = {
-                    name: file.name.replace('.pdf', ''),
-                    pages: [],
-                    pdfDoc: pdf,
-                    totalPages: totalPages,
-                    docNumber: docNumber,
-                    fileMd5: fileMd5
-                };
-                
-                folder.pages = await main_render_pdf_pages_lazy(pdf, totalPages, PDF_INITIAL_RENDER_PAGES, docNumber);
-                
-                state.fileList.push(folder);
-                main_update_file_sidebar_content();
-                
-                const existingFileSidebar = document.querySelector('.file-sidebar');
-                if (!existingFileSidebar) {
-                    main_show_file_sidebar();
-                }
-                
-                main_hide_loading_overlay();
-                console.log(`文件已导入: ${folder.name}，共${folder.pages.length}页`);
-
-                if (wasCameraOpen) await main_update_camera_state(true);
-            } catch (error) {
-                main_hide_loading_overlay();
-                console.error('文件导入失败:', error);
-                main_show_error_dialog(
-                    window.i18n?.format_translate('errors.importFailed') || '导入失败',
-                    window.i18n?.format_translate('errors.importFailedDesc') || '文件导入失败，请确保文件格式正确'
-                );
-                if (wasCameraOpen) await main_update_camera_state(true);
-            }
-        }
-    };
-    
-    input.click();
-}
-
 function main_show_loading_overlay(message) {
-    DocLoader.show_loading_overlay(message);
+    const existing = document.getElementById('loadingOverlay');
+    if (existing) existing.remove();
+
+    const overlay = document.createElement('div');
+    overlay.id = 'loadingOverlay';
+    overlay.className = 'loading-overlay';
+    overlay.innerHTML = `
+        <div class="loading-content">
+            <div class="loading-spinner"></div>
+            <div class="loading-message" id="loadingMessage">${message}</div>
+        </div>
+    `;
+    document.body.appendChild(overlay);
 }
 
 function main_update_loading_progress(message) {
-    DocLoader.update_loading_progress(message);
+    const el = document.getElementById('loadingMessage');
+    if (el) el.textContent = message;
 }
 
 function main_hide_loading_overlay() {
-    DocLoader.hide_loading_overlay();
+    const overlay = document.getElementById('loadingOverlay');
+    if (overlay) overlay.remove();
 }
 
 function main_show_error_dialog(title, message, retryCallback = null) {
-    DocLoader.show_error_dialog(title, message, retryCallback);
-}
+    const existing = document.getElementById('errorDialog');
+    if (existing) existing.remove();
 
-function main_hide_file_sidebar() {
-    const fileSidebar = document.querySelector('.file-sidebar');
-    if (fileSidebar) {
-        fileSidebar.classList.add('collapse');
-        fileSidebar.addEventListener('animationend', function() {
-            fileSidebar.remove();
-        }, { once: true });
-    }
-    
-    const fileText = window.i18n?.format_translate('toolbar.file') || '文件';
-    const showText = ThemeManager.theme_fetch_toolbar_text();
-    dom.btnSave.innerHTML = `
-        ${ThemeManager.theme_fetch_icon('file', { alt: fileText })}
-        ${showText ? fileText : ''}
+    const retryText = window.i18n?.format_translate('common.retry') || '重试';
+    const closeText = window.i18n?.format_translate('common.close') || '关闭';
+
+    const dialog = document.createElement('div');
+    dialog.id = 'errorDialog';
+    dialog.className = 'error-dialog-overlay';
+    dialog.innerHTML = `
+        <div class="error-dialog">
+            <div class="error-icon">⚠️</div>
+            <div class="error-title">${title}</div>
+            <div class="error-message">${message}</div>
+            <div class="error-buttons">
+                ${retryCallback ? `<button class="error-btn error-btn-retry" id="errorRetry">${retryText}</button>` : ''}
+                <button class="error-btn error-btn-close" id="errorClose">${closeText}</button>
+            </div>
+        </div>
     `;
-    console.log('收起文件侧边栏');
+    document.body.appendChild(dialog);
+
+    document.getElementById('errorClose')?.addEventListener('click', () => dialog.remove());
+    document.getElementById('errorRetry')?.addEventListener('click', () => {
+        dialog.remove();
+        if (retryCallback) retryCallback();
+    });
+    dialog.addEventListener('click', (e) => {
+        if (e.target === dialog) dialog.remove();
+    });
 }
 
 // === 摄像头功能（委托给 cameraManager） ===
@@ -4322,24 +3554,19 @@ function main_handle_draw_perf_sample(avgMs) {
 }
 
 function main_delete_sidebar_selection() {
-    document.querySelectorAll('.sidebar:not(.file-sidebar) .sidebar-image-item').forEach(item => {
-        item.classList.remove('active');
-    });
-    document.querySelectorAll('.file-sidebar .sidebar-image-item').forEach(item => {
+    document.querySelectorAll('.sidebar .sidebar-image-item').forEach(item => {
         item.classList.remove('active');
     });
     state.currentImageIndex = -1;
-    state.currentFolderPageIndex = -1;
 }
 
 function main_show_sidebar_if_hidden() {
     const sidebar = document.querySelector('.sidebar');
     if (!sidebar) { main_show_sidebar(); }
-    else if (sidebar.classList.contains('file-sidebar')) { sidebar.remove(); main_show_sidebar(); }
 }
 
 // === 图像导入功能 ===
-// 图片导入、拍照保存、PDF处理
+// 图片导入、拍照保存
 
 /**
  * 导入图片文件（支持多选，批量导入时用 Rust 并行生成缩略图）
@@ -4422,8 +3649,6 @@ async function main_load_image() {
             state.imageList.push(newImgData);
             state.currentImageIndex = state.imageList.length - 1;
             state.currentImage = img;
-            state.currentFolderIndex = -1;
-            state.currentFolderPageIndex = -1;
             
             main_delete_draw_canvas();
             state.strokeHistory = [];
@@ -4538,24 +3763,6 @@ function main_delete_image_blob_urls() {
     });
 }
 
-function main_delete_pdf_blob_urls(docNumber) {
-    const folder = state.fileList.find(f => f.docNumber === docNumber);
-    if (folder) {
-        folder.pages.forEach(page => {
-            if (page.full && page.full.startsWith('blob:')) {
-                URL.revokeObjectURL(page.full);
-            }
-            if (page.thumbnail && page.thumbnail.startsWith('blob:') && page.thumbnail !== page.full) {
-                URL.revokeObjectURL(page.thumbnail);
-            }
-        });
-    }
-}
-
-function main_delete_all_pdf_blob_urls() {
-    DocLoader.revoke_all_document_blob_urls();
-}
-
 window.main_setup_all_events = main_setup_all_events;
 window.main_setup_app_events = main_setup_app_events;
 window.main_init_camera = main_init_camera;
@@ -4570,26 +3777,22 @@ window.main_update_canvas_bg_color = main_update_canvas_bg_color;
 window.main_calc_rgb_to_hex = main_calc_rgb_to_hex;
 window.main_update_color_buttons = main_update_color_buttons;
 window.main_delete_image_blob_urls = main_delete_image_blob_urls;
-window.main_delete_all_pdf_blob_urls = main_delete_all_pdf_blob_urls;
 window.main_setup_minimize_listeners = main_setup_minimize_listeners;
 window.main_update_move_bound = main_update_move_bound;
 window.main_update_pen_style = main_update_pen_style;
 window.main_update_eraser_hint_size = main_update_eraser_hint_size;
 window.main_update_canvas_transform = main_update_canvas_transform;
-window.main_init_pdfjs = main_init_pdfjs;
-window.main_wait_pdfjs = main_wait_pdfjs;
 window.main_show_pen_control_panel = main_show_pen_control_panel;
 window.main_hide_pen_control_panel = main_hide_pen_control_panel;
 window.main_hide_settings_panel = main_hide_settings_panel;
 window.main_render_image_centered = main_render_image_centered;
 window.main_render_all_strokes = main_render_all_strokes;
 window.main_fetch_visible_rect = main_fetch_visible_rect;
-window.main_load_pdf_from_path = main_load_pdf_from_path;
 window.main_update_camera_video_style = main_update_camera_video_style;
 window.main_update_settings_controls_state = main_update_settings_controls_state;
 window.StrokeQuadTree = StrokeQuadTree;
 
-/** 同步所有 overlay DPR（主界面 + 阅读器 + 黑板） */
+/** 同步所有 overlay DPR（主界面 + 黑板） */
 window.sync_all_overlay_dpr = function () {
     const dpr = window.DRAW_CONFIG?.overlayDpr;
     if (dpr == null || dpr <= 0) return;
@@ -4599,16 +3802,6 @@ window.sync_all_overlay_dpr = function () {
             DRAW_CONFIG.screenW || 800,
             DRAW_CONFIG.screenH || 600
         );
-    }
-    // 阅读器
-    const reader = window.documentReaderManager;
-    if (reader?.batch_draw?._overlayCanvas) {
-        const overlay = reader.batch_draw._overlayCanvas;
-        reader.batch_draw._overlayDpr = dpr;
-        overlay.width = Math.ceil(window.innerWidth * dpr);
-        overlay.height = Math.ceil(window.innerHeight * dpr);
-        overlay.style.width = window.innerWidth + 'px';
-        overlay.style.height = window.innerHeight + 'px';
     }
     // 黑板
     const bb = window.blackboardManager;

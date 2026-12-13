@@ -25,8 +25,6 @@
     "close": "arrow-bar-left",
     "collapse": "caret-down-fill",
     "addFile": "file-earmark",
-    "word": "file-earmark-word-fill",
-    "pdf": "pdf",
     "scan": "scan",
     "app-settings": "gear",
     "doc-scan": "file-earmark",
