@@ -13,6 +13,13 @@ import { checkForUpdate, startDownload, installDownload, onProgress, offProgress
 document.addEventListener('DOMContentLoaded', async () => {
     await i18n.init_start();
 
+    // 标记设置窗口处于打开状态：主窗口的自动更新在下载完成后据此决定
+    // 是弹安装确认，还是交给本页更新界面显示「立即安装」。
+    try { localStorage.setItem('viewstage.settingsWindowOpenedAt', String(Date.now())); } catch (_) {}
+    window.addEventListener('beforeunload', () => {
+        try { localStorage.removeItem('viewstage.settingsWindowOpenedAt'); } catch (_) {}
+    });
+
     // Linux平台隐藏内存清理相关UI
     try {
         const { invoke } = window.__TAURI__.core;
@@ -525,6 +532,12 @@ document.addEventListener('DOMContentLoaded', async () => {
                 const telemetryToggle = document.getElementById('telemetryToggle');
                 if (telemetryToggle) {
                     telemetryToggle.checked = telemetryEnabled;
+                }
+
+                // 自动检查更新：默认开启，只有显式 false 才回显为关。
+                const autoCheckUpdateToggle = document.getElementById('autoCheckUpdateToggle');
+                if (autoCheckUpdateToggle) {
+                    autoCheckUpdateToggle.checked = settings.autoCheckUpdate !== false;
                 }
 
                 const blurEnabled = settings.blurEnabled === true;
@@ -2057,6 +2070,14 @@ document.addEventListener('DOMContentLoaded', async () => {
         });
     }
 
+    // 自动检查更新开关：保存后由 settings-changed 通知主窗口的控制器。
+    const autoCheckUpdateToggle = document.getElementById('autoCheckUpdateToggle');
+    if (autoCheckUpdateToggle) {
+        autoCheckUpdateToggle.addEventListener('change', async () => {
+            await settings_save_all_local({ autoCheckUpdate: autoCheckUpdateToggle.checked });
+        });
+    }
+
     // 界面模糊效果开关
     const blurToggle = document.getElementById('blurToggle');
     if (blurToggle) {
@@ -2377,6 +2398,67 @@ document.addEventListener('DOMContentLoaded', async () => {
         appInfo: document.getElementById('updateAppInfo'),
     };
 
+    // 自动更新由主窗口的控制器负责；这里通过事件 / localStorage 同步它的状态。
+    let _autoReadyPath = null;
+
+    function _update_text(key, fallback) {
+        const value = window.i18n?.format_translate(key);
+        return (value && value !== key) ? value : fallback;
+    }
+
+    function _read_auto_state() {
+        try {
+            return JSON.parse(localStorage.getItem('viewstage.autoUpdate.state') || 'null');
+        } catch (_) {
+            return null;
+        }
+    }
+
+    /** 把自动更新控制器的状态反映到更新页（下载中 / 已就绪 / 回到可下载）。 */
+    function _apply_auto_update_state(state) {
+        if (!state) return;
+        if (state.phase === 'downloading') {
+            _upd.status.innerHTML = '';
+            _upd.banner.style.display = 'none';
+            _upd.progress.style.display = '';
+            _upd.progressBar.style.width = (state.progress || 0) + '%';
+            _upd.progressText.textContent = Math.round(state.progress || 0) + '%';
+            _upd.btnDownload.style.display = 'none';
+            return;
+        }
+        if (state.phase === 'ready' && state.filePath) {
+            _autoReadyPath = state.filePath;
+            _downloadFilePath = state.filePath;
+            _upd.status.innerHTML = '';
+            _upd.progress.style.display = 'none';
+            _upd.btnDownload.style.display = '';
+            _upd.btnDownload.disabled = false;
+            _upd.btnDownload.textContent = _update_text('settings.installNow', '立即安装');
+            _upd.banner.className = 'update-banner banner-latest';
+            _upd.banner.textContent = _update_text('settings.updateDownloadedHint', '新版本已下载完成，点击「立即安装」重启后生效');
+            _upd.banner.style.display = '';
+            return;
+        }
+        // 其它阶段：只回收来自自动更新的「立即安装」，不清掉手动下载的包。
+        if (_autoReadyPath && _downloadFilePath === _autoReadyPath) {
+            _autoReadyPath = null;
+            _downloadFilePath = null;
+            _upd.progress.style.display = 'none';
+            if (_upd.btnDownload.textContent === _update_text('settings.installNow', '立即安装')) {
+                _upd.btnDownload.textContent = _update_text('settings.downloadUpdate', '下载更新');
+            }
+        }
+    }
+
+    function _init_auto_update_listener() {
+        const listen = window.__TAURI__?.event?.listen;
+        if (!listen) return;
+        listen('auto-update-state', (event) => {
+            _apply_auto_update_state(event.payload);
+        }).catch((e) => console.warn('[settings] auto update state listen failed:', e));
+    }
+    _init_auto_update_listener();
+
     function _resetUpdateUI() {
         _upd.banner.style.display = 'none';
         _upd.banner.className = 'update-banner';
@@ -2392,6 +2474,12 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
 
     function setupCheckUpdate() {
+        // 自动更新已经在下载或已就绪：直接显示它的状态，避免重复检查 / 重复下载。
+        const auto = _read_auto_state();
+        if (auto && (auto.phase === 'downloading' || (auto.phase === 'ready' && auto.filePath))) {
+            _apply_auto_update_state(auto);
+            return;
+        }
         if (_updateChecked) {
             _showUpdateResult(_updateResult);
         } else {
@@ -2453,12 +2541,12 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
 
     _upd.btnDownload?.addEventListener('click', async () => {
-        if (!_latestRelease || !_latestRelease.assets?.length) return;
-
+        // 先看有没有已下载的包：自动更新下载完成时可能还没有 _latestRelease。
         if (_downloadFilePath) {
             _startInstall();
             return;
         }
+        if (!_latestRelease || !_latestRelease.assets?.length) return;
 
         try {
             const platform = await window.__TAURI__.core.invoke('app_fetch_platform');

@@ -228,7 +228,12 @@
     "wordDefaultSetFailed": "Failed to set Word as default",
     "wordDefaultRemoved": "Word default setting has been removed",
     "pinchZoomV2": "Pinch Zoom Algorithm V2",
-    "pinchZoomV2Hint": "Incremental scaling + midpoint anchor (restart required)"
+    "pinchZoomV2Hint": "Incremental scaling + midpoint anchor (restart required)",
+    "autoCheckUpdate": "Auto Check for Updates",
+    "autoCheckUpdateHint": "Check and download updates in the background; installation still needs confirmation",
+    "updateDownloadedHint": "New version downloaded. Click \"Install Now\" to restart and apply",
+    "updateReadyTitle": "Update Ready",
+    "updateReadyPrompt": "A new version has been downloaded. Install now? The app will restart."
   },
   "oobe": {
     "welcome": "Welcome to ViewStage",

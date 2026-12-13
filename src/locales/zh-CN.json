@@ -228,7 +228,12 @@
     "wordDefaultSetFailed": "设置 Word 默认打开方式失败",
     "wordDefaultRemoved": "已取消 Word 文档默认打开方式设置",
     "pinchZoomV2": "捏合缩放算法 V2",
-    "pinchZoomV2Hint": "增量式缩放 + 中点锚点（需重启）"
+    "pinchZoomV2Hint": "增量式缩放 + 中点锚点（需重启）",
+    "autoCheckUpdate": "自动检查更新",
+    "autoCheckUpdateHint": "后台自动检查并下载更新，安装前仍需确认",
+    "updateDownloadedHint": "新版本已下载完成，点击「立即安装」重启后生效",
+    "updateReadyTitle": "更新已就绪",
+    "updateReadyPrompt": "新版本已下载完成，是否立即安装？应用将重新启动。"
   },
   "oobe": {
     "welcome": "欢迎使用 ViewStage",
