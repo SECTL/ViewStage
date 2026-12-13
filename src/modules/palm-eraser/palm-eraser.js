@@ -8,17 +8,62 @@ export const PALM_CONFIG = {
     fallbackSpread: 300,
     candidateDelay: 150,
     palmEraserSize: 60,
+    // 手掌判定的绝对下限（CSS px，取触点长边）。
+    // 注意：触摸屏上手指的触点长边本身就有 30~50px，而 WebView2 上报的
+    // width/height 与屏幕缩放相关，旧实现用固定的 37.5px 阈值会把手指判成手掌（#15-4）。
+    minPalmWidth: 70,
+    minPalmArea: 4200,
+    // 只有低于该尺寸的触点才参与“手指基准”学习，避免手掌把基准抬高
+    fingerLearnMax: 60,
+    // 相对于学到的“手指基准”的倍数
+    palmRatio: 1.8,
+    // 手指基准 EMA 系数
+    fingerBaselineAlpha: 0.1,
 };
 
+// 触摸设备上“手指”接触面的经验基准（长边，单位 CSS px）。
+// 不同面板/缩放下手指触点大小差异很大，用自适应基准替代固定阈值。
+let _fingerBaselineDim = 0;
+
+function _learn_finger_baseline(dim) {
+    if (!(dim > 0)) return;
+    const a = PALM_CONFIG.fingerBaselineAlpha;
+    _fingerBaselineDim = _fingerBaselineDim > 0
+        ? _fingerBaselineDim * (1 - a) + dim * a
+        : dim;
+}
+
+/** 清空手指基准（切换设置/设备后调用） */
+export function reset_finger_baseline() {
+    _fingerBaselineDim = 0;
+}
+
 export function is_palm_by_pointer(e) {
-    if (typeof e.width !== 'number' || e.width <= 0 || typeof e.height !== 'number' || e.height <= 0) {
+    // 只有触摸才可能是手掌；笔/鼠标的触点宽高不代表接触面积（笔锋可能很宽）
+    if (e && e.pointerType && e.pointerType !== 'touch') {
         return { isPalm: false, width: 0, height: 0 };
     }
-    const w = e.width;
-    const h = e.height;
-    const threshold = PALM_CONFIG.fingerThreshold;
+    const w = Number(e?.width);
+    const h = Number(e?.height);
+    if (!(w > 0) || !(h > 0)) {
+        return { isPalm: false, width: 0, height: 0 };
+    }
+
+    const dim = Math.max(w, h);
+    const area = w * h;
+    const base = _fingerBaselineDim;
+
+    // 小触点 → 手指，持续学习基准；不触发橡皮
+    if (dim < PALM_CONFIG.fingerLearnMax) {
+        _learn_finger_baseline(dim);
+        return { isPalm: false, width: w, height: h };
+    }
+
+    const bigEnough = dim >= PALM_CONFIG.minPalmWidth && area >= PALM_CONFIG.minPalmArea;
+    const relativelyBig = base <= 0 || dim >= base * PALM_CONFIG.palmRatio;
+
     return {
-        isPalm: w > threshold * PALM_CONFIG.palmMultiplier,
+        isPalm: bigEnough && relativelyBig,
         width: w,
         height: h
     };
