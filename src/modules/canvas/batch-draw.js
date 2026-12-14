@@ -69,6 +69,12 @@ class RealtimeBatchDrawManager {
         this._tileRenderer = null;
         this.eraserShape = 'square';
         this.ellipseMode = false;
+
+        // ---- WebGPU 实时预览接管（sink 协议，见 set_preview_sink） ----
+        // 未安装 sink 时全部绘制路径与改造前逐字一致（Canvas2D overlay 现状）。
+        this._previewSink = null;
+        // 上一批已提交的末段：作为下一批的前导节点补入，保证增量 ribbon 跨批连续
+        this._lastSinkCommand = null;
     }
 
     /**
@@ -165,6 +171,21 @@ class RealtimeBatchDrawManager {
         }
         this._overlayCanvas = null;
         this._overlayCtx = null;
+    }
+
+    /**
+     * 安装实时预览接管 sink（WebGPU 接管批注层时，进行中的一笔改画在 GPU 预览
+     * 表面上，不再画 Canvas2D overlay）。sink 协议：
+     *   submit_segments(items) —— 一次 flush 的增量段（已含笔效宽度）；
+     *   end(tailItems)        —— 笔画结束：末段收尾 + 预览表面销毁。
+     * 传入 null/不满足协议的对象即卸载（回退 Canvas2D overlay）。
+     * @param {{submit_segments:Function,end?:Function}|null} sink
+     * @returns {Object|null} 实际安装的 sink
+     */
+    set_preview_sink(sink) {
+        this._previewSink = (sink && typeof sink.submit_segments === 'function') ? sink : null;
+        if (!this._previewSink) this._lastSinkCommand = null;
+        return this._previewSink;
     }
 
     /** 缩放期间隐藏 overlay，释放 GPU 合成层 */
@@ -346,7 +367,7 @@ class RealtimeBatchDrawManager {
     batch_draw_create_command(type, fromX, fromY, toX, toY, color, lineWidth) {
         const idx = this.pendingCount++;
         if (idx >= this.pendingCommands.length) {
-            this.pendingCommands.push({ type, fromX, fromY, toX, toY, color, lineWidth, originalLineWidth: lineWidth });
+            this.pendingCommands.push({ type, fromX, fromY, toX, toY, color, lineWidth, originalLineWidth: lineWidth, rawWidth: false });
         } else {
             const cmd = this.pendingCommands[idx];
             cmd.type = type;
@@ -357,6 +378,7 @@ class RealtimeBatchDrawManager {
             cmd.color = color;
             cmd.lineWidth = lineWidth;
             cmd.originalLineWidth = lineWidth;
+            cmd.rawWidth = false;
         }
 
         if (this.is_adaptive && this.pendingCount === 1) {
@@ -372,6 +394,39 @@ class RealtimeBatchDrawManager {
         }
 
         this.batch_draw_setup_schedule();
+    }
+
+    /**
+     * 把预先算好宽度的段命令直接灌入待绘队列（rawWidth=true：flush 不做笔效
+     * 宽度重算）。用途：WGPU 预览运行期失败后，把已提交给预览表面的段原样
+     * 回放到 Canvas2D overlay，保证预览连续（宽度与实时预览逐字一致）。
+     * @param {Array<{type:string,fromX:number,fromY:number,toX:number,toY:number,color:string,lineWidth:number}>} list
+     * @returns {number} 入队段数
+     */
+    batch_draw_submit_raw_commands(list) {
+        if (!Array.isArray(list) || list.length === 0) return 0;
+        let idx = this.pendingCount;
+        for (const c of list) {
+            const cmd = (idx < this.pendingCommands.length)
+                ? this.pendingCommands[idx]
+                : (this.pendingCommands[idx] = {
+                    type: null, fromX: 0, fromY: 0, toX: 0, toY: 0,
+                    color: null, lineWidth: 0, originalLineWidth: 0, rawWidth: false
+                });
+            cmd.type = c.type;
+            cmd.fromX = c.fromX;
+            cmd.fromY = c.fromY;
+            cmd.toX = c.toX;
+            cmd.toY = c.toY;
+            cmd.color = c.color;
+            cmd.lineWidth = c.lineWidth;
+            cmd.originalLineWidth = c.lineWidth;
+            cmd.rawWidth = true;
+            idx++;
+        }
+        this.pendingCount = idx;
+        this.batch_draw_setup_schedule();
+        return list.length;
     }
 
     batch_draw_setup_schedule() {
@@ -609,7 +664,13 @@ class RealtimeBatchDrawManager {
 
         const drawStart = performance.now();
 
-        this._sync_overlay_transform();
+        // WebGPU 接管：本批增量段提交进 GPU 预览表面（sink），overlay/瓦片一律不触碰
+        const sink = this._previewSink;
+        const sinkItems = sink
+            ? (this._lastSinkCommand ? [this._lastSinkCommand] : [])
+            : null;
+
+        if (!sink) this._sync_overlay_transform();
 
         const commands = this.pendingCommands;
         let currentType = this.lastType;
@@ -627,7 +688,7 @@ class RealtimeBatchDrawManager {
         const perSegTime = Math.min(batchTimeSpan / count, 8);
         lastMoveTime = curTime;
 
-        if (this._overlayCtx) {
+        if (this._overlayCtx && !sink) {
             this._overlayCtx.globalCompositeOperation = 'source-over';
             this._overlayCtx.lineCap = 'round';
             this._overlayCtx.lineJoin = 'round';
@@ -653,7 +714,7 @@ class RealtimeBatchDrawManager {
             const toX = cmd.toX, toY = cmd.toY;
 
             let lineWidth = cmd.lineWidth;
-            if (this._penEffectMode === 'full' && cmd.type === 'draw') {
+            if (this._penEffectMode === 'full' && cmd.type === 'draw' && !cmd.rawWidth) {
                 const dx = toX - fromX;
                 const dy = toY - fromY;
                 const dist = Math.sqrt(dx * dx + dy * dy);
@@ -682,13 +743,28 @@ class RealtimeBatchDrawManager {
                 currentColor = cmd.color;
             }
 
+            // sink 接管：收集本批增量段（含笔效宽度），末段留作下一批的前导节点
+            if (sinkItems) {
+                const item = {
+                    type: cmd.type,
+                    fromX: cmd.fromX, fromY: cmd.fromY,
+                    toX: cmd.toX, toY: cmd.toY,
+                    color: cmd.color || currentColor,
+                    lineWidth: lineWidth
+                };
+                sinkItems.push(item);
+                this._lastSinkCommand = item;
+            }
+
             if (cmd.type === 'erase') {
                 /* 刷出上一个绘制批处理 */
                 if (this._overlayCtx && !batchFirst) {
                     this._overlayCtx.stroke();
                     batchFirst = true;
                 }
-                const tr = this._tileRenderer || window.tileRenderer;
+                /* sink 接管：擦除预览由 WGPU 预览表面承接（destination-out 对
+                   其历史副本生效），不再写瓦片——GPU 接管期本就不存在瓦片 */
+                const tr = (!sink) ? (this._tileRenderer || window.tileRenderer) : null;
                 if (tr) {
                     if (!eraseByTile) eraseByTile = new Map();
                     const halfWidth = (lineWidth || 20) / 2;
@@ -703,7 +779,7 @@ class RealtimeBatchDrawManager {
                         entry.lineWidths.push(lineWidth);
                     }
                 }
-            } else if (this._overlayCtx) {
+            } else if (!sink && this._overlayCtx) {
                 const ctx = this._overlayCtx;
 
                 if (this.ellipseMode) {
@@ -772,7 +848,7 @@ class RealtimeBatchDrawManager {
         }
 
         /* 椭圆模式：对每组颜色画一条连续轮廓 */
-        if (this.ellipseMode && this._overlayCtx && ellipseGroups) {
+        if (!sink && this.ellipseMode && this._overlayCtx && ellipseGroups) {
             const ctx = this._overlayCtx;
             for (const g of ellipseGroups) {
                 if (g.segs.length === 0) continue;
@@ -782,7 +858,7 @@ class RealtimeBatchDrawManager {
         }
 
         /* 提交最后一个批处理路径 */
-        if (!this.ellipseMode && this._overlayCtx && !batchFirst) {
+        if (!sink && !this.ellipseMode && this._overlayCtx && !batchFirst) {
             this._overlayCtx.stroke();
         }
 
@@ -842,6 +918,16 @@ class RealtimeBatchDrawManager {
         if (this.is_adaptive) {
             this.batch_draw_calc_adjust_fps(drawTime, count);
         }
+
+        // WebGPU 接管：把本批增量段（含前导节点）提交进预览表面。
+        // sink 内部串行化提交；失败时的回退由 sink 自行处理（卸载 + overlay 回放）。
+        if (sink) {
+            try {
+                Promise.resolve(sink.submit_segments(sinkItems)).catch(() => { /* sink 内部已回退 */ });
+            } catch (err) {
+                console.warn('batch-draw: 预览表面提交失败：', err);
+            }
+        }
     }
 
     _apply_speed_taper(widths, points, baseWidth) {
@@ -895,6 +981,9 @@ class RealtimeBatchDrawManager {
         this.ellipseMode = window.DRAW_CONFIG?.ellipseStrokeEnabled === true;
         this._strokeActive = false;
         this._deferredOverlayDpr = null;
+        // 笔画级预览接管状态一并复位（delete_all 的完整语义：回到无笔画的初始态）
+        this._previewSink = null;
+        this._lastSinkCommand = null;
         this.clear_overlay();
     }
 
@@ -929,7 +1018,62 @@ class RealtimeBatchDrawManager {
             ctx.lineJoin = 'round';
         });
 
-        this.show_overlay();
+        this._lastSinkCommand = null;
+        if (this._previewSink) {
+            // WGPU 接管：本笔预览改画 GPU 预览表面，overlay 保持隐藏（不外露旧像素）
+            this.hide_overlay();
+        } else {
+            this.show_overlay();
+        }
+    }
+
+    /**
+     * 末段收尾宽度计算（limited 模式的渐窄）。overlay 尾笔与 WGPU 预览末段
+     * 共用同一套真值。依赖 _lastMid* / _lastTo* / _segmentTimes（flush 后有效）。
+     * @returns {number}
+     */
+    _calc_tail_width() {
+        this._limitedTailWidth = this.lastLineWidth || 5;
+        if (this._penEffectMode === 'limited') {
+            const cfg = window.DRAW_CONFIG || {};
+            const baseW = this.lastLineWidth || cfg.penWidth || 5;
+            const minRatio = cfg.penMinWidthRatio ?? 0.4;
+            const fromX = 2 * this._lastMidX - this._lastToX;
+            const fromY = 2 * this._lastMidY - this._lastToY;
+            const dx = this._lastToX - fromX;
+            const dy = this._lastToY - fromY;
+            const dist = Math.sqrt(dx * dx + dy * dy);
+            if (dist > 0 && this._segmentTimes.length >= 2) {
+                const prevTime = this._segmentTimes.length > 1
+                    ? this._segmentTimes[this._segmentTimes.length - 2] : 0;
+                const segTime = Math.max(1, this._segmentTimes[this._segmentTimes.length - 1] - prevTime);
+                const speed = dist / segTime;
+                this._limitedTailWidth = this._calc_pen_line_width(speed, baseW, this.lastLineWidth || baseW, dist);
+            } else {
+                this._limitedTailWidth = Math.max(this._limitedTailWidth, baseW * minRatio);
+            }
+        }
+        return this._limitedTailWidth;
+    }
+
+    /**
+     * 末段收尾段表（WGPU 预览用）：与 overlay 尾笔同一起止点。
+     * 三段节点 [mid,mid]→[mid,to]→[to,to]：几何层首段线性到中点、末段二次
+     * 到终点，合计覆盖 [lastMid, lastTo] 全程（单段 stroke 只到 midpoint 会留缺口）。
+     * @returns {Array<Object>} 收尾段表（无末段时为空）
+     */
+    _build_sink_tail() {
+        if (this._lastMidX == null || this._lastToX == null) return [];
+        const mx = this._lastMidX, my = this._lastMidY;
+        const tx = this._lastToX, ty = this._lastToY;
+        const type = this.lastType || 'draw';
+        const color = this.lastColor || (window.DRAW_CONFIG?.penColor) || '#3498db';
+        const lineWidth = Math.max(0.5, this._calc_tail_width());
+        return [
+            { type, fromX: mx, fromY: my, toX: mx, toY: my, color, lineWidth },
+            { type, fromX: mx, fromY: my, toX: tx, toY: ty, color, lineWidth },
+            { type, fromX: tx, fromY: ty, toX: tx, toY: ty, color, lineWidth },
+        ];
     }
 
     batch_draw_handle_end() {
@@ -940,36 +1084,42 @@ class RealtimeBatchDrawManager {
 
         this.batch_draw_handle_flush();
 
+        const sink = this._previewSink;
+        if (sink) {
+            // ==== WGPU 接管：末段收尾提交进 GPU 预览表面，随后销毁该表面 ====
+            // 本笔自此只由主路径全量渲染；预览表面与主批注表面物理隔离，
+            // 同一笔迹从不同时存在于两条管线 —— 提交不双绘（提交前也不双绘）。
+            const tail = this._build_sink_tail();
+            this.set_preview_sink(null);
+            this.show_overlay();
+            this._strokeActive = false;
+            if (this._deferredOverlayDpr) {
+                const d = this._deferredOverlayDpr;
+                this._deferredOverlayDpr = null;
+                this.update_overlay_dpr(d.scale, d.force);
+            }
+            if (this.is_adaptive) {
+                this.drawTimes = [];
+                this.commandCounts = [];
+            }
+            return Promise.resolve(sink.end(tail)).catch((err) => {
+                console.warn('batch-draw: 预览表面收尾失败：', err);
+                return false;
+            });
+        }
+
         if (this._lastMidX !== null && this._lastToX !== null) {
             if (this._overlayCtx) {
                 const ctx = this._overlayCtx;
                 const cfg = window.DRAW_CONFIG || {};
                 ctx.globalCompositeOperation = 'source-over';
-                this._limitedTailWidth = this.lastLineWidth || 5;
-                if (this._penEffectMode === 'limited') {
-                    const baseW = this.lastLineWidth || cfg.penWidth || 5;
-                    const minRatio = cfg.penMinWidthRatio ?? 0.4;
-                    const fromX = 2 * this._lastMidX - this._lastToX;
-                    const fromY = 2 * this._lastMidY - this._lastToY;
-                    const dx = this._lastToX - fromX;
-                    const dy = this._lastToY - fromY;
-                    const dist = Math.sqrt(dx * dx + dy * dy);
-                    if (dist > 0 && this._segmentTimes.length >= 2) {
-                        const prevTime = this._segmentTimes.length > 1
-                            ? this._segmentTimes[this._segmentTimes.length - 2] : 0;
-                        const segTime = Math.max(1, this._segmentTimes[this._segmentTimes.length - 1] - prevTime);
-                        const speed = dist / segTime;
-                        this._limitedTailWidth = this._calc_pen_line_width(speed, baseW, this.lastLineWidth || baseW, dist);
-                    } else {
-                        this._limitedTailWidth = Math.max(this._limitedTailWidth, baseW * minRatio);
-                    }
-                }
+                const tailWidth = this._calc_tail_width();
                 if (this.ellipseMode) {
                     this._draw_tapered_tip(ctx, this._lastMidX, this._lastMidY, this._lastToX, this._lastToY,
-                        this._limitedTailWidth, cfg.penColor || '#3498db');
+                        tailWidth, cfg.penColor || '#3498db');
                 } else {
                     ctx.strokeStyle = cfg.penColor || '#3498db';
-                    ctx.lineWidth = Math.max(0.5, this._limitedTailWidth);
+                    ctx.lineWidth = Math.max(0.5, tailWidth);
                     ctx.lineCap = 'round';
                     ctx.lineJoin = 'round';
                     ctx.beginPath();

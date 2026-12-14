@@ -10,6 +10,9 @@
  *
  * 本模块只读全局配置，不修改任何现有文件；接入（feature flag UI、替换调用点）
  * 由后续阶段处理。
+ *
+ * 另附 create_preview_stage：实时预览（进行中的一笔）接入 WebGPU 的薄封装，
+ * 见该函数的文档（2026-12-14 overlay 迁移序列）。
  */
 
 import { renderStrokesToContext } from '../stroke-renderer.js';
@@ -150,4 +153,364 @@ export function create_annotation_layer(options = {}) {
     };
 
     return api;
+}
+
+// ==================== 实时预览 stage（Live preview → WGPU 表面） ====================
+
+/**
+ * 动态 DPR（与 wgpu-integration.calc_annotation_dpr 同公式的本地副本）。
+ * 独立复制而非引用：本门面不应依赖接入层的内部实现演进（接入层归属另一
+ * 所有权代理），且预览表面只需与主批注表面同基准（即便取值不同，两者仍随
+ * wrapper CSS transform 对齐，仅锐度有别）。
+ * @param {number} scale - 当前画布缩放
+ * @param {Object} cfg - DRAW_CONFIG
+ * @returns {number}
+ */
+function calc_preview_dpr(scale, cfg = {}) {
+    if (cfg.dynamicDprEnabled === false) return cfg.dpr || 1;
+    const baseDpr = cfg.baseDpr
+        || (typeof window !== 'undefined' ? window.devicePixelRatio : 0)
+        || 1;
+    const minDpr = cfg.dprMin || 1;
+    const maxDpr = cfg.dprMax || 4;
+    const step = cfg.dprStep || 0.25;
+    let dpr = (Number.isFinite(scale) ? scale : 1) * baseDpr;
+    dpr = Math.ceil(dpr / step) * step;
+    return Math.max(minDpr, Math.min(maxDpr, dpr));
+}
+
+/**
+ * 笔画表按「连续同类型」切分为 run，保持原始交错顺序（与
+ * wgpu-integration.split_stroke_runs 同语义的本地副本，理由同 calc_preview_dpr）。
+ * @param {Array<Object>} strokes
+ * @returns {Array<{kind:'draw'|'erase', strokes:Array<Object>}>}
+ */
+function split_preview_runs(strokes) {
+    const runs = [];
+    if (!Array.isArray(strokes)) return runs;
+    let current = null;
+    let currentKind = null;
+    for (const stroke of strokes) {
+        if (!stroke || typeof stroke !== 'object') continue;
+        const kind = stroke.type === 'erase' ? 'erase' : 'draw';
+        if (!current || kind !== currentKind) {
+            currentKind = kind;
+            current = { kind, strokes: [] };
+            runs.push(current);
+        }
+        current.strokes.push(stroke);
+    }
+    return runs;
+}
+
+/** 预览画布 className（样式由本模块内联设置，避免新增 CSS 规则影响现有样式表） */
+const PREVIEW_CANVAS_CLASS = 'wgpu-preview-canvas';
+
+/** 预览画布 z-index：与 Canvas2D overlay（draw-overlay=4）同级，压过 GPU 批注画布（3） */
+const PREVIEW_Z_INDEX = '4';
+
+/**
+ * 创建实时预览 stage（WebGPU 接管时「进行中的一笔」的增量预览表面）。
+ *
+ * 语义（与 Canvas2D overlay 预览一一对应）：
+ *  - begin(strokes)：一条笔画开始时调用。自建画布并**重建批注层核心**——
+ *    离屏累积纹理随之重置（首帧 clear），把当前历史全量合成进去；于是
+ *    「历史 + 预览笔同帧合成」，擦除预览的 destination-out 也有历史像素可擦。
+ *  - submit_segments(items)：一次 flush 的增量段（已含笔效宽度）作为一条
+ *    普通 stroke 追加提交（draw/erase 分组与全量路径一致），离屏 load 保留
+ *    既有内容——与 overlay 逐段累积同一模型，绝不重绘已画部分。
+ *  - end(tail)：一条笔画结束。先补末段收尾（与 overlay tail 同构的 3 段
+ *    节点），再销毁预览表面；该笔此后只由主路径全量渲染——**预览表面与
+ *    主批注表面物理隔离，结构上不存在双绘**。
+ *  - 核心创建/初始化/渲染失败：本会话 sticky 置为不可用并回调 onInactive
+ *    （调用方回退 Canvas2D overlay 并回放已提交段），绝不与 overlay 同绘。
+ *
+ * 进程模型：begin / submit_segments / end 内部串行化（Promise 链），
+ * 乱序调用不会颠倒「历史 → 增量」的提交次序。
+ */
+export function create_preview_stage(options = {}) {
+    const {
+        container = null,
+        getConfig = () => ({}),
+        getState = () => ({}),
+        getStrokes = () => [],
+        backend = 'webgpu',
+        hooks = {},
+        logger = null,
+    } = options;
+
+    let canvas = null;      // 预览画布（整条会话复用；核心按笔画重建）
+    let layer = null;       // 当前批注层（每条笔画 begin 时重建 → 离屏表面重置）
+    let chain = Promise.resolve();  // 串行化异步提交，保证次序
+    let activeFlag = false; // 表面已就绪且正在承载预览
+    let unavailable = false; // 本会话不再尝试（sticky：WebGPU 预览不可用）
+    let destroyed = false;
+    let view = null;        // begin 时解析的视图（整笔固定：与主表面同基准）
+    let lastSubmit = null;  // 最近一次提交的段表（诊断/测试）
+    const stats = { begins: 0, submits: 0, strokes: 0, segments: 0, failures: 0, submitsOk: 0 };
+
+    function _log(level, message, extra) {
+        const fn = logger && typeof logger[level] === 'function'
+            ? logger[level]
+            : (typeof console !== 'undefined' && console && typeof console[level] === 'function'
+                ? console[level] : null);
+        if (!fn) return;
+        try { extra === undefined ? fn.call(console, message) : fn.call(console, message, extra); }
+        catch { /* 日志不影响主流程 */ }
+    }
+
+    /** 视图：尺寸=画布逻辑尺寸、dpr=动态推导、scale/offset 与主批注路径同一份 state */
+    function resolve_view() {
+        const cfg = getConfig() || {};
+        const st = getState() || {};
+        const w = Math.max(1, Number(cfg.canvasW) || 1);
+        const h = Math.max(1, Number(cfg.canvasH) || 1);
+        const scale = Number.isFinite(st.scale) ? st.scale : 1;
+        const dpr = calc_preview_dpr(scale, cfg);
+        return {
+            w, h, dpr, scale,
+            offsetX: Number.isFinite(st.canvasX) ? st.canvasX : 0,
+            offsetY: Number.isFinite(st.canvasY) ? st.canvasY : 0,
+        };
+    }
+
+    /** 渲染选项：几何配置与 view 变换（与 wgpu-integration.geometry_options 同源） */
+    function render_options(v) {
+        const cfg = getConfig() || {};
+        return {
+            penEffectMode: cfg.penEffectMode,
+            penMinWidthRatio: cfg.penMinWidthRatio,
+            penWidth: cfg.penWidth,
+            eraserSize: cfg.eraserSize,
+            penColor: cfg.penColor,
+            scale: v.scale,
+            offsetX: v.offsetX,
+            offsetY: v.offsetY,
+        };
+    }
+
+    function ensure_canvas() {
+        if (canvas) return canvas;
+        const parent = (typeof container === 'function') ? container() : container;
+        if (!parent || typeof parent.appendChild !== 'function') {
+            throw new Error('预览容器不可用（container 缺失）');
+        }
+        if (typeof document === 'undefined' || typeof document.createElement !== 'function') {
+            throw new Error('document 不可用');
+        }
+        const el = document.createElement('canvas');
+        el.className = PREVIEW_CANVAS_CLASS;
+        el.style.position = 'absolute';
+        el.style.left = '0px';
+        el.style.top = '0px';
+        el.style.pointerEvents = 'none';
+        el.style.zIndex = PREVIEW_Z_INDEX;   // 压过 GPU 批注画布（z-index 3）
+        el.style.backgroundColor = 'transparent';
+        el.style.visibility = 'hidden';
+        parent.appendChild(el);
+        canvas = el;
+        return el;
+    }
+
+    /** 重建批注层核心（同一画布）：离屏累积纹理随之重置，历史从零合成 */
+    function reset_layer() {
+        if (layer) {
+            try { layer.destroy(); } catch { /* 设备可能已失效 */ }
+            layer = null;
+        }
+        layer = create_annotation_layer({ canvas, backend });
+        return layer;
+    }
+
+    function _hide() {
+        if (canvas) canvas.style.visibility = 'hidden';
+    }
+
+    function _show() {
+        if (canvas) canvas.style.visibility = '';
+    }
+
+    /** 置为不可用（sticky）：销毁表面并回调调用方回退 Canvas2D overlay */
+    function deactivate(reason) {
+        stats.failures += 1;
+        unavailable = true;
+        activeFlag = false;
+        try { if (layer) layer.destroy(); } catch { /* 设备可能已失效 */ }
+        layer = null;
+        if (canvas && canvas.parentNode) {
+            try { canvas.parentNode.removeChild(canvas); } catch { /* 节点可能已移除 */ }
+        }
+        canvas = null;
+        _log('info', `[preview-stage] WebGPU 实时预览不可用（${reason}），回退 Canvas2D overlay`);
+        const hook = hooks.onInactive;
+        if (typeof hook === 'function') {
+            try { hook(reason); } catch (err) { _log('warn', '[preview-stage] onInactive 钩子执行失败：', err); }
+        }
+    }
+
+    /** 段表 → 一条普通 stroke（storedWidths 逐段宽度与实时预览一致，提交后复用同一份真值） */
+    function build_stroke(items) {
+        const first = items[0];
+        const isErase = first.type === 'erase';
+        const stroke = {
+            type: isErase ? 'erase' : 'draw',
+            color: first.color,
+            lineWidth: first.lineWidth,
+            points: items.map((c) => ({ fromX: c.fromX, fromY: c.fromY, toX: c.toX, toY: c.toY })),
+            storedWidths: items.map((c) => c.lineWidth),
+        };
+        if (isErase) stroke.eraserSize = first.lineWidth;
+        return stroke;
+    }
+
+    /** 立即提交一条 stroke（在链尾执行，不重复入链） */
+    async function submit_now(items) {
+        const stroke = build_stroke(items);
+        lastSubmit = { items: items.slice(), stroke };
+        const opts = render_options(view || resolve_view());
+        const ok = await layer.render_strokes([stroke], opts);
+        if (!ok) {
+            deactivate('render_strokes 返回失败');
+            return false;
+        }
+        stats.strokes += 1;
+        return true;
+    }
+
+    /**
+     * 一条笔画开始：自建表面（必要时）并重置核心，把当前历史全量合成进去。
+     * @param {Array<Object>} [strokes] - 历史笔画（committed 提交序列）
+     * @returns {Promise<boolean>} true=预览表面就绪
+     */
+    async function begin(strokes = []) {
+        if (destroyed || unavailable) return false;
+        stats.begins += 1;
+        chain = chain.then(async () => {
+            try {
+                const el = ensure_canvas();
+                reset_layer();
+                const v = resolve_view();
+                view = v;
+                layer.resize(v.w, v.h, v.dpr);
+                el.style.width = v.w + 'px';
+                el.style.height = v.h + 'px';
+                const list = Array.isArray(strokes) ? strokes : [];
+                const runs = split_preview_runs(list);
+                const opts = render_options(v);
+                for (const run of runs) {
+                    const ok = await layer.render_strokes(run.strokes, opts);
+                    if (!ok) throw new Error(`${run.kind} run 渲染失败`);
+                }
+                activeFlag = true;
+                _show();
+                return true;
+            } catch (err) {
+                deactivate(err && err.message ? err.message : String(err));
+                return false;
+            }
+        }).catch(() => false);
+        return chain;
+    }
+
+    /**
+     * 追加一次 flush 的增量段（一条普通 stroke；draw/erase 分组与全量路径一致）。
+     * @param {Array<{type:string,fromX:number,fromY:number,toX:number,toY:number,color:string,lineWidth:number}>} items
+     * @returns {Promise<boolean>} true=已提交；false=未激活/已失败（已触发回退）
+     */
+    async function submit_segments(items = []) {
+        if (destroyed || unavailable || !activeFlag || !layer) return false;
+        const list = Array.isArray(items) ? items : [];
+        if (list.length === 0) return true;
+        stats.submits += 1;
+        stats.segments += list.length;
+        chain = chain.then(async () => {
+            if (destroyed || unavailable || !activeFlag || !layer) return false;
+            try {
+                const ok = await submit_now(list);
+                if (ok) stats.submitsOk += 1;
+                return ok;
+            } catch (err) {
+                deactivate(err && err.message ? err.message : String(err));
+                return false;
+            }
+        }).catch(() => false);
+        return chain;
+    }
+
+    /**
+     * 一条笔画结束：补末段收尾（与 overlay tail 同构的 3 段节点），随后销毁
+     * 预览表面。销毁后本会话不残留预览像素——提交后的全量渲染只在主表面进行。
+     * @param {Array<Object>} [tail] - 末段收尾段表（空 = 无收尾）
+     * @returns {Promise<boolean>}
+     */
+    async function end(tail = []) {
+        if (destroyed) return false;
+        const tailItems = Array.isArray(tail) ? tail : [];
+        chain = chain.then(async () => {
+            if (destroyed || unavailable || !activeFlag || !layer) return false;
+            try {
+                if (tailItems.length > 0) await submit_now(tailItems);
+            } catch (err) {
+                _log('warn', '[preview-stage] 末段收尾失败：', err);
+            }
+            activeFlag = false;
+            _hide();
+            try { if (layer) layer.destroy(); } catch { /* 设备可能已失效 */ }
+            layer = null;
+            return true;
+        }).catch(() => false);
+        return chain;
+    }
+
+    /** 销毁：幂等；移除画布、销毁批注层，之后 begin/submit/end 全为空路径 */
+    function destroy() {
+        if (destroyed) return;
+        destroyed = true;
+        activeFlag = false;
+        unavailable = true;
+        chain = chain.catch(() => {});
+        try { if (layer) layer.destroy(); } catch { /* 设备可能已失效 */ }
+        layer = null;
+        if (canvas && canvas.parentNode) {
+            try { canvas.parentNode.removeChild(canvas); } catch { /* 节点可能已移除 */ }
+        }
+        canvas = null;
+    }
+
+    /** 无副作用探测：开关为 webgpu 且 navigator.gpu 存在 */
+    function is_available() {
+        if (destroyed) return false;
+        const cfg = getConfig() || {};
+        if (cfg.annotationBackend !== 'webgpu') return false;
+        const gpu = (typeof navigator !== 'undefined' && navigator) ? navigator.gpu : undefined;
+        return !!gpu;
+    }
+
+    return {
+        backend: 'preview-stage',
+        /** 无副作用探测（不创建资源） */
+        get available() { return is_available(); },
+        /** 表面是否正在承载预览 */
+        get active() { return activeFlag && !destroyed; },
+        /** 是否已 sticky 不可用（本会话不再尝试） */
+        get unavailable() { return unavailable; },
+        get destroyed() { return destroyed; },
+        /** 当前画布（诊断；预览进行中可见，空闲期隐藏） */
+        get canvas() { return canvas; },
+        /** 当前视图（begin 时解析；空闲期 null） */
+        get view() { return view; },
+        /** 最近一次提交的段表/笔画（诊断与测试） */
+        get last_submit() { return lastSubmit; },
+        get stats() {
+            return Object.assign({}, stats, {
+                active: activeFlag,
+                unavailable,
+                surface: view ? { w: view.w, h: view.h, dpr: view.dpr } : null,
+            });
+        },
+        begin,
+        submit_segments,
+        end,
+        destroy,
+    };
 }
