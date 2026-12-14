@@ -349,7 +349,7 @@ const DRAW_CONFIG = {
     palmEraserSize: 60,
     momentumEnabled: false,
     pinchZoomV2: true,
-    annotationBackend: 'canvas2d',  // 批注渲染后端：canvas2d（默认，现状管线） | webgpu（实验）
+    annotationBackend: 'webgpu',  // 批注渲染后端：webgpu（默认） | canvas2d（一键回退）；无键/旧值由解析层归一为 webgpu，Canvas2D 算法全量保留作回退
     minScale: 0.5,
     maxScale: 3,
     maxScaleImage: 4,

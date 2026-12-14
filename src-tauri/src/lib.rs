@@ -1304,7 +1304,12 @@ fn config_backup_corrupted(config_path: &std::path::Path) {
 /// 生成默认配置（各字段均设初始值）
 fn config_fetch_default() -> serde_json::Value {
     // canvasFill2x: 2x 满铺模式开关（默认关闭），前端 init.js 读取并应用
+    // annotationBackend: 批注渲染后端，'webgpu'（默认）| 'canvas2d'（一键回退）。
+    // 2026-12-14 起默认值由 canvas2d 切换为 webgpu：老用户 config.json 未写过此键时，
+    // config_validate_and_merge 会按这里的默认值补齐 → webgpu（“无键 ≠ canvas2d”）；
+    // 显式写过 'canvas2d' 的用户选择原样保留（Canvas2D 算法全量保留作回退）。
     serde_json::json!({
+        "annotationBackend": "webgpu",
         "language": "zh-CN",
         "defaultCamera": "",
         "cameraWidth": 1280,

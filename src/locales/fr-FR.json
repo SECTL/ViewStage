@@ -82,6 +82,7 @@
     "palmEraserHint": "Bascule automatiquement vers la gomme carrée au contact de la paume/du multi-touch",
     "webgpuAnnotation": "Rendu des annotations WebGPU (expérimental)",
     "webgpuAnnotationHint": "Rendu des annotations via WebGPU ; bascule automatique sur Canvas2D en cas d'échec (effectif après redémarrage)",
+    "webgpuAnnotationCanvas2dHint": "Décochez pour revenir au pipeline de rendu Canvas2D (priorité à la compatibilité, effectif après redémarrage)",
     "momentum": "Momentum",
     "momentumHint": "Le toile continue de glisser après un drag/zoom",
     "settingsManagement": "Gérer",

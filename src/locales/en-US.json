@@ -87,6 +87,7 @@
     "palmEraserHint": "Auto-switch to square eraser on palm/multi-touch contact",
     "webgpuAnnotation": "WebGPU Annotation Rendering (Experimental)",
     "webgpuAnnotationHint": "Render annotations with WebGPU; automatically falls back to Canvas2D on failure (takes effect after restart)",
+    "webgpuAnnotationCanvas2dHint": "Uncheck to switch to the Canvas2D rendering pipeline (best compatibility, takes effect after restart)",
     "momentum": "Momentum",
     "momentumHint": "Canvas continues sliding after drag/zoom release",
     "settingsManagement": "Manage",

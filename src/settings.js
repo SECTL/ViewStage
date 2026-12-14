@@ -10,6 +10,28 @@
 
 import { checkForUpdate, startDownload, installDownload, onProgress, offProgress } from './modules/update/update.js';
 
+// ==================== 批注渲染后端默认值解析 ====================
+
+/**
+ * 批注渲染后端（canvas2d / webgpu）取值归一。
+ *
+ * 2026-12-14 起默认值由 canvas2d 切换为 webgpu：
+ *  - 无此键 / null / 空串 / 非字符串 / 旧值（如 'auto'）→ 一律按新默认 'webgpu' 解析
+ *    （"无键 ≠ canvas2d"：老用户 config.json 从未写过此键时走 WebGPU 优先，
+ *    navigator.gpu 缺失或初始化/运行失败由调度器自动 sticky 回退 Canvas2D）；
+ *  - 显式 'webgpu' / 'canvas2d' 为用户主动选择，原样保留
+ *    （Canvas2D 算法全量保留，仍可一键回退）。
+ *
+ * @param {*} value config.json / settings 对象中的 annotationBackend 原值
+ * @returns {'webgpu'|'canvas2d'} 归一后的后端标识
+ */
+// ---------- 批注渲染后端默认值解析 ---------- 开始
+function annotation_backend_resolve(value) {
+    if (value === 'canvas2d' || value === 'webgpu') return value;
+    return 'webgpu';
+}
+// ---------- 批注渲染后端默认值解析 ---------- 结束
+
 document.addEventListener('DOMContentLoaded', async () => {
     await i18n.init_start();
 
@@ -213,8 +235,15 @@ document.addEventListener('DOMContentLoaded', async () => {
             try {
                 const { invoke } = window.__TAURI__.core;
                 const result = await window.getSettings();
-                const settings = (result && typeof result === 'object' && result.settings)
-                    ? result.settings : {};
+                // ---------- 批注渲染后端默认值归一（无键/旧值/非法值 → webgpu） ---------- 开始
+                // 取出配置副本（避免污染 getSettings 的共享缓存），并把 annotationBackend
+                // 归一为 canonical 值：老用户 config.json 无此键时按新默认 webgpu 解析。
+                const settings = Object.assign(
+                    {},
+                    (result && typeof result === 'object' && result.settings) ? result.settings : {},
+                );
+                settings.annotationBackend = annotation_backend_resolve(settings.annotationBackend);
+                // ---------- 批注渲染后端默认值归一（无键/旧值/非法值 → webgpu） ---------- 结束
                 
                 const selectSelected = document.getElementById('selectSelected');
                 const languageOptions = document.querySelectorAll('#selectOptions .select-option');

@@ -82,6 +82,7 @@
     "palmEraserHint": "Cambio automático a borrador cuadrado al contacto con la palma/multitáctil",
     "webgpuAnnotation": "Renderizado de anotaciones WebGPU (experimental)",
     "webgpuAnnotationHint": "Renderiza las anotaciones con WebGPU; alternativa automática a Canvas2D si falla (efectivo tras reiniciar)",
+    "webgpuAnnotationCanvas2dHint": "Desmarca la casilla para volver a la canalización de renderizado Canvas2D (máxima compatibilidad, efectivo tras reiniciar)",
     "momentum": "Momentum",
     "momentumHint": "El lienzo sigue deslizándose tras soltar arrastre/zoom",
     "settingsManagement": "Gestionar",

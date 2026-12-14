@@ -87,6 +87,7 @@
     "palmEraserHint": "手掌/多指触摸时自动切换为方块擦除",
     "webgpuAnnotation": "WebGPU 批注渲染（实验）",
     "webgpuAnnotationHint": "使用 WebGPU 渲染批注，失败时自动回退 Canvas2D（重启后生效）",
+    "webgpuAnnotationCanvas2dHint": "取消勾选则切换回 Canvas2D 渲染管线（兼容性最好，重启后生效）",
     "momentum": "惯性移动",
     "momentumHint": "拖拽/缩放释放后画布继续滑行",
     "settingsManagement": "设置管理",
