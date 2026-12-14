@@ -1,13 +1,8 @@
 export const PALM_CONFIG = {
-    penThreshold: 5,
-    fingerThreshold: 15,
-    palmMultiplier: 2.5,
     palmSizeMultiplier: 1.2,
     eraserSizeK: 1.0,
     fallbackTouchCount: 4,
     fallbackSpread: 300,
-    candidateDelay: 150,
-    palmEraserSize: 60,
     // 手掌判定的绝对下限（CSS px，取触点长边）。
     // 注意：触摸屏上手指的触点长边本身就有 30~50px，而 WebView2 上报的
     // width/height 与屏幕缩放相关，旧实现用固定的 37.5px 阈值会把手指判成手掌（#15-4）。

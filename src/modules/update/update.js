@@ -14,13 +14,7 @@ export function getPlatformPattern(platform) {
   return PLATFORM_PATTERNS[platform] || /\.(exe|msi|deb|AppImage|dmg)$/i;
 }
 
-export function formatFileSize(bytes) {
-  if (bytes === 0) return '0 B';
-  const k = 1024;
-  const sizes = ['B', 'KB', 'MB', 'GB'];
-  const i = Math.floor(Math.log(bytes) / Math.log(k));
-  return parseFloat((bytes / Math.pow(k, i)).toFixed(2)) + ' ' + sizes[i];
-}
+// 注：原 formatFileSize 无任何调用方（界面未展示下载体积），已移除
 
 export function findAsset(release, platform) {
   if (!release || !release.assets || !release.assets.length) return null;
@@ -52,10 +46,8 @@ export async function installDownload(filePath) {
   await invoke('update_install_release', { filePath });
 }
 
-export async function cancelDownload() {
-  const { invoke } = window.__TAURI__.core;
-  await invoke('update_download_cancel');
-}
+// 注：原 cancelDownload 无调用方（取消由 Rust 侧 DOWNLOAD_CANCELLED 与 JS 侧
+// 直接 invoke('update_download_cancel') 完成），已移除
 
 export async function onProgress(callback) {
   if (_unlistenProgress) _unlistenProgress();

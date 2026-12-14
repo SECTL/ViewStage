@@ -2270,19 +2270,9 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
     _init_auto_update_listener();
 
-    function _resetUpdateUI() {
-        _upd.banner.style.display = 'none';
-        _upd.banner.className = 'update-banner';
-        _upd.notes.style.display = 'none';
-        _upd.notes.innerHTML = '';
-        _upd.progress.style.display = 'none';
-        _upd.btnDownload.style.display = 'none';
-        _upd.appInfo.style.display = 'none';
-        _downloadCancelled = false;
-        _latestRelease = null;
-        _downloadFilePath = null;
-        _upd.btnDownload.onclick = _startDownload;
-    }
+    // 注：原 _resetUpdateUI / _startDownload 为死代码——真实下载 flow 由
+    // addEventListener 绑定（见下方 _upd.btnDownload 监听），onclick 属性路径
+    // 与其目标函数均不可达，已移除。
 
     function setupCheckUpdate() {
         // 自动更新已经在下载或已就绪：直接显示它的状态，避免重复检查 / 重复下载。
@@ -2391,9 +2381,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         }
     });
 
-    async function _startDownload() {
-        _upd.btnDownload.click();
-    }
+    // 注：原 _startDownload（转发点击 btnDownload）仅被死函数 _resetUpdateUI 引用，已移除
 
     async function _startInstall() {
         if (!_downloadFilePath) return;

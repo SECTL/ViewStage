@@ -59,6 +59,32 @@ function _perf_interval_label(ms) {
     const opt = PERF_INTERVAL_OPTIONS.find(p => parseInt(p.value) === ms);
     return opt ? `${_tk(opt.i18nKey)}（${ms}ms）` : `${ms}ms`;
 }
+/**
+ * 收起自定义下拉并复位其选项 DOM：把 portal 到 body 的选项节点迁回容器，
+ * 清掉内联定位样式，关闭 open 态。
+ * （该函数此前被 4 处预设选择器调用但从未定义，点击即 ReferenceError，
+ *  导致对应开发者选项无法保存——本次补实现）
+ * @param {HTMLElement} select - 自定义下拉容器
+ */
+function devClearSelectOpts(select) {
+    if (!select) return;
+    select.classList.remove('open');
+    const container = select.querySelector('[id$="Options"], .select-options, .custom-select-options');
+    if (!container) return;
+    // 选项节点被 portal 到 body 时才需要迁回
+    if (container.parentElement === document.body) {
+        select.appendChild(container);
+        container.dataset.portal = '0';
+        container.style.position = '';
+        container.style.left = '';
+        container.style.top = '';
+        container.style.width = '';
+        container.style.minWidth = '';
+        container.style.zIndex = '';
+        container.style.maxHeight = '';
+        container.style.overflowY = '';
+    }
+}
 
 function developer_options_show_main(currentWidthRatio, currentMaxScale, perfMonitorEnabled, perfMonitorInterval, devModeEnabled, currentFrameDelta, currentTailDuration, ellipseStrokeEnabled) {
     const invoke = window.__TAURI__?.core?.invoke;

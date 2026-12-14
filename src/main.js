@@ -17,12 +17,12 @@ import {
     history_validate_compact,
     history_fetch_undo_stack,
     history_fetch_commands_to_compact,
-    history_format_compact,
-    MAX_HISTORY_STEPS
+    history_format_compact
+    // 注：MAX_HISTORY_STEPS 为死导入（仅 history.js 与测试使用），已移除
 } from './modules/history.js';
 import { InputSource, DragTapSource, PinchZoomSource, PinchZoomSourceV2, ZoomWallDamper, TOLERANCE } from './modules/gesture/index.js';
-import { CameraManager, camera_format_blob_to_data_url } from './modules/camera/camera.js';
-import { resetContextState, updateContextState } from './modules/canvas/context-state.js';
+import { CameraManager } from './modules/camera/camera.js'; // camera_format_blob_to_data_url 为死导入，已移除
+import { resetContextState } from './modules/canvas/context-state.js'; // updateContextState 包装器已死，随其移除导入
 import { renderStrokesToContext, getPenEffectMode } from './modules/canvas/stroke-renderer.js';
 import { createHistoryCompactor } from './modules/canvas/history-compactor.js';
 import { create_auto_update_controller } from './modules/update/auto-update.js';
@@ -280,7 +280,7 @@ window.main_calc_capped_dpr = main_calc_capped_dpr;
 function main_fetch_safe_scale() {
     return Math.max(0.001, state.scale || 1);
 }
-window.main_fetch_safe_scale = main_fetch_safe_scale;
+// 注：window.main_fetch_safe_scale 导出无外部消费者（调用方均为模块内），已移除
 
 // === 钢笔笔锋效果管理器 ===
 // 使用曲面细分算法，根据速度和压感动态调整线宽
@@ -297,16 +297,9 @@ class RealPenManager {
             this.tessellator = window.penTessellator;
         }
     }
-    
-    reset() {
-        this.cached_tessellated = new WeakMap();
-        this.init_tessellator();
-    }
-    
-    update_position(x, y, timestamp) {
-        return 0;
-    }
-    
+
+    // 注：原 reset() / update_position() 无任何调用方（后者为 return 0 占位桩），已移除
+
     build_tessellated_stroke(stroke, mode = null) {
         this.init_tessellator();
         if (!this.tessellator) return null;
@@ -402,7 +395,7 @@ class RealPenManager {
 
         const result = this.tessellator.tessellator_build_stroke_from_stroke_data(
             { points: stroke_data, lineWidth: base_width, color },
-            { density: 1, noStartTaper: stroke.noStartTaper }
+            { noStartTaper: stroke.noStartTaper }
         );
         
         if (result) {
@@ -425,6 +418,8 @@ class RealPenManager {
 }
 
 const realPenManager = new RealPenManager();
+// 暴露给设置面板，使笔迹效果模式切换后能失效曲面细分缓存（settings.js 依赖此引用）
+window.realPenManager = realPenManager;
 
 function main_stroke_clone(strokes, deep = false) {
     if (!strokes || strokes.length === 0) return [];
@@ -575,8 +570,7 @@ class StrokeQuadTree {
     }
 }
 
-// 全局四叉树索引
-let strokeQuadTree = null;
+// 注：原模块级 strokeQuadTree 绑定为死代码（实际四叉树由 tile-renderer 实例持有），已移除
 
 // === 全局状态 ===
 
@@ -1909,6 +1903,8 @@ function main_setup_tool_events() {
     dom.btnMenu.addEventListener('click', main_handle_menu_toggle);
     dom.btnExpand.addEventListener('click', main_handle_sidebar_toggle);
     dom.btnBlackboard.addEventListener('click', async () => {
+        // 黑板按需加载：设置中关闭时按钮已隐藏，此处兜底防御
+        if (window.__blackboardEnabled === false) return;
         const bb = await window.blackboard_ensure_loaded(dom.canvasContainer);
         if (bb) {
             if (bb.is_open) {
@@ -2800,8 +2796,7 @@ window.get_pen_effect_mode = get_pen_effect_mode;
 function main_reset_context_state() { resetContextState(); }
 window.main_reset_context_state = main_reset_context_state;
 
-function main_update_context_state(ctx, s) { updateContextState(ctx, s); }
-window.main_update_context_state = main_update_context_state;
+// 注：原 main_update_context_state / window 导出无任何调用方，已移除
 
 /**
  * 按原始顺序逐个绘制笔画：draw/comment 用 source-over，erase 用 destination-out

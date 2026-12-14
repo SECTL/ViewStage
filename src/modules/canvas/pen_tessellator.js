@@ -6,7 +6,7 @@ class PenTessellator {
     /**
      * 从笔画数据构建曲面细分后的可渲染笔画
      * @param {Object} stroke - 原始笔画数据（points: 点数组, lineWidth: 基础笔宽, color: 颜色）
-     * @param {Object} [options] - 配置项，含 density 密度系数、storedWidths 实时存储宽度数组、noStartTaper 是否禁用起笔渐变
+     * @param {Object} [options] - 配置项：storedWidths 实时存储宽度数组、noStartTaper 是否禁用起笔渐变
      * @returns {Object|null} { segments: 细分段数组, color: 颜色 }，无效输入返回 null
      */
     tessellator_build_stroke_from_stroke_data(stroke, options = {}) {
@@ -15,17 +15,17 @@ class PenTessellator {
         const points = stroke.points;
         const base_width = stroke.lineWidth || 5;
         const color = stroke.color || '#3498db';
-        const density = options.density || 1;
         const storedWidths = options.storedWidths || null;
 
-        const segs = this._tessellator_build_segments(points, base_width, density, options.noStartTaper, storedWidths);
+        const segs = this._tessellator_build_segments(points, base_width, options.noStartTaper, storedWidths);
         if (!segs || segs.length < 1) return null;
 
         return { segments: segs, color };
     }
 
     // 将点序列转换为每段的渐变宽度数组，支持实时存储宽度或按速度重算两种模式
-    _tessellator_build_segments(points, base_width, density = 1, noStartTaper = false, storedWidths = null) {
+    // （原 density 密度系数入参从未被使用，已移除）
+    _tessellator_build_segments(points, base_width, noStartTaper = false, storedWidths = null) {
         if (points.length < 1) return null;
 
         const raw = [{ x: points[0].fromX, y: points[0].fromY }];

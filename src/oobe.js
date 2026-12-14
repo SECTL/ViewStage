@@ -138,7 +138,7 @@ function renderStepContent(stepIndex, direction) {
   else if (stepIndex === 2) setupImportConfig();
   else if (stepIndex === 3) setupPerformance();
   else if (stepIndex === 4) setupDrawing();
-  else if (stepIndex === 5) setupPerformancePlaceholder();
+  // 第 5 步（cameraLoading）无 setup：由 doTransition 直接调用 setupCameraLoading
   else if (stepIndex === 6) setupCamera();
   else if (stepIndex === 7) setupCheckUpdate();
   else if (stepIndex === 8) setupComplete();
@@ -548,9 +548,8 @@ function setupDrawing() {
   });
 }
 
-function setupPerformancePlaceholder() {
-  // No-op; setupCameraLoading is called from doTransition
-}
+// 注：原 setupPerformancePlaceholder 为空实现占位（setupCameraLoading 由
+// doTransition 直接调用），已移除
 
 function setupCameraLoading() {
   if (state.cameraStream) {

@@ -25,9 +25,9 @@ async function dir_init_cache_path() {
     }
 }
 
-// 发射启动进度事件到 splashscreen 窗口
+// 发射启动进度事件到 splashscreen 窗口（关闭后不再发送，避免无意义 IPC）
 function app_emit_splash_progress(step, message) {
-    if (window.__TAURI__) {
+    if (window.__TAURI__ && !window.__splashHidden) {
         const { emit } = window.__TAURI__.event;
         emit('splash-progress', { step, message }).catch(e => console.warn('发射启动进度失败:', e));
     }
@@ -383,13 +383,8 @@ async function main_init_all() {
         canvas_init_all();
         console.log(`[init] canvas_init_all done in ${(performance.now() - t_canvas).toFixed(0)}ms`);
 
-        // 黑板初始化
-        app_emit_splash_progress(2, '正在加载白板...');
-        const t_components = performance.now();
-        if (window.__blackboardEnabled !== false) {
-            await window.blackboard_ensure_loaded(dom.canvasContainer).catch(e => { console.error('[init] blackboard lazy load error:', e); });
-        }
-        console.log(`[init] blackboard done in ${(performance.now() - t_components).toFixed(0)}ms`);
+        // 黑板模块按需加载：首次点击 #btnBlackboard 时才 import + init（blackboard.js 的
+        // init() 自行完成 _setup_events 绑定），启动路径不再求值 ~150KB 黑板代码
         app_emit_splash_progress(2, '正在加载历史记录...');
         const t_history = performance.now();
         history_init_manager({
@@ -440,6 +435,19 @@ async function main_init_all() {
         console.log('[init] progress 3 emitted');
 
         app_emit_splash_progress(4, '正在初始化摄像头...');
+
+        // 首屏就绪即关闭启动屏：摄像头连接（getUserMedia 通常 300ms~2s）不再阻塞启动，
+        // 主窗口立即可见，视频流在后台连接完成后自动出现
+        if (window.__TAURI__) {
+            try {
+                const t_splash = performance.now();
+                await window.__TAURI__.core.invoke('window_hide_splashscreen');
+                window.__splashHidden = true; // 仅在成功后静音进度事件，失败时闪屏仍可显示诊断
+                console.log(`[init] window_hide_splashscreen done in ${(performance.now() - t_splash).toFixed(0)}ms`);
+            } catch (e) {
+                console.log('[init] 关闭启动界面失败:', e);
+            }
+        }
 
         // 摄像头检测与初始化：先枚举设备，无摄像头则直接跳过
         let is_camera_handled = false;
@@ -501,25 +509,16 @@ async function main_init_all() {
 
         app_emit_splash_progress(6, '');
 
-        // 关闭启动屏
-        if (window.__TAURI__) {
-            try {
-                const t_splash = performance.now();
-                await window.__TAURI__.core.invoke('window_hide_splashscreen');
-                console.log(`[init] window_hide_splashscreen done in ${(performance.now() - t_splash).toFixed(0)}ms`);
-            } catch (e) {
-                console.log('[init] 关闭启动界面失败:', e);
-            }
-        }
-
         console.log(`[init] === main_init_all completed in ${(performance.now() - _initStart).toFixed(0)}ms ===`);
 
-        // 遥测初始化（延迟执行，不阻塞启动）
-        import('./modules/telemetry/telemetry.js').then(m => {
-            m.telemetryInit();
-        }).catch(e => {
-            console.warn('[init] telemetry init failed:', e);
-        });
+        // 遥测初始化（延迟 3 秒：连模块解析也移出启动关键路径）
+        setTimeout(() => {
+            import('./modules/telemetry/telemetry.js').then(m => {
+                m.telemetryInit();
+            }).catch(e => {
+                console.warn('[init] telemetry init failed:', e);
+            });
+        }, 3000);
 
         // 自动更新：回放设置后由控制器自己延迟 10 秒再检查，不阻塞启动。
         window.getSettings().then(result => {

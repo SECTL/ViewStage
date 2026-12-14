@@ -1,5 +1,5 @@
 import { DeviceType, DeviceButton, VirtualDeviceType, DeviceInputEvent, DeviceInputStartingEvent, DeviceInputStartedEvent, DeviceInputCompletedEvent } from './types.js';
-import { detectDeviceType, isRealMouse } from './tolerance.js';
+import { detectDeviceType } from './tolerance.js';
 
 /**
  * 统一输入抽象层
@@ -13,25 +13,21 @@ export class InputSource {
     /**
      * @param {Element} element - 绑定目标 DOM 元素
      * @param {object} [options]
-     * @param {boolean} [options.usePreview=false] - 是否使用 Preview 事件（捕获阶段）
      * @param {boolean} [options.enableTouchFallback=true] - 无 PointerEvent 时降级到 TouchEvent
      */
     constructor(element, options = {}) {
         this._element = element;
-        this._usePreview = !!options.usePreview;
         this._enableTouchFallback = options.enableTouchFallback !== false;
 
         this._started = false;
         this._activePointers = new Map();
         this._deviceType = null;
         this._deviceButton = DeviceButton.None;
-        this._internalContainer = null;
 
         this._handlers = {};
 
         // 缓存：避免热路径中每帧创建新数组/对象
         this._activeEventsCache = [];
-        this._activeEventsDirty = true;
         this._positionsCache = [{ x: 0, y: 0 }, { x: 0, y: 0 }];
         this._positionsLen = 0;
 
@@ -82,19 +78,11 @@ export class InputSource {
         const el = this._element;
 
         if (window.PointerEvent) {
-            if (this._usePreview) {
-                el.addEventListener('pointerdown', this._boundPointerDown);
-                el.addEventListener('pointermove', this._boundPointerMove);
-                el.addEventListener('pointerup', this._boundPointerUp);
-                el.addEventListener('pointercancel', this._boundPointerCancel);
-                el.addEventListener('lostpointercapture', this._boundPointerCancel);
-            } else {
-                el.addEventListener('pointerdown', this._boundPointerDown);
-                el.addEventListener('pointermove', this._boundPointerMove);
-                el.addEventListener('pointerup', this._boundPointerUp);
-                el.addEventListener('pointercancel', this._boundPointerCancel);
-                el.addEventListener('lostpointercapture', this._boundPointerCancel);
-            }
+            el.addEventListener('pointerdown', this._boundPointerDown);
+            el.addEventListener('pointermove', this._boundPointerMove);
+            el.addEventListener('pointerup', this._boundPointerUp);
+            el.addEventListener('pointercancel', this._boundPointerCancel);
+            el.addEventListener('lostpointercapture', this._boundPointerCancel);
         } else {
             el.addEventListener('mousedown', this._boundPointerDown);
             el.addEventListener('mousemove', this._boundPointerMove);
@@ -209,7 +197,6 @@ export class InputSource {
         if (this._activePointers.size === 0 && !this._started) {
             this._deviceType = deviceType;
             this._deviceButton = button;
-            this._internalContainer = event.currentTarget;
             this._started = true;
 
             this._emit('inputStarting', new DeviceInputStartingEvent(id, deviceType, button));
@@ -320,7 +307,6 @@ export class InputSource {
         if (this._activePointers.size === 0 && !this._started) {
             this._deviceType = deviceType;
             this._deviceButton = button;
-            this._internalContainer = event.currentTarget;
             this._started = true;
 
             const firstTouch = event.changedTouches[0];

@@ -24,14 +24,12 @@ export class PinchZoomSourceV2 {
     /**
      * @param {InputSource} inputSource - 已绑定的 InputSource 实例
      * @param {object} [options]
-     * @param {number} [options.minScale=0.1] - 最小缩放限制
-     * @param {number} [options.maxScale=10] - 最大缩放限制
-     * @param {number} [options.toleranceSet] - 容差配置，默认 TOLERANCE.PINCH
+     * @param {object} [options.toleranceSet] - 容差配置，默认 TOLERANCE.PINCH
+     * @note V2 不在模块内钳制缩放边界（由 ZoomWallDamper 在消费侧统一处理），
+     *       minScale/maxScale 入参仅作占位、不再存储（原字段为死代码，已移除）
      */
     constructor(inputSource, options = {}) {
         this._input = inputSource;
-        this._minScale = options.minScale ?? 0.1;
-        this._maxScale = options.maxScale ?? 10;
         this._toleranceSet = options.toleranceSet || TOLERANCE.PINCH;
 
         this._isPinching = false;

@@ -78,26 +78,8 @@ const i18n = {
         });
     },
 
-    /**
-     * 切换语言：加载翻译 → 渲染页面 → 持久化保存到配置和 localStorage
-     * @param {string} locale - 语言代码（如 'zh-CN'）
-     */
-    async update_locale(locale) {
-        await this.load_messages(locale);
-        this.render_page_texts();
-
-        if (window.__TAURI__) {
-            try {
-                const { invoke } = window.__TAURI__.core;
-                await invoke('settings_save_all', { settings: { language: locale } });
-            } catch (e) {
-                console.error('Failed to save locale:', e);
-            }
-        }
-        localStorage.setItem('language', locale);
-
-        document.documentElement.lang = locale;
-    },
+    // 注：原 update_locale 无调用方（设置页/OOBE 各自内联完成
+// load_messages + render_page_texts + settings_save_all + localStorage），已移除
 
     // 遍历 DOM，替换 [data-i18n] 等属性对应的文本内容
     render_page_texts() {

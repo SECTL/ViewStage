@@ -100,14 +100,8 @@ const ThemeManager = {
     }
   },
 
-  /**
-   * 检查主题名是否为内置主题
-   * @param {string} themeName - 主题包名
-   * @returns {boolean}
-   */
-  theme_validate_builtin(themeName) {
-    return typeof themeName === 'string' && themeName.startsWith('com.viewstage.theme.');
-  },
+  // 注：原 theme_validate_builtin（判断包名前缀）无调用方——
+  // 内置主题查找由 theme_update_active 的动态 import 失败分支自然完成，已移除
 
   async theme_validate_user(themeDir) {
     if (!window.__TAURI__) return false;

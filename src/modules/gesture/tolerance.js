@@ -55,13 +55,6 @@ export function detectDeviceType(event) {
 }
 
 /**
- * 检测是否为鼠标事件（真实鼠标，非触控笔模拟）
- * @param {PointerEvent|MouseEvent} event
- * @returns {boolean}
+ * 设备分类辅助：detectDeviceType 供 InputSource 归一化指针来源。
+ * （原 isRealMouse 判定函数无任何调用方，已移除）
  */
-export function isRealMouse(event) {
-    if (event.pointerType) {
-        return event.pointerType === 'mouse';
-    }
-    return !(event instanceof TouchEvent || (window.TouchEvent && event instanceof TouchEvent));
-}

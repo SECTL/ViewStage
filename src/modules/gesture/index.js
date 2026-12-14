@@ -1,6 +1,6 @@
 export { DeviceType, VirtualDeviceType, DeviceButton, DeviceInputEvent, DeviceInputDragEvent, DeviceInputStartingEvent, DeviceInputStartedEvent, DeviceInputCompletedEvent } from './types.js';
 
-export { TOLERANCE, getTolerance, detectDeviceType, isRealMouse } from './tolerance.js';
+export { TOLERANCE, getTolerance, detectDeviceType } from './tolerance.js';
 
 export { DragTapConverter } from './drag-tap-converter.js';
 

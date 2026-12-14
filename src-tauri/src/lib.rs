@@ -895,7 +895,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 static MIRROR_STATE: AtomicBool = AtomicBool::new(false);
 static OOBE_ACTIVE: AtomicBool = AtomicBool::new(false);
 static MAIN_SCRIPT_LOADED: AtomicBool = AtomicBool::new(false);
-static DOWNLOAD_CANCELLED: AtomicBool = AtomicBool::new(false);
+// 注：原 DOWNLOAD_CANCELLED 取消标志与 update_download_cancel 命令已移除——
+// 前端无取消入口（更新页无取消按钮、JS 无调用方），属端到端死代码
 
 // ==================== 设置窗口 ====================
 
@@ -1658,12 +1659,7 @@ async fn app_restart_process(app: tauri::AppHandle) -> Result<(), String> {
 }
 
 /// Tauri IPC 命令：取消正在进行的更新下载
-#[tauri::command]
-async fn update_download_cancel() -> Result<(), String> {
-    DOWNLOAD_CANCELLED.store(true, Ordering::SeqCst);
-    log::info!("已发送下载取消信号");
-    Ok(())
-}
+// 注：原 update_download_cancel 命令已移除（前端无调用方，见上方标志说明）
 
 /// 通过 SECTL 分发接口下载文件
 ///
@@ -1759,10 +1755,6 @@ async fn download_from_sectl(
     let mut last_reported: u32 = 0;
 
     while let Some(chunk) = stream.next().await {
-        if DOWNLOAD_CANCELLED.load(Ordering::SeqCst) {
-            let _ = std::fs::remove_file(file_path);
-            return Err("Download cancelled".to_string());
-        }
         let data = chunk.map_err(|e| format!("Read chunk error: {}", e))?;
         file.write_all(&data)
             .map_err(|e| format!("Write file error: {}", e))?;
@@ -1796,7 +1788,7 @@ async fn update_download_file(
     mirror_url: Option<String>,
     version_tag: Option<String>,
 ) -> Result<String, String> {
-    DOWNLOAD_CANCELLED.store(false, Ordering::SeqCst);
+    // （原 DOWNLOAD_CANCELLED 复位：取消机制已随死代码一并移除）
     log::info!("开始下载更新，文件: {}, 镜像: {:?}", file_name, mirror_url);
 
     let paths = AppPaths::new(&app)?;
@@ -1846,10 +1838,6 @@ async fn update_download_file(
     let mut succeeded = false;
 
     for (attempt_idx, download_url) in fallback_urls.iter().enumerate() {
-        if DOWNLOAD_CANCELLED.load(Ordering::SeqCst) {
-            return Err("Download cancelled".to_string());
-        }
-
         if attempt_idx > 0 {
             log::info!("镜像下载失败，尝试回退到原始地址: {}", download_url);
             app.emit("update-download-progress", 0).unwrap_or(());
@@ -1891,12 +1879,6 @@ async fn update_download_file(
         log::info!("开始接收数据...");
         let mut stream_error = None;
         while let Some(chunk) = stream.next().await {
-            if DOWNLOAD_CANCELLED.load(Ordering::SeqCst) {
-                let _ = std::fs::remove_file(&file_path);
-                log::info!("下载已被用户取消");
-                return Err("Download cancelled".to_string());
-            }
-
             match chunk {
                 Ok(data) => {
                     if let Err(e) = file.write_all(&data) {
@@ -2917,7 +2899,7 @@ pub fn app_init_run() {
             app_fetch_platform,
             update_fetch_check,
             update_download_file,
-            update_download_cancel,
+            // 注：update_download_cancel 已随死代码移除（前端无调用方）
             update_install_release,
             settings_fetch_all,
             settings_save_all,

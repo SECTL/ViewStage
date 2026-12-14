@@ -27,7 +27,6 @@ export class BlackboardPageManager {
     add_page() {
         const page = {
             stroke_history: [],
-            snapshot_url: null,
             undo_list: [],
             redo_list: [],
             tile_snapshots: null,
