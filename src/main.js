@@ -24,7 +24,7 @@ import { InputSource, DragTapSource, PinchZoomSource, PinchZoomSourceV2, ZoomWal
 import { CameraManager } from './modules/camera/camera.js'; // camera_format_blob_to_data_url 为死导入，已移除
 import { resetContextState } from './modules/canvas/context-state.js'; // updateContextState 包装器已死，随其移除导入
 import { renderStrokesToContext, getPenEffectMode } from './modules/canvas/stroke-renderer.js';
-import { create_wgpu_integration } from './modules/canvas/wgpu/wgpu-integration.js'; // WebGPU 批注实验（默认关闭）
+import { create_render_backend_scheduler } from './modules/canvas/render-backend/index.js'; // 渲染后端调度（Canvas2D / WebGPU 隔离层）
 import { createHistoryCompactor } from './modules/canvas/history-compactor.js';
 import { create_auto_update_controller } from './modules/update/auto-update.js';
 
@@ -36,111 +36,115 @@ let transform_raf_id = null;
 let wheel_smooth_timer_id = null;
 let zoom_complete_timer_id = null;   // 双指缩放结束后延迟批量更新 tile 的定时器
 
-// ===== WebGPU 批注渲染（实验特性，默认关闭） =====
+// ===== 渲染后端调度（Canvas2D / WebGPU 隔离层，2026-12-14 架构决策） =====
 // 开关：DRAW_CONFIG.annotationBackend === 'webgpu'（settings.annotationBackend 驱动）。
-// 关闭时本区块全部为无副作用的空路径，与改造前逐字一致。
-let wgpuAnnotation = null;           // 接入层实例（lazy 创建）
-let wgpuBypassTiles = null;          // null=未判定；true=WebGPU 接管（旁路瓦片）；false=走 Canvas2D
+// 默认 canvas2d：本区块全部为无副作用的空路径，与改造前逐字一致。
+//
+// 后端选择 / 初始化失败 / 运行期失败后的 sticky 整体回退，策略全部收敛在
+// render-backend/index.js；本文件只负责把既有瓦片/overlay 管线经注入钩子交给它
+// （旧算法零改动、原地复用），并据调度结果决定是否旁路瓦片。
+let renderBackend = null;           // 渲染后端调度器（lazy 创建）
 
 /**
- * 惰性创建/复用 WebGPU 批注接入层。
- * 判定顺序：开关 → navigator.gpu → 接入层创建。任一不满足即回退 Canvas2D，
- * 并补齐被跳过的瓦片初始化（保证渲染不空屏）。
- * @returns {Object|null} 接入层句柄；未启用返回 null
+ * 惰性创建/复用渲染后端调度器。
+ * 注入的钩子保持旧算法所有权：瓦片表面与绘制仍由 main.js / tile-renderer 负责，
+ * 调度器只做后端层的策略与调用编排，不持有任何绘制状态。
+ * @returns {Object} 调度器句柄
  */
-function main_wgpu_init() {
-    if (wgpuBypassTiles !== null) return wgpuBypassTiles ? wgpuAnnotation : null;
-    if (DRAW_CONFIG.annotationBackend !== 'webgpu') { wgpuBypassTiles = false; return null; }
-
-    const gpu = (typeof navigator !== 'undefined' && navigator) ? navigator.gpu : undefined;
-    if (!gpu) {
-        console.info('[wgpu] navigator.gpu 不可用，批注渲染保持 Canvas2D');
-        return main_wgpu_fallback_to_canvas2d();
-    }
-    try {
-        wgpuAnnotation = create_wgpu_integration({
-            container: dom.canvasWrapper,
+function main_get_render_backend() {
+    if (!renderBackend) {
+        renderBackend = create_render_backend_scheduler({
+            container: () => dom.canvasWrapper,
             getConfig: () => DRAW_CONFIG,
             getState: () => state,
             getStrokes: () => state.strokeHistory,
+            hooks: {
+                renderAllStrokes: (bounds) => main_render_tiles(bounds),
+                updateTileDpr: (scale) => {
+                    if (window.tileRenderer) window.tileRenderer.update_visible_tile_dpr(scale);
+                },
+                updateOverlayDpr: (scale) => {
+                    if (window.batchDrawManager) window.batchDrawManager.update_overlay_dpr(scale);
+                },
+                onFallback: () => main_repair_tiles_after_fallback(),
+            },
         });
-    } catch (err) {
-        console.warn('[wgpu] 接入层创建失败，回退 Canvas2D：', err);
-        wgpuAnnotation = null;
-        return main_wgpu_fallback_to_canvas2d();
     }
-    if (!wgpuAnnotation.enabled) {
-        console.info('[wgpu] 接入层未启用，批注渲染保持 Canvas2D');
-        return main_wgpu_fallback_to_canvas2d();
-    }
-    wgpuBypassTiles = true;
-    return wgpuAnnotation;
+    return renderBackend;
 }
 
 /**
- * 回退到 Canvas2D。若此前因开启实验而跳过了瓦片初始化（tileInfos 无 canvas），
- * 这里补齐初始化并重绘一次，随后调用方继续走原有瓦片路径。
- * @returns {null} 恒返回 null
+ * 回退到 Canvas2D 后补齐被跳过的瓦片表面（由调度器的 onFallback 钩子调用）。
+ * 只补表面、不绘制：绘制交由调度器随后统一委派一次，避免同一帧双绘。
+ * @returns {boolean} 是否新建了瓦片表面
  */
-function main_wgpu_fallback_to_canvas2d() {
-    wgpuBypassTiles = false;
+function main_repair_tiles_after_fallback() {
     const tr = window.tileRenderer;
-    if (tr && dom.canvasWrapper && !tr.tileInfos[0]?.canvas) {
-        tr.init_tiles(dom.canvasWrapper);
-        if (state.strokeHistory.length > 0 || state.baseImageObj) {
-            main_render_all_strokes();
-        }
-    }
-    return null;
+    if (!tr || !dom.canvasWrapper || tr.tileInfos[0]?.canvas) return false;
+    tr.init_tiles(dom.canvasWrapper);
+    return true;
 }
 
 /**
- * WebGPU 是否接管批注渲染（开关开启且核心可用）。开关关闭时零副作用。
+ * WebGPU 是否接管批注渲染（后端已决策为 webgpu）。
+ * 语义对齐改造前的瓦片旁路判定：未决策 / 已整体回退均为 false → 照常创建瓦片。
+ * 零副作用：不会创建后端、不会初始化 GPU。
  * @returns {boolean}
  */
-// 注：原 main_wgpu_enabled 无内部调用方（仅被自身 window 导出引用），按死代码移除
+function main_wgpu_bypasses_tiles() {
+    return main_get_render_backend().active_backend === 'webgpu';
+}
 
 /**
- * WebGPU 全量渲染入口（供 main_render_all_strokes / tile 触发处调用）。
- * @returns {Promise<boolean>} true=已由 WebGPU 渲染；false=未启用或失败（调用方继续走 Canvas2D）
+ * 惰性创建并初始化渲染后端调度器（幂等、并发去重）。
+ * 默认 canvas2d 路径零副作用：不创建 GPU 画布、不加载任何 wgpu 模块。
+ * @returns {Promise<boolean>} true=WebGPU 接管；false=Canvas2D（默认或整体回退）
  */
-async function main_wgpu_render_all() {
-    const layer = main_wgpu_init();
-    if (!layer) return false;
-    const ok = await layer.render_all(state.strokeHistory, {
+async function main_wgpu_init() {
+    return main_get_render_backend().init();
+}
+
+/**
+ * 强制整体回退 Canvas2D（策略由调度器内部实现：销毁 WebGPU 表面、本会话不再重试）。
+ * @param {string} [reason]
+ * @returns {boolean} 是否首次进入回退态
+ */
+function main_wgpu_fallback_to_canvas2d(reason) {
+    return main_get_render_backend().fallback_to_canvas2d(reason);
+}
+
+/**
+ * 全量渲染入口（供 main_render_all_strokes / tile 触发处调用）。
+ * @param {{minX:number,minY:number,maxX:number,maxY:number}} [bounds] - 局部脏矩形（透传瓦片管线）
+ * @returns {Promise<boolean>} true=已由调度器渲染；false=未渲染（调用方自行走 Canvas2D）
+ */
+async function main_wgpu_render_all(bounds) {
+    const backend = main_get_render_backend();
+    await backend.init();
+    return backend.render_strokes(state.strokeHistory, {
         canvasX: state.canvasX,
         canvasY: state.canvasY,
         scale: state.scale,
-        // 不传 dpr：由接入层按 calc_annotation_dpr(scale) 动态推导，
+        bounds,
+        // 不传 dpr：由 WebGPU 接入层按 calc_annotation_dpr(scale) 动态推导，
         // 与瓦片路径 update_visible_tile_dpr 同语义，并保证 sync_view 判定一致
     });
-    if (!ok && layer.failed) {
-        // 已自动回退 canvas2d：解除瓦片旁路，交回原渲染路径
-        wgpuBypassTiles = false;
-    }
-    return ok;
 }
 
 /**
- * 缩放/平移收尾时同步 WebGPU 批注层视图。
+ * 缩放/平移收尾时同步批注层视图。
  * 语义与 update_visible_tile_dpr(scale) 对齐：仅当推导出的 DPR/尺寸变化才
  * 触发全量重绘，未变化时零开销（画布内容由 CSS transform 跟随）。
- * flag 关闭或已回退 Canvas2D 时为空路径。
- * @returns {boolean} 是否由接入层处理
+ * Canvas2D 路径（开关关闭 / 已整体回退）为空路径。
+ * @returns {boolean} 是否由 WebGPU 后端处理
  */
 function main_wgpu_sync_view() {
-    if (wgpuBypassTiles !== true || !wgpuAnnotation) return false;
-    try {
-        return wgpuAnnotation.sync_view({
-            canvasX: state.canvasX,
-            canvasY: state.canvasY,
-            scale: state.scale,
-        });
-    } catch (err) {
-        console.warn('[wgpu] sync_view 异常，回退 Canvas2D：', err);
-        main_wgpu_fallback_to_canvas2d();
-        return false;
-    }
+    if (!main_wgpu_bypasses_tiles()) return false;
+    return main_get_render_backend().sync_view({
+        canvasX: state.canvasX,
+        canvasY: state.canvasY,
+        scale: state.scale,
+    });
 }
 
 
@@ -1262,8 +1266,8 @@ async function main_update_canvas_size(newScreenW, newScreenH) {
     dom.canvasWrapper.style.width = DRAW_CONFIG.canvasW + 'px';
     dom.canvasWrapper.style.height = DRAW_CONFIG.canvasH + 'px';
     
-    // WebGPU 实验开启时不再创建瓦片（批注由 GPU 画布接管）
-    if (!wgpuBypassTiles) {
+    // WebGPU 接管批注层时不再创建瓦片（批注由 GPU 画布绘制）
+    if (!main_wgpu_bypasses_tiles()) {
         window.tileRenderer.init_tiles(dom.canvasWrapper);
     }
 
@@ -2853,7 +2857,7 @@ async function main_submit_stroke() {
                 await main_render_all_strokes(strokeBounds);
             }
         } else {
-            if (wgpuBypassTiles) {
+            if (main_wgpu_bypasses_tiles()) {
                 // WebGPU 接管：新笔画同样走全量保序提交（draw/erase run 顺序）
                 await main_wgpu_render_all();
             } else if (window.tileRenderer) {
@@ -2874,11 +2878,15 @@ async function main_submit_stroke() {
 }
 
 async function main_render_all_strokes(bounds) {
+    // 渲染后端调度：WebGPU 接管时整屏批注由 GPU 画布绘制，跳过瓦片重建（避免双绘）；
+    // Canvas2D 时由调度器委派既有瓦片管线（bounds 局部重绘优化原样透传）。
+    if (await main_wgpu_render_all(bounds)) return;
+    return main_render_tiles(bounds);
+}
+
+/** 既有瓦片全量/局部重绘（原 main_render_all_strokes 主体，逐字保留） */
+async function main_render_tiles(bounds) {
     main_reset_context_state();
-    // WebGPU 实验开启时：整屏批注由 GPU 画布绘制，跳过 tile rebuild（避免双绘）
-    if (wgpuBypassTiles) {
-        if (await main_wgpu_render_all()) return;
-    }
     const tr = window.tileRenderer;
     if (!tr) return;
 
@@ -2929,7 +2937,7 @@ window.main_reset_context_state = main_reset_context_state;
  */
 async function main_render_strokes_to_context(ctx, strokes) {
     // WebGPU 接管批注层时：入口改为 no-op，保证 tile 路径不被再次触发（不双绘）
-    if (wgpuBypassTiles) return false;
+    if (main_wgpu_bypasses_tiles()) return false;
     return renderStrokesToContext(ctx, strokes, {
         renderScale: main_fetch_safe_scale(),
         penManager: realPenManager
@@ -2956,8 +2964,8 @@ function main_update_history_button_status() {
 function main_delete_draw_canvas() {
     if (window.tileRenderer) {
         window.tileRenderer.destroy_all();
-        // WebGPU 实验开启时不重建瓦片（由 GPU 画布接管清空后的绘制）
-        if (!wgpuBypassTiles) {
+        // WebGPU 接管批注层时不重建瓦片（由 GPU 画布接管清空后的绘制）
+        if (!main_wgpu_bypasses_tiles()) {
             window.tileRenderer.init_tiles(dom.canvasWrapper);
         }
     }
@@ -3962,9 +3970,10 @@ window.main_hide_pen_control_panel = main_hide_pen_control_panel;
 window.main_hide_settings_panel = main_hide_settings_panel;
 window.main_render_image_centered = main_render_image_centered;
 window.main_render_all_strokes = main_render_all_strokes;
-// WebGPU 批注实验（默认关闭）：供 init.js / settings 路径查询，开关关闭时零副作用
+// 渲染后端调度（默认 Canvas2D，零副作用）：供 init.js / settings 路径查询
 window.main_wgpu_init = main_wgpu_init;
 window.main_wgpu_render_all = main_wgpu_render_all;
+window.main_wgpu_bypasses_tiles = main_wgpu_bypasses_tiles;
 window.main_fetch_visible_rect = main_fetch_visible_rect;
 window.main_update_camera_video_style = main_update_camera_video_style;
 window.main_update_settings_controls_state = main_update_settings_controls_state;
