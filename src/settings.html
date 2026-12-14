@@ -188,6 +188,16 @@
                                 <span class="setting-hint" data-i18n="settings.palmEraserHint">手掌/多指触摸时自动切换为方块擦除</span>
                             </div>
                         </div>
+                        <div class="setting-item flex-start" id="webgpuAnnotationItem">
+                            <span class="setting-label" data-i18n="settings.webgpuAnnotation">WebGPU 批注渲染（实验）</span>
+                            <div style="display:flex;flex-direction:column;align-items:flex-end;gap:4px;">
+                                <label class="toggle-switch">
+                                    <input type="checkbox" id="webgpuAnnotationToggle">
+                                    <span class="toggle-slider"></span>
+                                </label>
+                                <span class="setting-hint" data-i18n="settings.webgpuAnnotationHint">使用 WebGPU 渲染批注，失败时自动回退 Canvas2D（重启后生效）</span>
+                            </div>
+                        </div>
 
                         <div class="setting-item" id="dprRangeItem">
                             <span class="setting-label">DPR <span data-i18n="settings.range">范围</span></span>

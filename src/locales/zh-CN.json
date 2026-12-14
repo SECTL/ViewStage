@@ -85,6 +85,8 @@
     "eraserSpeedHint": "橡皮擦大小随移动速度自动变化",
     "palmEraser": "手掌擦除",
     "palmEraserHint": "手掌/多指触摸时自动切换为方块擦除",
+    "webgpuAnnotation": "WebGPU 批注渲染（实验）",
+    "webgpuAnnotationHint": "使用 WebGPU 渲染批注，失败时自动回退 Canvas2D（重启后生效）",
     "momentum": "惯性移动",
     "momentumHint": "拖拽/缩放释放后画布继续滑行",
     "settingsManagement": "设置管理",

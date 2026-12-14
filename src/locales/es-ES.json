@@ -80,6 +80,8 @@
     "eraserSpeedHint": "El tamaño del borrador cambia automáticamente con la velocidad de movimiento",
     "palmEraser": "Borrador de palma",
     "palmEraserHint": "Cambio automático a borrador cuadrado al contacto con la palma/multitáctil",
+    "webgpuAnnotation": "Renderizado de anotaciones WebGPU (experimental)",
+    "webgpuAnnotationHint": "Renderiza las anotaciones con WebGPU; alternativa automática a Canvas2D si falla (efectivo tras reiniciar)",
     "momentum": "Momentum",
     "momentumHint": "El lienzo sigue deslizándose tras soltar arrastre/zoom",
     "settingsManagement": "Gestionar",

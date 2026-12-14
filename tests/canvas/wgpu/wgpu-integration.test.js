@@ -1,0 +1,596 @@
+/**
+ * canvas/wgpu/wgpu-integration.js — WebGPU 批注接入层单元测试
+ *
+ * 覆盖：
+ *  - split_stroke_runs：draw/erase 交错按「连续同类型」切分为 run 且顺序保持；
+ *  - calc_annotation_dpr：动态 DPR 公式（step 上取整 / 钳制 / 关闭回退 / 非有限值）；
+ *  - create_wgpu_integration：开关关闭时 enabled=false 且零 DOM 副作用、
+ *    navigator.gpu 缺失时回退不抛错、交错列表按 run 保序提交（fake-gpu 记录提交顺序）、
+ *    render_all 参数透传（uniform / 画布物理尺寸）、空历史销毁表面、
+ *    运行期失败自动回退（requestDevice 拒绝 / 容器缺失 / document 不可用）、
+ *    sync_view 语义、destroy 幂等、stats 形状；
+ *  - 设置开关读写：从 settings.js 源码按标记注释提取 load/change 片段做 DOM 级求值，
+ *    外加 settings.html 与 9 个 locale 的静态检查。
+ */
+import { test, describe, beforeEach } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { dirname, join } from 'node:path';
+import { installBrowserEnv, installNavigator } from '../../helpers/env.js';
+import { createFakeAnnotationCanvas, createFakeGpu } from '../../helpers/fake-gpu.js';
+import {
+    calc_annotation_dpr,
+    create_wgpu_integration,
+    split_stroke_runs,
+} from '../../../src/modules/canvas/wgpu/wgpu-integration.js';
+
+installBrowserEnv(); // window = globalThis，供 DRAW_CONFIG 读写
+
+const here = dirname(fileURLToPath(import.meta.url));
+const repoRoot = join(here, '..', '..', '..');
+const EXPECTED_LOCALES = ['zh-CN', 'zh-TW', 'en-US', 'ja-JP', 'ko-KR', 'fr-FR', 'de-DE', 'es-ES', 'ru-RU'];
+
+// ==================== 测试替身 ====================
+
+/** 容器替身：记录 appendChild / removeChild */
+function makeContainer() {
+    const children = [];
+    return {
+        children,
+        get childCount() { return children.length; },
+        appendChild(el) { children.push(el); el.parentNode = this; return el; },
+        removeChild(el) {
+            const i = children.indexOf(el);
+            if (i >= 0) children.splice(i, 1);
+            el.parentNode = null;
+            return el;
+        },
+    };
+}
+
+/** document.createElement('canvas') 替身：复用 fake-gpu 的画布（带 webgpu context 记录） */
+function installDocumentStub(log) {
+    const created = [];
+    globalThis.document = {
+        createElement(tag) {
+            const canvas = createFakeAnnotationCanvas('webgpu', log);
+            canvas.tag = tag;
+            canvas.className = '';
+            canvas.parentNode = null;
+            created.push(canvas);
+            return canvas;
+        },
+    };
+    return { created };
+}
+
+/** 捕获 console.warn（回退路径断言） */
+function captureConsole() {
+    const warns = [];
+    const oldWarn = console.warn;
+    console.warn = (...a) => warns.push(a.join(' '));
+    return { warns, restore() { console.warn = oldWarn; } };
+}
+
+const drawStroke = (extra = {}) => ({
+    type: 'draw',
+    color: '#ff0000',
+    points: [
+        { fromX: 0, fromY: 0, toX: 10, toY: 0 },
+        { fromX: 10, fromY: 0, toX: 20, toY: 10 },
+    ],
+    lineWidth: 8,
+    ...extra,
+});
+
+const eraseStroke = (extra = {}) => ({
+    type: 'erase',
+    eraserSize: 30,
+    points: drawStroke().points,
+    ...extra,
+});
+
+/** 冲洗 render_all 的异步链（sync_view 内部不等待结果，测试需让出事件循环） */
+function flush() {
+    return new Promise(resolve => setTimeout(resolve, 0)).then(() => new Promise(resolve => setTimeout(resolve, 0)));
+}
+
+// ==================== 环境 ====================
+
+/** document.createElement 计数（零副作用断言用） */
+let created = [];
+
+/** 配置读取闭包（与 main.js 接线一致：读全局 DRAW_CONFIG） */
+const cfg = () => globalThis.window.DRAW_CONFIG;
+
+/**
+ * 装配一套可渲染的 WebGPU 环境：fake GPU + navigator.gpu + document 桩 + webgpu 开关。
+ * @param {Object} [options] - createFakeGpu 选项（failDevice / noAdapter）
+ */
+function setupGpu(options = {}) {
+    const fake = createFakeGpu(options);
+    installNavigator({ gpu: fake.gpu });
+    const doc = installDocumentStub(fake.log);
+    created = doc.created;
+    globalThis.window.DRAW_CONFIG = {
+        annotationBackend: 'webgpu',
+        canvasW: 200,
+        canvasH: 100,
+        penColor: '#3498db',
+        penWidth: 5,
+        eraserSize: 20,
+        penEffectMode: 'off',
+    };
+    return fake;
+}
+
+/** 包装 queue.writeBuffer 捕获 uniform 浮点内容（fake 只记录 byteLength） */
+function captureUniform(fake) {
+    const snapshots = [];
+    const orig = fake.device.queue.writeBuffer.bind(fake.device.queue);
+    fake.device.queue.writeBuffer = (buf, offset, data) => {
+        if (buf.label === 'wgpu-annotation-uniform') snapshots.push(Array.from(data));
+        return orig(buf, offset, data);
+    };
+    return snapshots;
+}
+
+const submitCount = (fake) => fake.log.filter(e => e[0] === 'submit').length;
+
+beforeEach(() => {
+    globalThis.window.DRAW_CONFIG = {
+        annotationBackend: 'canvas2d',
+        canvasW: 200,
+        canvasH: 100,
+    };
+    installNavigator(); // 默认无 navigator.gpu
+    created = installDocumentStub([]).created;
+});
+
+// ==================== split_stroke_runs ====================
+
+describe('split_stroke_runs — 保序切分', () => {
+    test('非数组 / 空数组 → 空 run 列表', () => {
+        assert.deepEqual(split_stroke_runs(null), []);
+        assert.deepEqual(split_stroke_runs(undefined), []);
+        assert.deepEqual(split_stroke_runs('nope'), []);
+        assert.deepEqual(split_stroke_runs([]), []);
+    });
+
+    test('连续同类型合并为单个 run', () => {
+        const drawRuns = split_stroke_runs([drawStroke(), drawStroke(), drawStroke()]);
+        assert.equal(drawRuns.length, 1);
+        assert.equal(drawRuns[0].kind, 'draw');
+        assert.equal(drawRuns[0].strokes.length, 3);
+
+        const eraseRuns = split_stroke_runs([eraseStroke(), eraseStroke()]);
+        assert.equal(eraseRuns.length, 1);
+        assert.equal(eraseRuns[0].kind, 'erase');
+        assert.equal(eraseRuns[0].strokes.length, 2);
+    });
+
+    test('draw/erase 交错 → 多 run 且原始顺序保持', () => {
+        const list = [drawStroke(), drawStroke(), eraseStroke(), drawStroke(), eraseStroke(), eraseStroke()];
+        const runs = split_stroke_runs(list);
+        assert.deepEqual(runs.map(r => r.kind), ['draw', 'erase', 'draw', 'erase']);
+        assert.deepEqual(runs.map(r => r.strokes.length), [2, 1, 1, 2]);
+        // run 内笔画与原始列表逐一对齐（顺序不打乱）
+        assert.equal(runs[0].strokes[0], list[0]);
+        assert.equal(runs[0].strokes[1], list[1]);
+        assert.equal(runs[1].strokes[0], list[2]);
+        assert.equal(runs[2].strokes[0], list[3]);
+        assert.equal(runs[3].strokes[0], list[4]);
+        assert.equal(runs[3].strokes[1], list[5]);
+    });
+
+    test('非对象条目直接跳过，不产生 run', () => {
+        const runs = split_stroke_runs([null, 'x', 42, undefined, drawStroke(), eraseStroke()]);
+        assert.deepEqual(runs.map(r => r.kind), ['draw', 'erase']);
+        assert.deepEqual(runs.map(r => r.strokes.length), [1, 1]);
+    });
+
+    test("type 判定与 stroke-renderer 一致：仅 'erase' 为擦除，comment/undefined 按 draw", () => {
+        const runs = split_stroke_runs([
+            drawStroke({ type: 'comment' }),
+            { type: undefined, points: [] },
+            { points: [] },
+            eraseStroke(),
+        ]);
+        assert.deepEqual(runs.map(r => r.kind), ['draw', 'erase']);
+        assert.equal(runs[0].strokes.length, 3, '三种非 erase 类型并入同一 draw run');
+    });
+});
+
+// ==================== calc_annotation_dpr ====================
+
+describe('calc_annotation_dpr — 动态分辨率', () => {
+    test('dynamicDprEnabled=false → 直接取 cfg.dpr', () => {
+        assert.equal(calc_annotation_dpr(3, { dynamicDprEnabled: false, dpr: 2 }), 2);
+        assert.equal(calc_annotation_dpr(3, { dynamicDprEnabled: false }), 1);
+    });
+
+    test('scale × baseDpr 后按 step 上取整', () => {
+        const c = { baseDpr: 2, dprStep: 0.25, dprMin: 1, dprMax: 4 };
+        assert.equal(calc_annotation_dpr(1, c), 2);
+        assert.equal(calc_annotation_dpr(1.1, c), 2.25, '2.2 按 0.25 步进上取整为 2.25');
+        assert.equal(calc_annotation_dpr(2, c), 4);
+    });
+
+    test('钳制 dprMin / dprMax', () => {
+        assert.equal(calc_annotation_dpr(0.2, { baseDpr: 1, dprMin: 1, dprMax: 4 }), 1);
+        assert.equal(calc_annotation_dpr(10, { baseDpr: 1, dprMin: 1, dprMax: 4 }), 4);
+        assert.equal(calc_annotation_dpr(1, { baseDpr: 1, dprMin: 1.5, dprMax: 4 }), 1.5);
+    });
+
+    test('scale 非有限值按 1 处理', () => {
+        assert.equal(calc_annotation_dpr(NaN, { baseDpr: 2, dprMin: 1, dprMax: 4 }), 2);
+        assert.equal(calc_annotation_dpr(Infinity, { baseDpr: 2, dprMin: 1, dprMax: 4 }), 2, 'Infinity 非有限 → 按 1');
+        assert.equal(calc_annotation_dpr(undefined, { baseDpr: 2, dprMin: 1, dprMax: 4 }), 2);
+    });
+
+    test('默认参数：无 baseDpr 时回落 1（Node 无 devicePixelRatio）', () => {
+        assert.equal(calc_annotation_dpr(1, {}), 1);
+    });
+});
+
+// ==================== 门控与零副作用 ====================
+
+describe('门控：开关 / navigator.gpu / DOM 副作用', () => {
+    test('flag 关闭（canvas2d）：enabled=false、render_all 返回 false、零 DOM 副作用', async () => {
+        const fake = setupGpu(); // 即使 navigator.gpu 可用，开关关闭也不得创建画布
+        globalThis.window.DRAW_CONFIG.annotationBackend = 'canvas2d';
+        const container = makeContainer();
+        const integration = create_wgpu_integration({ container, getConfig: cfg });
+
+        assert.equal(integration.enabled, false);
+        assert.equal(integration.available, false);
+        assert.equal(await integration.render_all([drawStroke(), eraseStroke()]), false);
+        assert.equal(integration.sync_view(), false);
+
+        assert.equal(container.children.length, 0, '不得创建 WebGPU 画布');
+        assert.equal(created.length, 0, '不得调用 document.createElement');
+        assert.equal(fake.log.length, 0, '不得发起任何 GPU 调用');
+        integration.destroy();
+    });
+
+    test('navigator.gpu 缺失：开关开启也回退，不抛错、无 DOM 副作用', async () => {
+        globalThis.window.DRAW_CONFIG.annotationBackend = 'webgpu';
+        installNavigator(); // 无 gpu 的桩
+        const container = makeContainer();
+        const integration = create_wgpu_integration({ container, getConfig: cfg });
+
+        assert.equal(integration.enabled, false);
+        assert.equal(integration.available, false);
+        assert.equal(await integration.render_all([drawStroke()]), false, '回退不抛错');
+        assert.equal(integration.failed, false, '不可用不等于运行期失败');
+        assert.equal(container.children.length, 0);
+        integration.destroy();
+    });
+
+    test('destroy 后 enabled=false 且 render_all / sync_view 恒 false', async () => {
+        const fake = setupGpu();
+        const container = makeContainer();
+        const integration = create_wgpu_integration({
+            container, getConfig: cfg, getState: () => ({}), getStrokes: () => [],
+        });
+        await integration.render_all([drawStroke()]);
+        integration.destroy();
+        integration.destroy(); // 幂等
+        assert.equal(integration.destroyed, true);
+        assert.equal(integration.enabled, false);
+        assert.equal(await integration.render_all([drawStroke()]), false);
+        assert.equal(integration.sync_view(), false);
+        assert.equal(container.children.length, 0, 'destroy 应摘除画布');
+    });
+
+    test('初始 stats / 状态形状（零统计 + failed + surface）', () => {
+        const integration = create_wgpu_integration({ container: makeContainer() });
+        assert.equal(integration.backend, 'webgpu');
+        assert.equal(integration.canvas, null);
+        assert.equal(integration.failed, false);
+        assert.equal(integration.fail_reason, '');
+        assert.equal(integration.destroyed, false);
+        const s = integration.stats;
+        for (const k of ['drawCalls', 'eraseCalls', 'compositeCalls', 'triangles', 'vertices', 'runs', 'strokes', 'lastFrameMs']) {
+            assert.ok(k in s, `stats 缺少 ${k}`);
+            assert.equal(typeof s[k], 'number', `${k} 应为数字`);
+        }
+        assert.equal(s.failed, false);
+        assert.deepEqual(s.surface, { w: 0, h: 0, dpr: 0 });
+    });
+});
+
+// ==================== render_all ====================
+
+describe('render_all — fake GPU 提交形状', () => {
+    test('draw/erase 交错：按连续同类型 run 保序提交（顺序不打乱）', async () => {
+        const fake = setupGpu();
+        const container = makeContainer();
+        const integration = create_wgpu_integration({
+            container, getConfig: cfg, getState: () => ({ scale: 1 }), getStrokes: () => [],
+        });
+        const list = [drawStroke(), drawStroke(), eraseStroke(), drawStroke()];
+
+        assert.equal(await integration.render_all(list), true);
+
+        // 每个 run 一次「累积 + 合成」帧提交，管线顺序即 draw/erase 交错顺序
+        const pipelines = fake.log.filter(e => e[0] === 'setPipeline').map(e => e[1]);
+        assert.deepEqual(pipelines, [
+            'wgpu-annotation-draw', 'wgpu-annotation-composite',   // run1：draw
+            'wgpu-annotation-erase', 'wgpu-annotation-composite',  // run2：erase
+            'wgpu-annotation-draw', 'wgpu-annotation-composite',   // run3：draw
+        ]);
+        assert.equal(submitCount(fake), 3, '每个 run 一次提交');
+        assert.equal(fake.log.filter(e => e[0] === 'drawIndexed').length, 3, '每个 run 一次索引绘制');
+        assert.equal(fake.log.filter(e => e[0] === 'draw' && e[1] === 3).length, 3, '每个 run 一次全屏合成');
+
+        const s = integration.stats;
+        assert.equal(s.runs, 3);
+        assert.equal(s.strokes, 4);
+        assert.equal(s.drawCalls, 2);
+        assert.equal(s.eraseCalls, 1);
+        assert.equal(s.compositeCalls, 3);
+        assert.ok(s.triangles > 0 && s.vertices > 0);
+        assert.equal(s.failed, false);
+        assert.deepEqual(s.surface, { w: 200, h: 100, dpr: 1 });
+    });
+
+    test('render_all 参数透传：view.scale/offset/dpr → uniform 与画布物理尺寸', async () => {
+        const fake = setupGpu();
+        const uniforms = captureUniform(fake);
+        const container = makeContainer();
+        const integration = create_wgpu_integration({
+            container, getConfig: cfg, getState: () => ({ scale: 1 }), getStrokes: () => [],
+        });
+
+        assert.equal(await integration.render_all([drawStroke()], {
+            canvasX: 10, canvasY: 20, scale: 1.5, dpr: 2,
+        }), true);
+
+        assert.equal(uniforms.length, 1, '单个 run 应写一次 uniform');
+        assert.equal(uniforms[0][2], 2, 'dpr 透传');
+        assert.equal(uniforms[0][3], 1.5, 'scale 透传');
+        assert.equal(uniforms[0][4], 10, 'offsetX 透传');
+        assert.equal(uniforms[0][5], 20, 'offsetY 透传');
+
+        // 物理像素 = CSS 尺寸 × dpr；CSS 尺寸与 className / pointer-events 由接入层设置
+        assert.equal(integration.canvas.width, 400);
+        assert.equal(integration.canvas.height, 200);
+        assert.equal(integration.canvas.style.width, '200px');
+        assert.equal(integration.canvas.style.height, '100px');
+        assert.equal(integration.canvas.className, 'wgpu-annotation-canvas');
+        assert.equal(integration.canvas.style.pointerEvents, 'none');
+        assert.equal(integration.canvas.style.position, 'absolute');
+    });
+
+    test('空 strokes：销毁表面并返回 true（不残留上一帧）', async () => {
+        const fake = setupGpu();
+        const container = makeContainer();
+        const integration = create_wgpu_integration({
+            container, getConfig: cfg, getState: () => ({ scale: 1 }), getStrokes: () => [],
+        });
+        await integration.render_all([drawStroke()]);
+        assert.equal(container.children.length, 1);
+        const submitsBefore = submitCount(fake);
+
+        assert.equal(await integration.render_all([]), true);
+        assert.equal(container.children.length, 0, '空历史应摘除画布');
+        assert.equal(integration.canvas, null);
+        assert.equal(integration.stats.runs, 0);
+        assert.equal(integration.stats.strokes, 0);
+        assert.equal(submitCount(fake), submitsBefore, '空历史不得提交');
+
+        assert.equal(await integration.render_all(null), true, 'null 归一化为空列表');
+        assert.equal(await integration.render_all(undefined), true);
+        assert.equal(container.children.length, 0);
+    });
+
+    test('运行期失败（requestDevice 拒绝）：warn + failed + 自动回退，后续直接 false', async () => {
+        const fake = setupGpu({ failDevice: true });
+        const cap = captureConsole();
+        try {
+            const container = makeContainer();
+            const integration = create_wgpu_integration({
+                container, getConfig: cfg, getState: () => ({}), getStrokes: () => [],
+            });
+            const ok = await integration.render_all([drawStroke()]);
+            assert.equal(ok, false);
+            assert.equal(integration.failed, true);
+            assert.equal(integration.available, false);
+            assert.ok(integration.fail_reason.includes('run 渲染失败'), `fail_reason=${integration.fail_reason}`);
+            assert.ok(cap.warns.some(m => m.includes('wgpu-integration') && m.includes('回退')));
+            assert.equal(container.children.length, 0, '失败后画布应被销毁');
+
+            const warnCount = cap.warns.length;
+            assert.equal(await integration.render_all([drawStroke()]), false, '失败后不再重试');
+            assert.equal(cap.warns.length, warnCount, '已回退后不得重复 warn');
+            assert.equal(integration.stats.failed, true);
+        } finally {
+            cap.restore();
+        }
+    });
+
+    test('容器缺失：捕获异常并回退（不向上抛）', async () => {
+        setupGpu();
+        const cap = captureConsole();
+        try {
+            const integration = create_wgpu_integration({ container: null, getConfig: cfg });
+            assert.equal(await integration.render_all([drawStroke()]), false);
+            assert.equal(integration.failed, true);
+            assert.ok(integration.fail_reason.includes('container'));
+            assert.ok(cap.warns.some(m => m.includes('回退')));
+        } finally {
+            cap.restore();
+        }
+    });
+
+    test('document 不可用：捕获异常并回退（不向上抛）', async () => {
+        setupGpu();
+        const savedDoc = globalThis.document;
+        globalThis.document = undefined;
+        const cap = captureConsole();
+        try {
+            const integration = create_wgpu_integration({ container: makeContainer(), getConfig: cfg });
+            assert.equal(await integration.render_all([drawStroke()]), false);
+            assert.equal(integration.failed, true);
+            assert.ok(integration.fail_reason.includes('document'));
+        } finally {
+            globalThis.document = savedDoc;
+            cap.restore();
+        }
+    });
+});
+
+// ==================== sync_view ====================
+
+describe('sync_view — 视图同步', () => {
+    test('未启用返回 false', () => {
+        const integration = create_wgpu_integration({ container: makeContainer(), getConfig: cfg });
+        assert.equal(integration.sync_view({ dpr: 2 }), false);
+    });
+
+    test('已启用但从未渲染（无画布）返回 false', () => {
+        setupGpu();
+        const integration = create_wgpu_integration({ container: makeContainer(), getConfig: cfg });
+        assert.equal(integration.sync_view({ dpr: 2 }), false);
+    });
+
+    test('DPR/尺寸未变化：返回 true 且不重新提交', async () => {
+        const fake = setupGpu();
+        const list = [drawStroke(), eraseStroke()];
+        const integration = create_wgpu_integration({
+            container: makeContainer(), getConfig: cfg, getState: () => ({ scale: 1 }), getStrokes: () => list,
+        });
+        const view = { canvasX: 0, canvasY: 0, scale: 1, dpr: 1 };
+        await integration.render_all(list, view);
+        const before = submitCount(fake);
+
+        assert.equal(integration.sync_view(view), true);
+        await flush();
+        assert.equal(submitCount(fake), before, '视图未变化不得重绘');
+    });
+
+    test('DPR 变化：触发全量重绘并更新物理尺寸', async () => {
+        const fake = setupGpu();
+        const list = [drawStroke()];
+        const integration = create_wgpu_integration({
+            container: makeContainer(), getConfig: cfg, getState: () => ({ scale: 1 }), getStrokes: () => list,
+        });
+        await integration.render_all(list, { canvasX: 0, canvasY: 0, scale: 1, dpr: 1 });
+        const before = submitCount(fake);
+
+        assert.equal(integration.sync_view({ canvasX: 0, canvasY: 0, scale: 1, dpr: 2 }), true);
+        await flush();
+        assert.ok(submitCount(fake) > before, 'DPR 变化应重新提交');
+        assert.equal(integration.canvas.width, 400, '物理像素随新 DPR 更新');
+        assert.equal(integration.stats.surface.dpr, 2);
+    });
+});
+
+// ==================== 设置开关（settings.js 源码提取 + DOM 级） ====================
+
+/** 从 settings.js 提取两个标记注释之间的源码片段（标记见 settings.js 内 WebGPU 开关两处） */
+function extractMarked(src, startMarker, endMarker) {
+    // 带 '// ' 前缀搜索：截取结果以注释行开头，可直接求值
+    const i = src.indexOf(`// ${startMarker}`);
+    assert.ok(i >= 0, `settings.js 缺少标记：${startMarker}`);
+    const j = src.indexOf(`// ${endMarker}`, i);
+    assert.ok(j >= 0, `settings.js 缺少标记：${endMarker}`);
+    return src.slice(i, j + endMarker.length);
+}
+
+/** checkbox 替身：记录 checked 与 change 监听 */
+function fakeToggle() {
+    const listeners = {};
+    return {
+        checked: false,
+        addEventListener(type, fn) { (listeners[type] ||= []).push(fn); },
+        async dispatch(type) { for (const fn of listeners[type] || []) await fn(); },
+    };
+}
+
+/** 最小 document 替身：仅 getElementById */
+function fakeDoc(elements) {
+    return { getElementById: (id) => elements[id] || null };
+}
+
+describe('设置开关读写 — settings.js load/change（源码提取求值）', () => {
+    const settingsSrc = readFileSync(join(repoRoot, 'src', 'settings.js'), 'utf8');
+    const loadBlock = extractMarked(settingsSrc, 'WebGPU 批注渲染（实验）开关回显 —— 开始', 'WebGPU 批注渲染（实验）开关回显 —— 结束');
+    const changeBlock = extractMarked(settingsSrc, 'WebGPU 批注渲染（实验）开关保存 —— 开始', 'WebGPU 批注渲染（实验）开关保存 —— 结束');
+
+    test('load 回显：annotationBackend === webgpu → 勾选并同步 DRAW_CONFIG', () => {
+        const toggle = fakeToggle();
+        const win = { DRAW_CONFIG: { annotationBackend: 'canvas2d' } };
+        new Function('settings', 'document', 'window', loadBlock)(
+            { annotationBackend: 'webgpu' }, fakeDoc({ webgpuAnnotationToggle: toggle }), win,
+        );
+        assert.equal(toggle.checked, true);
+        assert.equal(win.DRAW_CONFIG.annotationBackend, 'webgpu');
+    });
+
+    test('load 回显：canvas2d / 未设置 → 不勾选', () => {
+        for (const value of ['canvas2d', 'auto', undefined, null]) {
+            const toggle = fakeToggle();
+            new Function('settings', 'document', 'window', loadBlock)(
+                { annotationBackend: value }, fakeDoc({ webgpuAnnotationToggle: toggle }), { DRAW_CONFIG: {} },
+            );
+            assert.equal(toggle.checked, false, `annotationBackend=${value} 不应勾选`);
+        }
+    });
+
+    test('load 回显：DOM 中无该开关时不抛错', () => {
+        assert.doesNotThrow(() => {
+            new Function('settings', 'document', 'window', loadBlock)(
+                { annotationBackend: 'webgpu' }, fakeDoc({}), { DRAW_CONFIG: {} },
+            );
+        });
+    });
+
+    test('change 保存：勾选 → webgpu，取消 → canvas2d', async () => {
+        const saved = [];
+        const toggle = fakeToggle();
+        new Function('document', 'window', 'settings_save_all_local', changeBlock)(
+            fakeDoc({ webgpuAnnotationToggle: toggle }),
+            { i18n: null },
+            async (obj) => { saved.push(obj); },
+        );
+        toggle.checked = true;
+        await toggle.dispatch('change');
+        toggle.checked = false;
+        await toggle.dispatch('change');
+        assert.deepEqual(saved, [
+            { annotationBackend: 'webgpu' },
+            { annotationBackend: 'canvas2d' },
+        ]);
+    });
+});
+
+describe('设置开关 — settings.html / locale 静态检查', () => {
+    test('settings.html：pageCanvas 内含开关、两个 data-i18n 键与「实验」文案', () => {
+        const html = readFileSync(join(repoRoot, 'src', 'settings.html'), 'utf8');
+        const pageCanvasIdx = html.indexOf('id="pageCanvas"');
+        const toggleIdx = html.indexOf('id="webgpuAnnotationToggle"');
+        assert.ok(pageCanvasIdx >= 0 && toggleIdx > pageCanvasIdx, '开关应位于 pageCanvas 内');
+        assert.ok(html.includes('data-i18n="settings.webgpuAnnotation"'));
+        assert.ok(html.includes('data-i18n="settings.webgpuAnnotationHint"'));
+        assert.ok(html.includes('WebGPU 批注渲染（实验）'), '标签文案应带「实验」字样');
+        assert.ok(html.includes('失败时自动回退 Canvas2D'), '提示文案应注明失败自动回退');
+    });
+
+    test('9 个 locale：两个新键齐全、非空字符串、无 {} 占位符', () => {
+        for (const locale of EXPECTED_LOCALES) {
+            const json = JSON.parse(readFileSync(join(repoRoot, 'src', 'locales', `${locale}.json`), 'utf8'));
+            for (const key of ['webgpuAnnotation', 'webgpuAnnotationHint']) {
+                const value = json.settings[key];
+                assert.equal(typeof value, 'string', `${locale}:settings.${key} 不是字符串`);
+                assert.ok(value.length > 0, `${locale}:settings.${key} 为空串`);
+                assert.deepEqual(
+                    [...value.matchAll(/\{(\w+)\}/g)].map(m => m[1]), [],
+                    `${locale}:settings.${key} 不得含 {} 占位符`,
+                );
+            }
+        }
+    });
+});

@@ -322,6 +322,16 @@ document.addEventListener('DOMContentLoaded', async () => {
                 if (window.DRAW_CONFIG) {
                     window.DRAW_CONFIG.palmEraserEnabled = palmEraserEnabled;
                 }
+                // WebGPU 批注渲染（实验）开关回显 —— 开始
+                const webgpuAnnotationEnabled = settings.annotationBackend === 'webgpu';
+                const webgpuAnnotationToggle = document.getElementById('webgpuAnnotationToggle');
+                if (webgpuAnnotationToggle) {
+                    webgpuAnnotationToggle.checked = webgpuAnnotationEnabled;
+                }
+                if (window.DRAW_CONFIG) {
+                    window.DRAW_CONFIG.annotationBackend = webgpuAnnotationEnabled ? 'webgpu' : 'canvas2d';
+                }
+                // WebGPU 批注渲染（实验）开关回显 —— 结束
                 const dprRangeItem = document.getElementById('dprRangeItem');
                 if (dprRangeItem) {
                     dprRangeItem.style.display = dynamicDprEnabled ? '' : 'none';
@@ -1089,6 +1099,21 @@ document.addEventListener('DOMContentLoaded', async () => {
             if (restartModal) restartModal.classList.add('active');
         });
     }
+
+    // WebGPU 批注渲染（实验）开关保存 —— 开始
+    const webgpuAnnotationToggle = document.getElementById('webgpuAnnotationToggle');
+    if (webgpuAnnotationToggle) {
+        webgpuAnnotationToggle.addEventListener('change', async () => {
+            await settings_save_all_local({ annotationBackend: webgpuAnnotationToggle.checked ? 'webgpu' : 'canvas2d' });
+            const restartModal = document.getElementById('restartModal');
+            const modalMessage = restartModal?.querySelector('.modal-message');
+            if (modalMessage) {
+                modalMessage.textContent = window.i18n?.format_translate('settings.languageChanged') || '需要重启应用才能生效。';
+            }
+            if (restartModal) restartModal.classList.add('active');
+        });
+    }
+    // WebGPU 批注渲染（实验）开关保存 —— 结束
     
     // 自定义颜色选择器
     const colorPickerPopup = document.getElementById('colorPickerPopup');

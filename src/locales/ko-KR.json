@@ -80,6 +80,8 @@
     "eraserSpeedHint": "이동 속도에 따라 지우개 크기 자동 변경",
     "palmEraser": "손바닥 지우개",
     "palmEraserHint": "손바닥/멀티터치 접촉 시 사각 지우개로 자동 전환",
+    "webgpuAnnotation": "WebGPU 주석 렌더링(실험)",
+    "webgpuAnnotationHint": "WebGPU로 주석을 렌더링하며, 실패 시 자동으로 Canvas2D로 대체됩니다(재시작 후 적용)",
     "momentum": "관성 이동",
     "momentumHint": "드래그/확대 후 캔버스가 계속 슬라이딩",
     "settingsManagement": "관리",

@@ -80,6 +80,8 @@
     "eraserSpeedHint": "移動速度に応じて消しゴムサイズが自動変化",
     "palmEraser": "パームイレイサー",
     "palmEraserHint": "手のひら/マルチタッチ接触時に角消しゴムに自動切替",
+    "webgpuAnnotation": "WebGPU 注釈レンダリング（実験的）",
+    "webgpuAnnotationHint": "WebGPU で注釈をレンダリングします。失敗時は自動的に Canvas2D へフォールバックします（再起動後に有効）",
     "momentum": "慣性移動",
     "momentumHint": "ドラッグ/ズーム解除後もキャンバスがスライド",
     "settingsManagement": "管理",

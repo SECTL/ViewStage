@@ -115,7 +115,11 @@ function canvas_init_all() {
     dom.canvasWrapper.style.width = DRAW_CONFIG.canvasW + 'px';
     dom.canvasWrapper.style.height = DRAW_CONFIG.canvasH + 'px';
 
-    window.tileRenderer.init_tiles(dom.canvasWrapper);
+    // WebGPU 批注实验（默认关闭）：开启时不创建瓦片，批注渲染由 main.js 的
+    // WebGPU 接入层（全幅 GPU 画布）接管；不可用时自动回退 Canvas2D 并补齐瓦片。
+    if (DRAW_CONFIG.annotationBackend !== 'webgpu') {
+        window.tileRenderer.init_tiles(dom.canvasWrapper);
+    }
 
     if (window.batchDrawManager) {
         window.batchDrawManager.init_overlay(container, screenW, screenH, DRAW_CONFIG.dpr);
@@ -305,6 +309,10 @@ async function settings_load_camera_config() {
             }
             // 捏合缩放算法：V2 为默认，仅在 Canvas 设置页显式关闭时使用经典算法
             DRAW_CONFIG.pinchZoomV2 = settings.pinchZoomV2 !== false;
+
+            // WebGPU 批注渲染（实验）：默认 canvas2d，仅显式选择 webgpu 时启用，
+            // 且运行时还需 navigator.gpu 可用，否则自动回退 Canvas2D 管線。
+            DRAW_CONFIG.annotationBackend = settings.annotationBackend === 'webgpu' ? 'webgpu' : 'canvas2d';
             // 仅在开发者模式下才检查并加载性能监视器
             if (settings.developerMode && settings.perfMonitorEnabled) {
                 try {
