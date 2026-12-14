@@ -1086,6 +1086,9 @@ function main_setup_app_events() {
             }
             // 同步阅读器和黑板
             window.sync_all_overlay_dpr?.();
+            // 黑板批注层：WebGPU 接管时同步视图（DPR/尺寸变化才重绘；Canvas2D 为空路径），
+            // 语义与上方瓦片 DPR 更新同点触发（黑板的瓦片 DPR 由自身收尾点维护，此处只补 GPU 表面）
+            window.blackboardManager?._wgpu_sync_view?.();
         }
 
         if (settings.penColors && Array.isArray(settings.penColors)) {

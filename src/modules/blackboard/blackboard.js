@@ -2,6 +2,15 @@
  * ViewStage 小黑板模块
  * 从顶部弹出的独立绘制面板，支持多页绘制
  * 使用 DrawingEngine 管理绘制管线
+ *
+ * ====== overlay 边界（2026-12-14 批注渲染 WebGPU 全量迁移）======
+ * overlay（blackboard-overlay，Canvas2D）承载**当前进行中笔画**的实时预览：
+ *   - 预览期：仅当前一笔，绘制在 overlay（Screen 空间，随 CSS transform 跟随）；
+ *   - 提交后：overlay 内容被清空（batch_draw_handle_end / delete_all），
+ *     该笔改由 GPU 画布（WebGPU 接管）或瓦片（Canvas2D）全量绘制。
+ * 因此 overlay 与 WGPU 表面**不重叠绘制同一内容**：overlay 只见未提交笔，
+ * WGPU 表面只见已提交笔。本轮 overlay 暂不迁移（属下一波），接管后仍保持
+ * 上述边界不变（overlay 在上层，指针事件穿透由 batch-draw 负责）。
  */
 
 import { InputSource, PinchZoomSource, PinchZoomSourceV2, ZoomWallDamper, VirtualDeviceType } from '../gesture/index.js';
@@ -9,6 +18,9 @@ import { BlackboardPageManager } from './blackboard-page.js';
 import { DrawingEngine } from './drawing-engine.js';
 import { history_state, history_validate_undo, history_reset_executing } from '../history.js';
 import { is_palm_by_touch_count, get_palm_center } from '../palm-eraser/palm-eraser.js';
+// 渲染后端调度（WebGPU / Canvas2D 隔离层）：与主窗口 main.js 复用同一调度器实现，
+// 不新建并行实现；WebGPU 不可用/失败时整体回退既有 Canvas2D 瓦片管线（旧算法零改动）
+import { create_render_backend_scheduler } from '../canvas/render-backend/index.js';
 
 class BlackboardManager {
     constructor() {
@@ -21,6 +33,11 @@ class BlackboardManager {
 
         this.tile_renderer = null;
         this.bb_wrapper = null;
+
+        // 渲染后端调度器（lazy 创建，见 _get_render_backend）
+        this._render_backend = null;
+        // 调度器工厂注入点（默认 create_render_backend_scheduler；测试注入替身，零生产影响）
+        this._scheduler_factory = null;
 
         this.bb_state = {
             canvas_x: 0,
@@ -139,9 +156,7 @@ class BlackboardManager {
         // 缩放进行中跳过 tile 更新，由缩放结束后批量刷新
         if (s.is_zooming) return;
 
-        if (this.tile_renderer) {
-            this.tile_renderer.update_visible_tile_dpr(s.scale, false, true);
-        }
+        this._sync_annotation_dpr();
     }
 
     /** rAF 节流版 sync_transform：合并多帧调用，每帧最多一次 DOM 写入 */
@@ -191,9 +206,7 @@ class BlackboardManager {
         this._zoom_complete_timer_id = setTimeout(() => {
             this._zoom_complete_timer_id = null;
             s.is_zooming = false;
-            if (this.tile_renderer) {
-                this.tile_renderer.update_visible_tile_dpr(s.scale, false, true);
-            }
+            this._sync_annotation_dpr();
         }, 300);
     }
 
@@ -230,15 +243,175 @@ class BlackboardManager {
         this.bb_wrapper.classList.add('smooth-transform');
         this.bb_wrapper.style.transform = `translate3d(${s.canvas_x}px, ${s.canvas_y}px, 0) scale(${s.scale})`;
 
-        if (this.tile_renderer) {
-            this.tile_renderer.update_visible_tile_dpr(s.scale, false, true);
-        }
+        this._sync_annotation_dpr();
 
         this._animate_timer_id = setTimeout(() => {
             this._animate_timer_id = null;
             this.bb_wrapper.classList.remove('smooth-transform');
             this.bb_wrapper.style.transitionDuration = '';
         }, duration);
+    }
+
+    // ====== 渲染后端调度（WebGPU / Canvas2D 隔离层，2026-12-14 架构决策） ======
+    //
+    // 黑板与主窗口复用**同一个**调度器实现（src/modules/canvas/render-backend/index.js），
+    // 不新建并行实现：
+    //   - 容器：bb_wrapper（黑板自身的 CSS transform 目标，瓦片与 GPU 画布的共同父节点）；
+    //   - getStrokes：始终指向**当前页** stroke_history（多页切换后自动跟随新页）；
+    //   - 钩子：回退时把既有瓦片/overlay 管线原样交还黑板（旧算法零改动）。
+    //
+    // 隔离承诺（与主窗口同语义）：
+    //   - WebGPU 接管时，黑板自身 tile_renderer 不再向同一表面绘制（见下方 bypass 判据与
+    //     各调用点的旁路：_render_all_strokes / _rebuild_from_history / resize /
+    //     on_stroke_finalized / _load_page_strokes 的快照恢复 / _sync_annotation_dpr）；
+    //   - 回退时调度器**先销毁 GPU 表面**，再经 onFallback 钩子补齐瓦片表面、随后由
+    //     Canvas2D 管线补绘一次——两条管线不会同时绘制同一表面；
+    //   - 本调度器不持有任何绘制状态（绘制仍归 tile_renderer / DrawingEngine）。
+
+    /**
+     * 黑板渲染后端调度器（lazy 创建；零副作用：不初始化 GPU、不触达任何绘制）。
+     * @returns {Object} 调度器句柄（统一接口 init/render_strokes/sync_view/export_image/destroy）
+     */
+    _get_render_backend() {
+        if (!this._render_backend) {
+            const factory = this._scheduler_factory || create_render_backend_scheduler;
+            this._render_backend = factory({
+                // 容器懒求值：bb_wrapper 由 init() 创建，早于调度器首次使用
+                container: () => this.bb_wrapper,
+                getConfig: () => window.DRAW_CONFIG || {},
+                // 归一为主窗口同形状的视图状态（canvasX/canvasY/scale 供 sync/render 使用）
+                getState: () => this._bb_render_state(),
+                getStrokes: () => this._current_stroke_history(),
+                hooks: {
+                    // 回退后委派既有瓦片全量/局部重绘（bounds 原样透传，旧算法零改动）
+                    renderAllStrokes: (bounds) => this._render_all_strokes_tiles(bounds),
+                    // 瓦片 DPR 更新：维持黑板既有调用形状 update_visible_tile_dpr(scale, false, true)
+                    updateTileDpr: (scale) => {
+                        if (this.tile_renderer) {
+                            this.tile_renderer.update_visible_tile_dpr(scale, false, true);
+                        }
+                    },
+                    // overlay DPR 更新（实时预览层；本轮仍归 Canvas2D overlay，见 _lazy_init_canvas 注释）
+                    updateOverlayDpr: (scale) => {
+                        const bd = this.drawing_engine?.batch_draw;
+                        if (bd && typeof bd.update_overlay_dpr === 'function') bd.update_overlay_dpr(scale);
+                    },
+                    onFallback: (reason) => this._repair_tiles_after_fallback(reason),
+                },
+            });
+        }
+        return this._render_backend;
+    }
+
+    /** 当前页笔画历史（getStrokes 指向：多页切换后自动跟随新页） */
+    _current_stroke_history() {
+        const page = this.page_manager.get_current_page();
+        return page ? page.stroke_history : [];
+    }
+
+    /** 归一为主窗口同形状的视图状态（供调度器 / WebGPU 接入层读取） */
+    _bb_render_state() {
+        const s = this.bb_state;
+        return {
+            scale: s.scale,
+            canvasX: s.canvas_x,
+            canvasY: s.canvas_y,
+        };
+    }
+
+    /**
+     * WebGPU 是否接管黑板批注渲染（后端已决策为 webgpu）。
+     * 语义与主窗口 main_wgpu_bypasses_tiles 一致：未决策 / 已整体回退均为 false。
+     * 零副作用：不会创建 GPU 画布、不会初始化 GPU。
+     * @returns {boolean}
+     */
+    _wgpu_bypasses_tiles() {
+        return this._get_render_backend().active_backend === 'webgpu';
+    }
+
+    /**
+     * 回退到 Canvas2D 后补齐被跳过的瓦片表面（由调度器 onFallback 钩子调用）。
+     * 只补表面、不绘制：绘制交由调度器随后统一委派一次，避免同一帧双绘。
+     * @param {string} [reason]
+     * @returns {boolean} 是否新建了瓦片表面
+     */
+    _repair_tiles_after_fallback(reason) {
+        const tr = this.tile_renderer;
+        if (!tr || !this.bb_wrapper) return false;
+        if (tr.tileInfos[0]?.canvas) return false;
+        tr.init_tiles(this.bb_wrapper, 1);
+        return true;
+    }
+
+    /**
+     * 全量渲染入口（供 _render_all_strokes / 切页重建 / resize 调用）。
+     * WebGPU 接管时由 GPU 画布全量绘制，跳过瓦片重建（避免双绘）；Canvas2D 时由
+     * 调度器经注入钩子委派既有瓦片管线（bounds 局部重绘优化原样透传）。
+     * @param {{minX:number,minY:number,maxX:number,maxY:number}} [bounds]
+     * @returns {Promise<boolean>} true=已由调度器渲染；false=未渲染（调用方自行走 Canvas2D）
+     */
+    async _wgpu_render_all(bounds) {
+        const backend = this._get_render_backend();
+        await backend.init();
+        return backend.render_strokes(this._current_stroke_history(), {
+            canvasX: this.bb_state.canvas_x,
+            canvasY: this.bb_state.canvas_y,
+            scale: this.bb_state.scale,
+            bounds,
+            // 不传 dpr：由 WebGPU 接入层按 calc_annotation_dpr(scale) 动态推导，
+            // 与瓦片路径 update_visible_tile_dpr 同语义，并保证 sync_view 判定一致
+        });
+    }
+
+    /**
+     * 缩放/平移收尾时同步批注层视图（DPR/尺寸变化才重绘，未变化零开销）。
+     * Canvas2D 路径（开关关闭 / 已整体回退）为空路径。
+     * @returns {boolean} 是否由 WebGPU 后端处理
+     */
+    _wgpu_sync_view() {
+        if (!this._wgpu_bypasses_tiles()) return false;
+        return this._get_render_backend().sync_view({
+            canvasX: this.bb_state.canvas_x,
+            canvasY: this.bb_state.canvas_y,
+            scale: this.bb_state.scale,
+        });
+    }
+
+    /**
+     * 笔画提交后的增量落地（DrawingEngine 的 on_stroke_finalized 回调）。
+     * - WebGPU 接管：新笔画同样走全量保序提交（draw/erase run 顺序），
+     *   不再向瓦片表面增量绘制（tile_renderer.add_stroke 会写同一表面）；
+     * - Canvas2D：维持既有瓦片增量 add_stroke 行为（旧算法零改动）。
+     * @param {Object} stroke - 已提交笔画
+     */
+    async _on_stroke_finalized(stroke) {
+        if (this._wgpu_bypasses_tiles()) {
+            await this._wgpu_render_all();
+            return;
+        }
+        if (this.tile_renderer) {
+            const page = this.page_manager.get_current_page();
+            if (page) {
+                this.tile_renderer._strokeHistoryRef = page.stroke_history;
+                this.tile_renderer.add_stroke?.(stroke);
+            }
+        }
+    }
+
+    /**
+     * 批注层 DPR 同步收尾（黑板缩放/平移收尾点统一入口）。
+     * - WebGPU 接管：经调度器 sync_view（仅 DPR/尺寸变化才全量重绘），黑板自身
+     *   tile_renderer 不再向同一表面绘制（隔离：任一时刻单一绘制者）；
+     * - Canvas2D：维持既有 update_visible_tile_dpr(scale, false, true) 行为逐字不变。
+     */
+    _sync_annotation_dpr() {
+        if (this._wgpu_bypasses_tiles()) {
+            this._wgpu_sync_view();
+            return;
+        }
+        if (this.tile_renderer) {
+            this.tile_renderer.update_visible_tile_dpr(this.bb_state.scale, false, true);
+        }
     }
 
     // ====== 惯性系统 ======
@@ -416,15 +589,7 @@ class BlackboardManager {
             get_stroke_history: () => this.page_manager.get_current_page()?.stroke_history || null,
             get_eraser_hint_rect: () => this.bb_wrapper?.parentElement?.getBoundingClientRect() || null,
             render_all_strokes: (bounds) => this._render_all_strokes(bounds),
-            on_stroke_finalized: (stroke, bounds) => {
-                if (this.tile_renderer) {
-                    const page = this.page_manager.get_current_page();
-                    if (page) {
-                        this.tile_renderer._strokeHistoryRef = page.stroke_history;
-                        this.tile_renderer.add_stroke?.(stroke);
-                    }
-                }
-            }
+            on_stroke_finalized: (stroke, bounds) => this._on_stroke_finalized(stroke, bounds)
         });
 
         this.page_manager.init();
@@ -449,7 +614,20 @@ class BlackboardManager {
         this._sync_hide_text();
     }
 
-    /** 延迟初始化 Canvas 层：tile_renderer、overlay、DrawingEngine 子模块 */
+    /**
+     * 延迟初始化 Canvas 层：tile_renderer、overlay、DrawingEngine 子模块。
+     *
+     * 关于「WebGPU 接管时是否还要创建瓦片」——与主窗口（init.js / main.js）保持同语义：
+     * 瓦片表面照常创建（黑板的实时擦除预览由 batch-draw.js 直接写在瓦片上，见
+     * src/modules/canvas/batch-draw.js 的 _each_visible_tile / eraseByTile 路径），
+     * 但**绘制权**由调度结果决定：WebGPU 接管后黑板自身所有提交路径
+     * （全量重绘 / 切页重建 / resize / 增量 add_stroke / DPR 收尾 / 快照写回）
+     * 一律旁路瓦片，改由 GPU 画布绘制；Canvas2D 路径逐字沿用旧算法。
+     * 因此瓦片表面存在 ≠ 双绘：接管期间只有 GPU 画布向可见表面绘制。
+     *
+     * overlay（实时预览）本轮仍归 Canvas2D overlay（DrawingEngine 的 batch_draw），
+     * 边界见文件顶部「overlay 边界」注释。
+     */
     _lazy_init_canvas() {
         if (this.tile_renderer) return; // 已初始化
 
@@ -1129,6 +1307,9 @@ class BlackboardManager {
     _save_tile_snapshots() {
         const tr = this.tile_renderer;
         if (!tr) return null;
+        // WebGPU 接管：权威表面是 GPU 画布，瓦片像素无效，不缓存快照
+        // （保持 snapshot_dirty，回退后由历史全量重建）
+        if (this._wgpu_bypasses_tiles()) return null;
         return tr.tileInfos.map(info => {
             const w = info.canvas.width;
             const h = info.canvas.height;
@@ -1139,6 +1320,8 @@ class BlackboardManager {
     _restore_tile_snapshots(snapshots) {
         const tr = this.tile_renderer;
         if (!tr || !snapshots) return false;
+        // WebGPU 接管：不得向瓦片表面写回像素（隔离：单一绘制者），交由 GPU 全量重绘
+        if (this._wgpu_bypasses_tiles()) return false;
         for (let i = 0; i < tr.tileInfos.length; i++) {
             const info = tr.tileInfos[i];
             const snap = snapshots[i];
@@ -1152,6 +1335,14 @@ class BlackboardManager {
     // ====== 渲染 — 使用主渲染管线 ======
 
     async _render_all_strokes(bounds) {
+        // 渲染后端调度：WebGPU 接管时整屏批注由 GPU 画布绘制，跳过瓦片重建（避免双绘）；
+        // Canvas2D 时由调度器委派既有瓦片管线（bounds 局部重绘优化原样透传）。
+        if (await this._wgpu_render_all(bounds)) return;
+        return this._render_all_strokes_tiles(bounds);
+    }
+
+    /** 既有瓦片全量/局部重绘（原 _render_all_strokes 主体，逐字保留） */
+    async _render_all_strokes_tiles(bounds) {
         const page = this.page_manager.get_current_page();
         if (!page) return;
 
@@ -1198,6 +1389,13 @@ class BlackboardManager {
     }
 
     async _rebuild_from_history(page) {
+        if (this._wgpu_bypasses_tiles()) {
+            // WebGPU 接管：切页/尺寸变化后由 GPU 画布按当前页 stroke_history 全量重绘，
+            // 不再向瓦片表面绘制；快照标记为脏（回退后由历史全量重建）
+            await this._wgpu_render_all();
+            page.snapshot_dirty = true;
+            return;
+        }
         if (!this.tile_renderer) return;
 
         const orig_scale = window.state.scale;
@@ -1235,7 +1433,8 @@ class BlackboardManager {
 
         // 优先从 tile 快照恢复（像素级精确，保留 batch draw 的擦除效果）
         // 没有快照或标记脏时从 stroke_history 重建
-        if (page.snapshot_dirty || !page.tile_snapshots) {
+        // WebGPU 接管时一律走 GPU 全量重绘（瓦片快照不写回表面，见 _restore_tile_snapshots）
+        if (page.snapshot_dirty || !page.tile_snapshots || this._wgpu_bypasses_tiles()) {
             await this._rebuild_from_history(page);
             this._save_page_tile_snapshots(page);
         } else {
@@ -1319,7 +1518,7 @@ class BlackboardManager {
         if (add_btn) add_btn.disabled = false;
     }
 
-    resize(screen_w, screen_h) {
+    async resize(screen_w, screen_h) {
         this.screen_w = screen_w;
         this.screen_h = screen_h;
 
@@ -1347,7 +1546,10 @@ class BlackboardManager {
         this._update_canvas_position();
         this._sync_bb_transform();
 
-        if (this.tile_renderer) {
+        if (this._wgpu_bypasses_tiles()) {
+            // WebGPU 接管：GPU 画布表面按新 canvasW/canvasH 全量重绘，不再绘制瓦片
+            await this._wgpu_render_all();
+        } else if (this.tile_renderer) {
             const page = this.page_manager.get_current_page();
             const orig_scale = window.state.scale;
             window.state.scale = this.bb_state.scale;
@@ -1384,6 +1586,15 @@ class BlackboardManager {
         window.__HISTORY_ISOLATED = false;
         this._last_loaded_index = -1;
         this.page_manager.destroy();
+
+        // 先销毁渲染后端调度器（GPU 表面随调度器 destroy 一并移除，幂等），
+        // 再拆除瓦片/DOM——保证回退与销毁两条路径都不会残留 GPU 表面。
+        // 注意：销毁后**保留**（而非清空）调度器句柄，使 _get_render_backend() 之后
+        // 仍返回同一个已销毁实例（其 init/render/sync/export 均为空路径），
+        // 避免惰性重建把 GPU 表面重新拉起来。
+        if (this._render_backend) {
+            this._render_backend.destroy();
+        }
 
         if (this.tile_renderer) {
             this.tile_renderer.destroy();
