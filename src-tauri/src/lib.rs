@@ -2946,3 +2946,489 @@ pub fn app_init_run() {
             eprintln!("应用运行失败: {}", e);
         });
 }
+
+// ==================== 单元测试 ====================
+//
+// 覆盖 lib.rs 中不依赖 Tauri AppHandle 的纯函数：
+// 版本解析/比较、URL 白名单、配置默认值/迁移/校验合并/消毒、前缀清洗、原子写入。
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    // ---------- version_calc_parse ----------
+
+    #[test]
+    fn version_parse_basic() {
+        assert_eq!(version_calc_parse("1.2.3"), Some((1, 2, 3)));
+        assert_eq!(version_calc_parse("0.23.1"), Some((0, 23, 1)));
+        assert_eq!(version_calc_parse("10.20.30"), Some((10, 20, 30)));
+    }
+
+    #[test]
+    fn version_parse_strips_leading_v() {
+        assert_eq!(version_calc_parse("v1.2.3"), Some((1, 2, 3)));
+        assert_eq!(version_calc_parse("v0.23.1"), Some((0, 23, 1)));
+    }
+
+    #[test]
+    fn version_parse_takes_first_three_parts() {
+        assert_eq!(version_calc_parse("1.2.3.4"), Some((1, 2, 3)));
+        assert_eq!(version_calc_parse("1.2.3.4-beta+build"), Some((1, 2, 3)));
+    }
+
+    #[test]
+    fn version_parse_rejects_non_numeric_patch_segment() {
+        // 已知行为：第三段必须是纯数字，预发布标签使解析失败（调用方据此视为"无更新"）
+        assert_eq!(version_calc_parse("1.2.3-beta"), None);
+        assert_eq!(version_calc_parse("1.2.3rc1"), None);
+        assert_eq!(version_calc_parse("1.2.beta"), None);
+    }
+
+    #[test]
+    fn version_parse_rejects_bad_input() {
+        assert_eq!(version_calc_parse(""), None);
+        assert_eq!(version_calc_parse("1"), None);
+        assert_eq!(version_calc_parse("1.2"), None);
+        assert_eq!(version_calc_parse("abc"), None);
+        assert_eq!(version_calc_parse("1.x.3"), None);
+        assert_eq!(version_calc_parse("-1.2.3"), None);
+        assert_eq!(version_calc_parse("1.2.99999999999999"), None);
+    }
+
+    // ---------- version_validate_newer ----------
+
+    #[test]
+    fn version_newer_comparison() {
+        assert!(version_validate_newer("0.23.1", "0.23.2"));
+        assert!(version_validate_newer("0.23.1", "0.24.0"));
+        assert!(version_validate_newer("0.23.1", "1.0.0"));
+        assert!(version_validate_newer("0.23.1", "v0.23.2"));
+    }
+
+    #[test]
+    fn version_same_or_older_is_not_newer() {
+        assert!(!version_validate_newer("0.23.1", "0.23.1"));
+        assert!(!version_validate_newer("0.23.2", "0.23.1"));
+        assert!(!version_validate_newer("1.0.0", "0.99.99"));
+    }
+
+    #[test]
+    fn version_invalid_inputs_are_not_newer() {
+        assert!(!version_validate_newer("", "1.0.0"));
+        assert!(!version_validate_newer("1.0.0", ""));
+        assert!(!version_validate_newer("abc", "1.0.0"));
+        assert!(!version_validate_newer("1.0.0", "abc"));
+        assert!(!version_validate_newer("1.0", "1.0.0"));
+        // 已知行为：预发布标签 "1.0.0-beta" 第三段含非数字 → 解析失败 → 不视为更新
+        assert!(!version_validate_newer("0.9.0", "1.0.0-beta"));
+    }
+
+    // ---------- url_validate_github ----------
+
+    #[test]
+    fn url_github_accepts_allowlisted_hosts() {
+        assert!(url_validate_github("https://github.com/ospneam/ViewStage").is_ok());
+        assert!(url_validate_github("https://www.github.com/ospneam/ViewStage/releases").is_ok());
+        assert!(url_validate_github("https://api.github.com/repos/ospneam/ViewStage/releases").is_ok());
+    }
+
+    #[test]
+    fn url_github_rejects_other_hosts() {
+        assert!(url_validate_github("https://evil.com/x").is_err());
+        assert!(url_validate_github("https://github.com.evil.com/").is_err());
+        assert!(url_validate_github("https://notgithub.com/").is_err());
+    }
+
+    #[test]
+    fn url_github_rejects_userinfo_spoof() {
+        // 解析后 host 为 evil.com：必须拒绝（防前缀伪装）
+        assert!(url_validate_github("https://github.com@evil.com/").is_err());
+    }
+
+    #[test]
+    fn url_github_mirror_prefixes() {
+        assert!(url_validate_github("https://gh-proxy.com/https://github.com/ospneam/ViewStage").is_ok());
+        assert!(url_validate_github("https://ghproxy.sectl.cn/https://github.com/ospneam/ViewStage").is_ok());
+        // 镜像前缀包裹非 GitHub 目标：拒绝
+        assert!(url_validate_github("https://gh-proxy.com/https://evil.com/x").is_err());
+    }
+
+    #[test]
+    fn url_github_rejects_malformed() {
+        assert!(url_validate_github("not a url").is_err());
+        assert!(url_validate_github("").is_err());
+        assert!(url_validate_github("github.com/x").is_err());
+    }
+
+    // ---------- json_type_name ----------
+
+    #[test]
+    fn json_type_names() {
+        assert_eq!(json_type_name(&json!(null)), "null");
+        assert_eq!(json_type_name(&json!(true)), "bool");
+        assert_eq!(json_type_name(&json!(1)), "number");
+        assert_eq!(json_type_name(&json!(1.5)), "number");
+        assert_eq!(json_type_name(&json!("s")), "string");
+        assert_eq!(json_type_name(&json!([])), "array");
+        assert_eq!(json_type_name(&json!({})), "object");
+    }
+
+    // ---------- config_fetch_default ----------
+
+    #[test]
+    fn default_config_has_expected_values() {
+        let d = config_fetch_default();
+        assert_eq!(d["language"], "zh-CN");
+        assert_eq!(d["cameraWidth"], 1280);
+        assert_eq!(d["cameraHeight"], 720);
+        assert_eq!(d["dprLimit"], 2);
+        assert_eq!(d["dynamicDprEnabled"], true);
+        assert_eq!(d["dprMin"], 1);
+        assert_eq!(d["dprMax"], 4);
+        assert_eq!(d["dprStep"], 0.5);
+        assert_eq!(d["canvasFill2x"], false);
+        assert_eq!(d["frameRateMode"], "adaptive");
+        assert_eq!(d["defaultRotation"], 0);
+        assert_eq!(d["autoClearCacheDays"], 15);
+        assert_eq!(d["lastCacheClearDate"], "");
+        assert_eq!(d["theme"], "com.viewstage.theme.simplify");
+        assert_eq!(d["eraserSpeedEnabled"], false);
+        assert_eq!(d["penEffectMode"], "limited");
+        assert_eq!(d["developerMode"], false);
+        assert_eq!(d["penMinWidthRatio"], 0.2);
+        assert_eq!(d["blurEnabled"], false);
+        assert_eq!(d["pinchZoomV2"], true);
+        assert_eq!(d["pinchZoomV2Migrated"], false);
+        assert_eq!(d["defaultCamera"], "");
+        assert_eq!(d["penSizePresets"].as_array().unwrap().len(), 5);
+        assert_eq!(d["eraserSizePresets"].as_array().unwrap().len(), 5);
+        assert_eq!(d["penColors"].as_array().unwrap().len(), 15);
+    }
+
+    #[test]
+    fn default_config_pen_colors_are_rgb_objects() {
+        let d = config_fetch_default();
+        let colors = d["penColors"].as_array().unwrap();
+        for c in colors {
+            assert!(c["r"].is_number() && c["g"].is_number() && c["b"].is_number());
+            assert!((0..=255).contains(&c["r"].as_i64().unwrap()));
+        }
+    }
+
+    // ---------- config_migrate_pinch_zoom_v2 ----------
+
+    #[test]
+    fn pinch_migration_flips_flag_when_unmigrated() {
+        let mut cfg = json!({ "pinchZoomV2": false, "pinchZoomV2Migrated": false });
+        config_migrate_pinch_zoom_v2(&mut cfg);
+        assert_eq!(cfg["pinchZoomV2"], true);
+        assert_eq!(cfg["pinchZoomV2Migrated"], true);
+    }
+
+    #[test]
+    fn pinch_migration_noop_when_already_migrated() {
+        let mut cfg = json!({ "pinchZoomV2": false, "pinchZoomV2Migrated": true });
+        config_migrate_pinch_zoom_v2(&mut cfg);
+        assert_eq!(cfg["pinchZoomV2"], false, "已迁移配置不得被覆盖");
+    }
+
+    #[test]
+    fn pinch_migration_noop_when_flag_absent() {
+        let mut cfg = json!({ "pinchZoomV2": false });
+        config_migrate_pinch_zoom_v2(&mut cfg);
+        assert_eq!(cfg["pinchZoomV2"], false, "缺少迁移标记时不动存量值");
+        assert!(cfg.get("pinchZoomV2Migrated").is_none());
+    }
+
+    #[test]
+    fn pinch_migration_noop_on_non_object() {
+        let mut cfg = json!("string");
+        config_migrate_pinch_zoom_v2(&mut cfg);
+        assert_eq!(cfg, json!("string"));
+    }
+
+    #[test]
+    fn pinch_migration_idempotent() {
+        let mut cfg = json!({ "pinchZoomV2": false, "pinchZoomV2Migrated": false });
+        config_migrate_pinch_zoom_v2(&mut cfg);
+        config_migrate_pinch_zoom_v2(&mut cfg);
+        assert_eq!(cfg["pinchZoomV2"], true);
+        assert_eq!(cfg["pinchZoomV2Migrated"], true);
+    }
+
+    // ---------- config_sanitize_value ----------
+
+    #[test]
+    fn sanitize_range_checks() {
+        assert!(config_sanitize_value("cameraWidth", &json!(1280)));
+        assert!(!config_sanitize_value("cameraWidth", &json!(8)));
+        assert!(!config_sanitize_value("cameraWidth", &json!(8000)));
+        assert!(config_sanitize_value("cameraHeight", &json!(720)));
+
+        assert!(config_sanitize_value("dprLimit", &json!(2)));
+        assert!(!config_sanitize_value("dprLimit", &json!(0.1)));
+        assert!(!config_sanitize_value("dprLimit", &json!(20)));
+        assert!(config_sanitize_value("dprMin", &json!(0.5)));
+        assert!(!config_sanitize_value("dprMin", &json!(0.4)));
+        assert!(config_sanitize_value("dprMax", &json!(16)));
+        assert!(!config_sanitize_value("dprMax", &json!(17)));
+
+        assert!(config_sanitize_value("dprStep", &json!(0.5)));
+        assert!(!config_sanitize_value("dprStep", &json!(0.05)));
+        assert!(!config_sanitize_value("dprStep", &json!(5)));
+
+        assert!(config_sanitize_value("overlayDpr", &json!(0.25)));
+        assert!(!config_sanitize_value("overlayDpr", &json!(0.2)));
+        assert!(!config_sanitize_value("overlayDpr", &json!(9)));
+
+        assert!(config_sanitize_value("defaultRotation", &json!(0)));
+        assert!(config_sanitize_value("defaultRotation", &json!(360)));
+        assert!(!config_sanitize_value("defaultRotation", &json!(361)));
+        assert!(!config_sanitize_value("defaultRotation", &json!(-1)));
+
+        assert!(config_sanitize_value("autoClearCacheDays", &json!(15)));
+        assert!(config_sanitize_value("autoClearCacheDays", &json!(0)));
+        assert!(!config_sanitize_value("autoClearCacheDays", &json!(3651)));
+
+        assert!(config_sanitize_value("penMinWidthRatio", &json!(0.2)));
+        assert!(!config_sanitize_value("penMinWidthRatio", &json!(1.5)));
+        assert!(config_sanitize_value("penMinWidthRatio", &json!(0)));
+
+        assert!(config_sanitize_value("penWidth", &json!(5)));
+        assert!(!config_sanitize_value("penWidth", &json!(0.4)));
+        assert!(!config_sanitize_value("penWidth", &json!(501)));
+        assert!(config_sanitize_value("eraserSize", &json!(15)));
+
+        assert!(config_sanitize_value("maxScaleImage", &json!(4)));
+        assert!(!config_sanitize_value("maxScaleImage", &json!(0.5)));
+        assert!(config_sanitize_value("maxScaleImage", &json!(20)));
+
+        assert!(config_sanitize_value("gestureFrameDelta", &json!(60)));
+        assert!(!config_sanitize_value("gestureFrameDelta", &json!(0)));
+        assert!(!config_sanitize_value("gestureFrameDelta", &json!(501)));
+
+        assert!(config_sanitize_value("penTailDuration", &json!(30)));
+        assert!(!config_sanitize_value("penTailDuration", &json!(-1)));
+        assert!(!config_sanitize_value("penTailDuration", &json!(2001)));
+    }
+
+    #[test]
+    fn sanitize_unknown_keys_pass() {
+        assert!(config_sanitize_value("someUnknownKey", &json!("whatever")));
+        assert!(config_sanitize_value("language", &json!("en-US")));
+        assert!(config_sanitize_value("theme", &json!("com.viewstage.theme.dark")));
+        assert!(config_sanitize_value("penColors", &json!([])));
+    }
+
+    #[test]
+    fn sanitize_non_numeric_values_fail_for_numeric_keys() {
+        assert!(!config_sanitize_value("cameraWidth", &json!("1280")));
+        assert!(!config_sanitize_value("dprLimit", &json!(null)));
+        assert!(!config_sanitize_value("dprLimit", &json!("high")));
+    }
+
+    // ---------- config_validate_and_merge ----------
+
+    #[test]
+    fn merge_accepts_matching_types() {
+        let defaults = config_fetch_default();
+        let existing = json!({ "language": "en-US", "cameraWidth": 1920, "blurEnabled": true });
+        let mut recovered = Vec::new();
+        let merged = config_validate_and_merge(&existing, &defaults, &mut recovered);
+        assert_eq!(merged["language"], "en-US");
+        assert_eq!(merged["cameraWidth"], 1920);
+        assert_eq!(merged["blurEnabled"], true);
+        // 未提供的字段回退默认
+        assert_eq!(merged["theme"], "com.viewstage.theme.simplify");
+        assert!(recovered.is_empty());
+    }
+
+    #[test]
+    fn merge_recovers_type_mismatch_to_default() {
+        let defaults = config_fetch_default();
+        let existing = json!({ "cameraWidth": "1920", "blurEnabled": "yes" });
+        let mut recovered = Vec::new();
+        let merged = config_validate_and_merge(&existing, &defaults, &mut recovered);
+        assert_eq!(merged["cameraWidth"], 1280);
+        assert_eq!(merged["blurEnabled"], false);
+        assert_eq!(recovered.len(), 2);
+        assert!(recovered.contains(&"cameraWidth".to_string()));
+        assert!(recovered.contains(&"blurEnabled".to_string()));
+    }
+
+    #[test]
+    fn merge_recovers_out_of_range_values() {
+        let defaults = config_fetch_default();
+        let existing = json!({ "cameraWidth": 99999, "dprStep": 100 });
+        let mut recovered = Vec::new();
+        let merged = config_validate_and_merge(&existing, &defaults, &mut recovered);
+        assert_eq!(merged["cameraWidth"], 1280);
+        assert_eq!(merged["dprStep"], 0.5);
+        assert_eq!(recovered.len(), 2);
+    }
+
+    #[test]
+    fn merge_keeps_unknown_keys_as_is() {
+        let defaults = config_fetch_default();
+        let existing = json!({ "telemetryEnabled": false, "customThing": { "a": 1 } });
+        let mut recovered = Vec::new();
+        let merged = config_validate_and_merge(&existing, &defaults, &mut recovered);
+        assert_eq!(merged["telemetryEnabled"], false);
+        assert_eq!(merged["customThing"], json!({ "a": 1 }));
+        assert!(recovered.is_empty(), "默认表中不存在的键不参与恢复");
+    }
+
+    #[test]
+    fn merge_non_object_existing_falls_back_to_defaults() {
+        let defaults = config_fetch_default();
+        let mut recovered = Vec::new();
+        let merged = config_validate_and_merge(&json!("garbage"), &defaults, &mut recovered);
+        assert_eq!(merged, defaults);
+        let merged2 = config_validate_and_merge(&json!(null), &defaults, &mut recovered);
+        assert_eq!(merged2, defaults);
+    }
+
+    #[test]
+    fn merge_preserves_all_default_keys() {
+        let defaults = config_fetch_default();
+        let existing = json!({ "language": "ja-JP" });
+        let mut recovered = Vec::new();
+        let merged = config_validate_and_merge(&existing, &defaults, &mut recovered);
+        for key in defaults.as_object().unwrap().keys() {
+            assert!(merged.get(key).is_some(), "合并结果必须包含默认键 {}", key);
+        }
+        assert_eq!(merged.as_object().unwrap().len(), defaults.as_object().unwrap().len() + 0);
+    }
+
+    // ---------- string_format_prefix ----------
+
+    #[test]
+    fn prefix_sanitizer_keeps_alnum_underscore_dash() {
+        assert_eq!(string_format_prefix("photo"), "photo");
+        assert_eq!(string_format_prefix("my_photo-01"), "my_photo-01");
+        assert_eq!(string_format_prefix("A1_b-2"), "A1_b-2");
+    }
+
+    #[test]
+    fn prefix_sanitizer_strips_everything_else() {
+        assert_eq!(string_format_prefix("my photo!/2024"), "myphoto2024");
+        assert_eq!(string_format_prefix("../../etc/passwd"), "etcpasswd");
+        assert_eq!(string_format_prefix("a b\tc"), "abc");
+    }
+
+    #[test]
+    fn prefix_sanitizer_falls_back_to_photo() {
+        assert_eq!(string_format_prefix(""), "photo");
+        assert_eq!(string_format_prefix("!!!"), "photo");
+        assert_eq!(string_format_prefix("../.."), "photo");
+        assert_eq!(string_format_prefix("///"), "photo");
+    }
+
+    #[test]
+    fn prefix_sanitizer_keeps_unicode_alnum() {
+        // Rust 的 is_alphanumeric 对 CJK 同样为真
+        assert_eq!(string_format_prefix("照片1"), "照片1");
+    }
+
+    // ---------- config_apply_settings_to_defaults ----------
+
+    #[test]
+    fn apply_settings_overlays_without_type_check() {
+        let defaults = config_fetch_default();
+        let settings = json!({ "language": "ko-KR", "cameraWidth": "not-a-number" });
+        let merged = config_apply_settings_to_defaults(&defaults, &settings);
+        assert_eq!(merged["language"], "ko-KR");
+        assert_eq!(merged["cameraWidth"], "not-a-number", "紧急恢复路径不做类型校验");
+        assert_eq!(merged["theme"], "com.viewstage.theme.simplify");
+    }
+
+    #[test]
+    fn apply_settings_adds_new_keys() {
+        let defaults = config_fetch_default();
+        let merged = config_apply_settings_to_defaults(&defaults, &json!({ "telemetryEnabled": false }));
+        assert_eq!(merged["telemetryEnabled"], false);
+    }
+
+    #[test]
+    fn apply_settings_handles_non_object() {
+        let defaults = config_fetch_default();
+        let merged = config_apply_settings_to_defaults(&defaults, &json!("garbage"));
+        assert_eq!(merged, defaults);
+        let merged2 = config_apply_settings_to_defaults(&defaults, &json!(null));
+        assert_eq!(merged2, defaults);
+    }
+
+    // ---------- write_atomic ----------
+
+    #[test]
+    fn write_atomic_creates_file_and_leaves_no_temp() {
+        let dir = std::env::temp_dir().join(format!("vst_test_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let final_path = dir.join("config.json");
+        let temp_path = final_path.with_extension("json.tmp");
+        let value = json!({ "a": 1, "b": [1, 2, 3] });
+
+        write_atomic(&temp_path, &final_path, &value).unwrap();
+
+        assert!(final_path.exists());
+        assert!(!temp_path.exists(), "临时文件必须被 rename 移走");
+        let content = std::fs::read_to_string(&final_path).unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&content).unwrap();
+        assert_eq!(parsed, value);
+        // 美化输出（缩进）
+        assert!(content.contains("\n  "));
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn write_atomic_overwrites_existing() {
+        let dir = std::env::temp_dir().join(format!("vst_test_ow_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let final_path = dir.join("config.json");
+        let temp_path = final_path.with_extension("json.tmp");
+
+        write_atomic(&temp_path, &final_path, &json!({ "v": 1 })).unwrap();
+        write_atomic(&temp_path, &final_path, &json!({ "v": 2 })).unwrap();
+
+        let content: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&final_path).unwrap()).unwrap();
+        assert_eq!(content["v"], 2);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn write_atomic_reports_error_when_temp_dir_missing() {
+        let dir = std::env::temp_dir().join(format!("vst_test_missing_{}", std::process::id()));
+        std::fs::remove_dir_all(&dir).ok();
+        let final_path = dir.join("config.json");
+        let temp_path = final_path.with_extension("json.tmp");
+        let result = write_atomic(&temp_path, &final_path, &json!({ "a": 1 }));
+        assert!(result.is_err());
+    }
+
+    // ---------- config_backup_corrupted ----------
+
+    #[test]
+    fn backup_corrupted_copies_with_timestamped_name() {
+        let dir = std::env::temp_dir().join(format!("vst_test_bak_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let config_path = dir.join("config.json");
+        std::fs::write(&config_path, "{ broken json").unwrap();
+
+        config_backup_corrupted(&config_path);
+
+        let backups: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().to_string())
+            .filter(|n| n.starts_with("config.json.corrupted_"))
+            .collect();
+        assert_eq!(backups.len(), 1);
+        let backup_content = std::fs::read_to_string(dir.join(&backups[0])).unwrap();
+        assert_eq!(backup_content, "{ broken json");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+}
