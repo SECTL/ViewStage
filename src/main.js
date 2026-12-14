@@ -111,13 +111,36 @@ async function main_wgpu_render_all() {
         canvasX: state.canvasX,
         canvasY: state.canvasY,
         scale: state.scale,
-        dpr: DRAW_CONFIG.dpr,
+        // 不传 dpr：由接入层按 calc_annotation_dpr(scale) 动态推导，
+        // 与瓦片路径 update_visible_tile_dpr 同语义，并保证 sync_view 判定一致
     });
     if (!ok && layer.failed) {
         // 已自动回退 canvas2d：解除瓦片旁路，交回原渲染路径
         wgpuBypassTiles = false;
     }
     return ok;
+}
+
+/**
+ * 缩放/平移收尾时同步 WebGPU 批注层视图。
+ * 语义与 update_visible_tile_dpr(scale) 对齐：仅当推导出的 DPR/尺寸变化才
+ * 触发全量重绘，未变化时零开销（画布内容由 CSS transform 跟随）。
+ * flag 关闭或已回退 Canvas2D 时为空路径。
+ * @returns {boolean} 是否由接入层处理
+ */
+function main_wgpu_sync_view() {
+    if (wgpuBypassTiles !== true || !wgpuAnnotation) return false;
+    try {
+        return wgpuAnnotation.sync_view({
+            canvasX: state.canvasX,
+            canvasY: state.canvasY,
+            scale: state.scale,
+        });
+    } catch (err) {
+        console.warn('[wgpu] sync_view 异常，回退 Canvas2D：', err);
+        main_wgpu_fallback_to_canvas2d();
+        return false;
+    }
 }
 
 
@@ -142,6 +165,8 @@ function main_set_zooming() {
             if (window.batchDrawManager) {
                 window.batchDrawManager.update_overlay_dpr(state.scale);
             }
+            // WebGPU 接管批注层时同步视图（DPR 变化才重绘，未变化零开销）
+            main_wgpu_sync_view();
         };
         if (window.requestIdleCallback) {
             window.requestIdleCallback(doTileUpdate, { timeout: 500 });
@@ -2711,7 +2736,9 @@ function main_update_canvas_transform_smooth(targetX, targetY, targetScale, dura
     if (window.batchDrawManager) {
         window.batchDrawManager.update_overlay_dpr(state.scale);
     }
-    
+    // WebGPU 接管批注层时同步视图（与瓦片 DPR 更新同点触发）
+    main_wgpu_sync_view();
+
     currentAnimationId = setTimeout(() => {
         currentAnimationId = null;
         dom.canvasWrapper.classList.remove('smooth-transform');
