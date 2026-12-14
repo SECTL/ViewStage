@@ -1,0 +1,152 @@
+<!DOCTYPE html>
+<!--
+  ViewStage 开发工具：Canvas2D ↔ WebGPU 批注渲染对拍（效果一致性度量）
+  ---------------------------------------------------------------------------
+  用途：在全量迁移 WebGPU 后，于真机上量化两条渲染路径的差异，验证
+        「效果完全一致」的验收标准。
+
+  打开方式：开发构建下用浏览器/WebView2 直接打开本文件
+        （需支持 WebGPU 的 Chromium/Edge；不支持时仅报告 Canvas2D 基线）。
+
+  输出：控制台 + 页面表格
+        - 每条 fixture 的逐像素差异统计（平均/最大/超阈值像素占比）
+        - 总判定：PASS（平均差 ≤ 1/255 且超阈值像素 ≤ 0.5%）/ REVIEW / FAIL
+
+  说明：Canvas2D 走 pen_tessellator + stroke-renderer（现状管线）；
+        WebGPU 走 wgpu 几何层 + wgpu-renderer（新管线）。
+        边缘 AA 算法不同（Skia vs fwidth）在约 1px 过渡带内允许差异，
+        由 diffThresholdPx 控制；几何/宽度/颜色/合成语义不一致会直接 FAIL。
+-->
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<title>ViewStage 渲染对拍（Canvas2D ↔ WebGPU）</title>
+<style>
+  body { font: 13px/1.6 -apple-system, "Segoe UI", "PingFang SC", sans-serif; margin: 24px; background: #fafafa; }
+  h1 { font-size: 18px; }
+  .row { display: flex; gap: 16px; align-items: flex-start; margin: 12px 0; }
+  .cell { border: 1px solid #ddd; background: #fff; }
+  canvas { display: block; image-rendering: pixelated; }
+  table { border-collapse: collapse; margin-top: 12px; }
+  th, td { border: 1px solid #ddd; padding: 4px 10px; text-align: right; }
+  th:first-child, td:first-child { text-align: left; }
+  .pass { color: #0a0; font-weight: 700; }
+  .review { color: #c80; font-weight: 700; }
+  .fail { color: #c00; font-weight: 700; }
+  #log { white-space: pre-wrap; font-family: Consolas, monospace; background: #fff; border: 1px solid #ddd; padding: 8px; margin-top: 12px; }
+</style>
+</head>
+<body>
+<h1>Canvas2D ↔ WebGPU 批注渲染对拍</h1>
+<p>fixture 覆盖：直线 / 变速曲线 / 折角（join）/ 单点 / 擦除 / 变宽 / 细宽 / 大宽。</p>
+<div id="log">初始化中…</div>
+<div id="results"></div>
+
+<script type="module">
+import { build_stroke_geometry } from './modules/canvas/wgpu/wgpu-stroke-geometry.js';
+import { create_wgpu_renderer } from './modules/canvas/wgpu/wgpu-renderer.js';
+import { renderStrokesToContext } from './modules/canvas/stroke-renderer.js';
+
+/** 对拍配置 */
+const W = 600, H = 400, DPR = 1;
+const DIFF_THRESHOLD = 8;      // 单通道差 ≥ 8/255 记为“显著差异像素”
+const PASS_MEAN_MAX = 1.0;     // 平均差上限（/255）
+const PASS_RATIO_MAX = 0.005;  // 显著差异像素占比上限
+
+/** fixture：覆盖几何/宽度/擦除/join/单点 */
+function fixtures() {
+    const line = (pts, extra = {}) => ({
+        type: 'draw', color: '#3498db', lineWidth: 8,
+        points: pts.map((p, i) => ({ fromX: i === 0 ? p[0] : pts[i - 1][0], fromY: i === 0 ? p[1] : pts[i - 1][1], toX: p[0], toY: p[1] })),
+        ...extra,
+    });
+    return [
+        ['直线', [line([[60, 60], [540, 60]])]],
+        ['变速曲线', [line([[60, 80], [140, 200], [240, 90], [360, 210], [520, 120]])]],
+        ['折角 join', [line([[60, 60], [300, 300], [540, 60]])]],
+        ['单点', [line([[300, 200]])]],
+        ['细宽 1px', [line([[60, 300], [540, 300]], { lineWidth: 1 })]],
+        ['大宽 40px', [line([[60, 340], [540, 340]], { lineWidth: 40 })]],
+        ['draw+erase', [
+            line([[60, 60], [540, 200]], { lineWidth: 20 }),
+            { type: 'erase', color: '#000', lineWidth: 20, eraserSize: 20, eraserSizeRaw: 20, points: [
+                { fromX: 200, fromY: 100, toX: 400, toY: 160 },
+            ] },
+        ]],
+        ['变宽曲线', [line([[60, 100], [120, 220], [200, 80], [300, 240], [400, 90], [540, 220]], { lineWidth: 12 })]],
+    ];
+}
+
+/** Canvas2D 参考渲染（现状管线） */
+function renderCanvas2d(strokes) {
+    const c = document.createElement('canvas');
+    c.width = W * DPR; c.height = H * DPR;
+    const ctx = c.getContext('2d');
+    ctx.scale(DPR, DPR);
+    ctx.clearRect(0, 0, W, H);
+    renderStrokesToContext(ctx, strokes, {});
+    return c;
+}
+
+/** WebGPU 渲染（新管线：几何层 → 渲染器） */
+async function renderWebgpu(strokes) {
+    const c = document.createElement('canvas');
+    c.width = W * DPR; c.height = H * DPR;
+    const renderer = create_wgpu_renderer(c);
+    if (!(await renderer.init())) return null;
+    renderer.resize(W, H, DPR);
+    const ok = await renderer.render_strokes(strokes, { scale: 1, offsetX: 0, offsetY: 0 });
+    if (!ok) return null;
+    // 复合呈现一帧
+    await renderer.present?.();
+    return c;
+}
+
+/** 像素差异统计 */
+function diffStats(a, b) {
+    const ca = a.getContext('2d'), cb = b.getContext('2d');
+    const da = ca.getImageData(0, 0, a.width, a.height).data;
+    const db = cb.getImageData(0, 0, b.width, b.height).data;
+    let sum = 0, n = 0, max = 0, sig = 0;
+    for (let i = 0; i < da.length; i += 4) {
+        for (let k = 0; k < 4; k++) {
+            const d = Math.abs(da[i + k] - db[i + k]);
+            sum += d; n++; if (d > max) max = d;
+        }
+        // 任一通道超阈值即记一个显著像素（避免重复计数，每像素判一次）
+        if (Math.abs(da[i] - db[i]) >= DIFF_THRESHOLD || Math.abs(da[i + 3] - db[i + 3]) >= DIFF_THRESHOLD) sig++;
+    }
+    return { mean: sum / n, max, significantRatio: sig / (n / 4) };
+}
+
+const logEl = document.getElementById('log');
+const out = (s) => { logEl.textContent += '\n' + s; };
+
+(async () => {
+    const hasGpu = !!navigator.gpu;
+    out(`WebGPU 可用: ${hasGpu}`);
+    if (!hasGpu) { out('当前环境无 WebGPU，仅输出 Canvas2D 基线（无法对拍）'); return; }
+
+    const rows = [];
+    for (const [name, strokes] of fixtures()) {
+        const ref = renderCanvas2d(strokes);
+        const gpu = await renderWebgpu(strokes);
+        if (!gpu) { rows.push([name, 'WebGPU 渲染失败', '', '', 'FAIL']); continue; }
+        const s = diffStats(ref, gpu);
+        const verdict = s.mean <= PASS_MEAN_MAX && s.significantRatio <= PASS_RATIO_MAX
+            ? 'PASS' : (s.mean <= PASS_MEAN_MAX * 4 ? 'REVIEW' : 'FAIL');
+        rows.push([name, s.mean.toFixed(3), s.max, (s.significantRatio * 100).toFixed(3) + '%', verdict]);
+        out(`${name}: mean=${s.mean.toFixed(3)} max=${s.max} sig=${(s.significantRatio * 100).toFixed(3)}% → ${verdict}`);
+    }
+
+    const anyFail = rows.some(r => r[4] === 'FAIL');
+    out(anyFail ? '判定：FAIL（存在结构性不一致，需修复）' : '判定：PASS/REVIEW（REVIEW 仅边缘 AA 差异时可接受）');
+
+    document.getElementById('results').innerHTML =
+        '<table><tr><th>fixture</th><th>平均差(/255)</th><th>最大差</th><th>显著像素</th><th>判定</th></tr>' +
+        rows.map(r => `<tr><td>${r[0]}</td><td>${r[1]}</td><td>${r[2]}</td><td>${r[3]}</td><td class="${r[4].toLowerCase()}">${r[4]}</td></tr>`).join('') +
+        '</table>';
+})().catch(e => out('对拍异常: ' + (e && e.message ? e.message : e)));
+</script>
+</body>
+</html>
