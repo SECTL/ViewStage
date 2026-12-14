@@ -1,6 +1,34 @@
+/**
+ * 历史压缩器 —— 把可压缩笔画烘进底图（快照命令）
+ *
+ * 压缩子集位图的两条路径（语义决策，2026-12-14 全量迁移·导出项）：
+ *  - draw-only 子集 + 活体批注层在 WebGPU：走调度器 export_image → wgpu-renderer
+ *    一次性 GPU 读回（透明底、目标物理尺寸），PNG 叠到「已含底图」的离屏画布之上；
+ *  - 其余情况（子集含 erase / Canvas2D 回退后端 / GPU 读回或图片解码失败）：
+ *    继续走旧算法 renderStrokesToContext 栅格化，逐字保留。
+ *
+ * 为什么含 erase 的子集不走 GPU 一次性读回：压缩快照会成为新的 baseImageURL，
+ * 「已擦掉底图」的洞必须烘进去，否则撤销恢复时底图会被补回（数据丢失）。Canvas2D
+ * 旧语义是「子集画在已含底图的画布上」——erase 段 destination-out 会擦到底图；
+ * 而 GPU 一次性路径是透明底，erase 无对象可擦（把读回 PNG 叠到底图上也同样擦不掉
+ * 底图），两者语义不等价。draw-only 子集无此问题（只有 source-over）。
+ * 另外，Canvas2D 回退后端上也保持旧算法：调度器的 Canvas2D 导出助手不透传
+ * penManager，而 DRAW_CONFIG.penEffectMode 默认 'limited'（笔锋参与栅格化），
+ * 默认后端上的子集因此也必须走旧路径才能逐字不变。
+ */
 import { renderStrokesToContext } from './stroke-renderer.js';
 
 let _compactIdleId = null;
+
+/** data URL → HTMLImageElement（GPU 读回层叠放用）；解码失败 resolve(null) 回落旧算法 */
+function load_image(src) {
+    return new Promise((resolve) => {
+        const img = new Image();
+        img.onload = () => resolve(img);
+        img.onerror = () => resolve(null);
+        img.src = src;
+    });
+}
 
 /**
  * 创建历史压缩器
@@ -9,6 +37,10 @@ let _compactIdleId = null;
  * @param {Function} deps.cloneStrokeDeep
  * @param {Function} deps.fetchOffscreenCanvas
  * @param {Function} deps.releaseOffscreenCanvas
+ * @param {Function} deps.exportCompactImage - (opts:{strokes,width,height}) => Promise<string|null>
+ *        压缩子集位图导出（渲染后端调度器 export_image；WebGPU 接管 = GPU 读回）
+ * @param {Function} deps.wgpuBypassesTiles - () => boolean 活体批注层是否在 WebGPU 上
+ *        （未决策 / 已回退均为 false → 走旧算法，与主窗口 bypass 判定同一范式）
  * @param {Function} deps.renderAllStrokes
  * @param {Function} deps.loadBaseImage
  * @param {Function} deps.safeScaleFn
@@ -82,10 +114,17 @@ export function createHistoryCompactor(deps) {
                 tempCtx.drawImage(state.baseImageObj, 0, 0, DRAW_CONFIG.canvasW, DRAW_CONFIG.canvasH);
             }
 
-            await renderStrokesToContext(tempCtx, strokesToCompact, {
-                renderScale: deps.safeScaleFn(),
-                penManager: deps.penManager()
-            });
+            // draw-only 子集 + 活体层在 WebGPU → GPU 一次性读回（透明底无擦除语义问题）；
+            // 其余情况回落下方旧算法（erase 段 destination-out 才能擦到底图，见头部注释）
+            const hasEraseStroke = strokesToCompact.some(s => s && s.type === 'erase');
+            let layerImageURL = null;
+            if (!hasEraseStroke && deps.wgpuBypassesTiles()) {
+                layerImageURL = await deps.exportCompactImage({
+                    strokes: strokesToCompact,
+                    width: offscreen.canvas.width,
+                    height: offscreen.canvas.height,
+                });
+            }
 
             if (loadId !== state.baseImageLoadId) {
                 deps.releaseOffscreenCanvas(offscreen);
@@ -95,6 +134,16 @@ export function createHistoryCompactor(deps) {
                 console.log('压缩快照已过期,取消操作');
                 deps.releaseOffscreenCanvas(offscreen);
                 return;
+            }
+
+            const layer = layerImageURL ? await load_image(layerImageURL) : null;
+            if (layer) {
+                tempCtx.drawImage(layer, 0, 0, DRAW_CONFIG.canvasW, DRAW_CONFIG.canvasH);
+            } else {
+                await renderStrokesToContext(tempCtx, strokesToCompact, {
+                    renderScale: deps.safeScaleFn(),
+                    penManager: deps.penManager()
+                });
             }
 
             const afterImageURL = offscreen.canvas.toDataURL('image/png');

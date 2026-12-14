@@ -25,6 +25,7 @@ import { CameraManager } from './modules/camera/camera.js'; // camera_format_blo
 import { resetContextState } from './modules/canvas/context-state.js'; // updateContextState 包装器已死，随其移除导入
 import { renderStrokesToContext, getPenEffectMode } from './modules/canvas/stroke-renderer.js';
 import { create_render_backend_scheduler } from './modules/canvas/render-backend/index.js'; // 渲染后端调度（Canvas2D / WebGPU 隔离层）
+import { create_webgpu_backend } from './modules/canvas/render-backend/webgpu-backend.js'; // 导出 GPU 读回注入（包一层工厂加 readbackPng）
 import { createHistoryCompactor } from './modules/canvas/history-compactor.js';
 import { create_auto_update_controller } from './modules/update/auto-update.js';
 
@@ -49,6 +50,9 @@ let renderBackend = null;           // 渲染后端调度器（lazy 创建）
  * 惰性创建/复用渲染后端调度器。
  * 注入的钩子保持旧算法所有权：瓦片表面与绘制仍由 main.js / tile-renderer 负责，
  * 调度器只做后端层的策略与调用编排，不持有任何绘制状态。
+ * 导出 GPU 读回注入点（全量迁移·导出项）：调度器本身没有 readbackPng 选项，这里
+ * 包一层 WebGPU 后端工厂把它加进去——readbackPng（GPU 一次性读回）优先于调度器
+ * 装配的 Canvas2D 旧算法助手，读回失败自动回落且不置后端 failed（不影响渲染路径）。
  * @returns {Object} 调度器句柄
  */
 function main_get_render_backend() {
@@ -68,6 +72,10 @@ function main_get_render_backend() {
                 },
                 onFallback: () => main_repair_tiles_after_fallback(),
             },
+            createWebgpuBackend: (opts) => create_webgpu_backend({
+                ...opts,
+                readbackPng: (rbOpts) => main_readback_annotation_png(rbOpts),
+            }),
         });
     }
     return renderBackend;
@@ -1068,6 +1076,11 @@ const historyCompactor = createHistoryCompactor({
     cloneStrokeDeep: (strokes) => main_main_stroke_clone_deep(strokes),
     fetchOffscreenCanvas: () => main_fetch_offscreen_canvas(),
     releaseOffscreenCanvas: (c) => main_release_offscreen_canvas(c),
+    // 压缩子集位图导出：走渲染后端调度器（WebGPU 接管 = GPU 一次性读回；其余 /
+    // draw-only 之外的子集由压缩器自行回落旧算法，见 history-compactor.js 头部注释）
+    exportCompactImage: (opts) => main_get_render_backend().export_image(opts),
+    // 活体批注层是否在 WebGPU 上（导出与活体表层同后端，语义才一致）
+    wgpuBypassesTiles: () => main_wgpu_bypasses_tiles(),
     renderAllStrokes: (bounds) => main_render_all_strokes(bounds),
     loadBaseImage: (url) => main_load_base_image(url),
     safeScaleFn: main_fetch_safe_scale,
@@ -3183,6 +3196,195 @@ function main_load_base_image(url) {
     img.src = url;
 }
 
+// ===== 导出 GPU 读回（拍照合成 / 历史压缩，2026-12-14 全量迁移·导出项） =====
+// WebGPU 接管批注层时瓦片被 bypass（无内容）：导出改由 wgpu-renderer 的 GPU 读回
+// 产出批注位图。读回渲染器与交互表面**完全隔离**：
+//  - headless：只用一根画布桩满足 create_wgpu_renderer 的 getContext 契约——一次性
+//    读回路径只碰 device 自建的纹理 / buffer，绝不 configure 任何真实画布上下文
+//    （与活体表面零共享，不可能出现「双 renderer 配置同一 canvas context」的冲突）；
+//  - 懒创建 + 会话复用：首次导出才动态 import wgpu-renderer.js（Canvas2D 回退路径
+//    因此零 wgpu 模块加载，与调度器接入层同策略）；
+//  - 一次性路径（opts.strokes 为数组）自行离屏渲染：透明底、任意目标尺寸；累积纹理
+//    读回（无 strokes）在本渲染器上恒为空，直接返回 null 交调度器回落旧算法助手。
+// ---------- 拍照合成/历史压缩导出 GPU 读回 ---------- 开始
+/** wgpu-renderer 模块的动态 import（Canvas2D 路径零加载；抽取测试可直接求值本块） */
+const importWgpuRenderer = () => import('./modules/canvas/wgpu/wgpu-renderer.js');
+
+let exportReadbackRenderer = null;   // 读回渲染器（headless，懒创建，会话复用）
+
+/** 读回渲染器的画布桩：只满足 create_wgpu_renderer 的 getContext 契约 */
+function main_create_export_canvas_stub() {
+    return {
+        width: 0,
+        height: 0,
+        getContext: () => ({ configure() {}, unconfigure() {} }),
+    };
+}
+
+/**
+ * 导出用的几何 / 视图选项。几何项与 wgpu-integration.geometry_options 同源（同一份
+ * DRAW_CONFIG）；视图缩放 / 偏移恒为 0 —— 与 Canvas2D 拍照 / 压缩「画布坐标 →
+ * 离屏物理像素」的语义一致（瓦片与 imageElement 都在画布坐标上合成，不含
+ * canvasWrapper 的 CSS transform）。
+ * @returns {Object} renderOptions（lineCap/lineJoin 由渲染器默认圆头补全）
+ */
+function main_fetch_export_render_options() {
+    const cfg = DRAW_CONFIG;
+    return {
+        penEffectMode: cfg.penEffectMode,
+        penMinWidthRatio: cfg.penMinWidthRatio,
+        penWidth: cfg.penWidth,
+        eraserSize: cfg.eraserSize,
+        penColor: cfg.penColor,
+        scale: 1,
+        offsetX: 0,
+        offsetY: 0,
+    };
+}
+
+/** 懒创建读回渲染器（navigator.gpu 缺失 → null，由调用方回落旧算法） */
+async function main_get_export_readback_renderer() {
+    if (exportReadbackRenderer && !exportReadbackRenderer.destroyed) return exportReadbackRenderer;
+    const { create_wgpu_renderer } = await importWgpuRenderer();
+    const renderer = create_wgpu_renderer(main_create_export_canvas_stub());
+    if (!renderer || renderer.available === false) return null;
+    exportReadbackRenderer = renderer;
+    return renderer;
+}
+
+/**
+ * 注入给 WebGPU 后端的 GPU 读回助手（调度器创建处注入，优先于旧算法助手）。
+ * 一次性离屏渲染 opts.strokes → PNG data URL；读回渲染器的 dpr 按目标物理尺寸
+ * （width / canvasW）重算，笔画粗细与 Canvas2D 离屏栅格化同比例。
+ * @param {Object} [opts] - { strokes, width, height, renderOptions }
+ * @returns {Promise<string|null>} PNG data URL；无 strokes / 设备不可用 → null
+ *          （由 webgpu-backend.export_image 回落旧算法栅格化助手）
+ */
+async function main_readback_annotation_png(opts = {}) {
+    if (!Array.isArray(opts.strokes)) return null;   // 累积纹理读回：headless 渲染器无内容
+    const cfg = DRAW_CONFIG;
+    const canvasW = Math.max(1, Number(cfg.canvasW) || 1);
+    const canvasH = Math.max(1, Number(cfg.canvasH) || 1);
+    const width = (Number.isFinite(opts.width) && opts.width >= 1)
+        ? Math.floor(opts.width) : canvasW * (Number(cfg.dpr) || 1);
+    const height = (Number.isFinite(opts.height) && opts.height >= 1)
+        ? Math.floor(opts.height) : canvasH * (Number(cfg.dpr) || 1);
+    const renderer = await main_get_export_readback_renderer();
+    if (!renderer) return null;
+    renderer.resize(canvasW, canvasH, width / canvasW);   // uniform.dpr_scale.x = 目标 dpr
+    const renderOptions = Object.assign(
+        main_fetch_export_render_options(), opts.renderOptions || {});
+    return renderer.readback_png({ strokes: opts.strokes, width, height, renderOptions });
+}
+
+/**
+ * 把笔画历史按「连续同类型」切分为 run（与 wgpu-integration.split_stroke_runs 同语义；
+ * 本地副本避免 main.js 静态引入 wgpu 模块，保住 Canvas2D 路径零加载）。
+ * @param {Array<Object>} strokes
+ * @returns {Array<{kind:'draw'|'erase', strokes:Array<Object>}>}
+ */
+function main_split_export_runs(strokes) {
+    const runs = [];
+    if (!Array.isArray(strokes)) return runs;
+    let current = null;
+    for (const stroke of strokes) {
+        if (!stroke || typeof stroke !== 'object') continue;
+        const kind = stroke.type === 'erase' ? 'erase' : 'draw';
+        if (!current || current.kind !== kind) {
+            current = { kind, strokes: [] };
+            runs.push(current);
+        }
+        current.strokes.push(stroke);
+    }
+    return runs;
+}
+
+/** data URL → HTMLImageElement（导出 PNG 叠放用）；解码失败 resolve(null) 交调用方回落 */
+function main_load_image_for_export(src) {
+    return new Promise((resolve) => {
+        const img = new Image();
+        img.onload = () => resolve(img);
+        img.onerror = () => resolve(null);
+        img.src = src;
+    });
+}
+
+/**
+ * 把批注层合成进拍照离屏画布（mergedCtx 里已有底色 / 图片）。
+ * 批注层单独合成在一张**透明**离屏画布上——与瓦片语义一致：erase 段 destination-out
+ * 只擦笔迹、不擦底图（瓦片本身就是透明层，叠在图片之上），完成后整张 source-over
+ * 叠进 mergedCtx。逐 run 合成，draw 段与 erase 段的语义分派：
+ *  - draw 段：走调度器 export_image（WebGPU 接管 = GPU 一次性读回；Canvas2D 后端 /
+ *    读回失败 = 旧算法栅格化助手），PNG 以 source-over 叠放；
+ *  - erase 段：旧算法栅格化直接落透明层（destination-out 擦掉已叠上的笔迹）——GPU
+ *    一次性路径是透明底、erase 无对象可擦，两者语义不等价；逐 run 保序也顺带修复了
+ *    「一次性路径先画全部 draw 再统一擦」在交错历史下的错序。
+ * 收尾恢复 source-over（ctx 来自离屏画布池，不得把 destination-out 泄漏给下一位）。
+ * @param {CanvasRenderingContext2D} mergedCtx - 拍照离屏上下文（已有底色 / 图片）
+ * @param {Array<Object>} strokes - 笔画历史
+ * @returns {Promise<boolean>} 是否合成了任何内容
+ */
+async function main_compose_annotation_strokes(mergedCtx, strokes) {
+    const runs = main_split_export_runs(strokes);
+    if (runs.length === 0) return false;
+    const W = DRAW_CONFIG.canvasW;
+    const H = DRAW_CONFIG.canvasH;
+    const layer = main_fetch_offscreen_canvas();
+    const ctx = layer.ctx;
+    ctx.clearRect(0, 0, W, H);   // 池复用可能带残影；且后续靠 alpha 决定「叠在哪里」
+    let composed = false;
+    for (const run of runs) {
+        if (run.kind === 'erase') {
+            // erase 段：destination-out 擦掉本层已叠上的笔迹（笔锋不参与擦除笔画）
+            await renderStrokesToContext(ctx, run.strokes, { penManager: realPenManager });
+            composed = true;
+            continue;
+        }
+        let url = null;
+        try {
+            url = await main_get_render_backend().export_image({
+                strokes: run.strokes,
+                width: layer.canvas.width,
+                height: layer.canvas.height,
+                renderOptions: main_fetch_export_render_options(),
+            });
+        } catch (err) { url = null; }
+        const img = url ? await main_load_image_for_export(url) : null;
+        if (img) {
+            ctx.globalCompositeOperation = 'source-over';   // 上一段可能是 erase
+            ctx.drawImage(img, 0, 0, W, H);
+        } else {
+            await renderStrokesToContext(ctx, run.strokes, { penManager: realPenManager });
+        }
+        composed = true;
+    }
+    ctx.globalCompositeOperation = 'source-over';   // 离屏画布池复用：还原合成模式
+    if (composed) {
+        mergedCtx.globalCompositeOperation = 'source-over';
+        mergedCtx.drawImage(layer.canvas, 0, 0, W, H);
+    }
+    main_release_offscreen_canvas(layer);
+    return composed;
+}
+
+/** 瓦片合成（拍照 Canvas2D 路径；循环体逐字保留自原 main_save_merged_canvas） */
+function main_compose_tiles_to_context(ctx) {
+    const tr = window.tileRenderer;
+    if (!tr) return;
+    for (const info of tr.tileInfos) {
+        if (info.canvas) {
+            ctx.drawImage(
+                info.canvas,
+                0, 0,
+                info.canvas.width, info.canvas.height,
+                info.rect.x, info.rect.y,
+                info.rect.width, info.rect.height
+            );
+        }
+    }
+}
+// ---------- 拍照合成/历史压缩导出 GPU 读回 ---------- 结束
+
 // 拍照/切换回摄像头/保存画布截图
 function main_save_photo() {
     if (state.isCameraOpen) {
@@ -3222,45 +3424,39 @@ function main_save_photo() {
     }
 
     // 无摄像头/图片/文档源时：保存画布截图
-    main_save_merged_canvas();
+    main_save_merged_canvas().catch((err) => console.error('保存画布截图失败:', err));
 }
 
-function main_save_merged_canvas() {
+async function main_save_merged_canvas() {
     console.log('执行拍照功能');
     const offscreen = main_fetch_offscreen_canvas();
     const mergedCtx = offscreen.ctx;
-    
+
     mergedCtx.fillStyle = '#3a3a3a';
     mergedCtx.fillRect(0, 0, DRAW_CONFIG.canvasW, DRAW_CONFIG.canvasH);
-    
+
     if (dom.imageElement.src) {
-        mergedCtx.drawImage(dom.imageElement, 
-            parseFloat(dom.imageElement.style.left) || 0, 
-            parseFloat(dom.imageElement.style.top) || 0, 
-            parseFloat(dom.imageElement.style.width) || DRAW_CONFIG.canvasW, 
+        mergedCtx.drawImage(dom.imageElement,
+            parseFloat(dom.imageElement.style.left) || 0,
+            parseFloat(dom.imageElement.style.top) || 0,
+            parseFloat(dom.imageElement.style.width) || DRAW_CONFIG.canvasW,
             parseFloat(dom.imageElement.style.height) || DRAW_CONFIG.canvasH
         );
     }
-    const tr = window.tileRenderer;
-    if (tr) {
-        for (const info of tr.tileInfos) {
-            if (info.canvas) {
-                mergedCtx.drawImage(
-                    info.canvas,
-                    0, 0,
-                    info.canvas.width, info.canvas.height,
-                    info.rect.x, info.rect.y,
-                    info.rect.width, info.rect.height
-                );
-            }
-        }
+    if (main_wgpu_bypasses_tiles()) {
+        // WebGPU 接管：瓦片无内容（bypass），批注层改走 GPU 读回合成
+        // （draw 段 GPU 一次性读回 / erase 段旧算法 destination-out，见上方区块注释）
+        await main_compose_annotation_strokes(mergedCtx, state.strokeHistory);
+    } else {
+        // Canvas2D 路径：瓦片合成，与改造前逐字一致
+        main_compose_tiles_to_context(mergedCtx);
     }
-    
+
     const link = document.createElement('a');
     link.download = `photo_${Date.now()}.png`;
     link.href = offscreen.canvas.toDataURL('image/png');
     link.click();
-    
+
     main_release_offscreen_canvas(offscreen);
 }
 
