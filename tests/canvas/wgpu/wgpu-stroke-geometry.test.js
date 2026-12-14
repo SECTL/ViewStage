@@ -3,6 +3,10 @@
  *
  * 几何层为零依赖纯函数：可在 Node 直接调用；与现有实现的对拍通过
  * browser-prelude + pen_tessellator 副作用 import 完成。
+ *
+ * R1（性能）：round join 扇形对近平直顶点按「外楔形扇区面积 sweep·r²/2 <
+ * JOIN_MIN_GAP_AREA(0.01px²)」跳过（缺口深度 ≤ r·sin(sweep/2) ≪ 1px AA），
+ * 见文件末尾「R1 — 近平直顶点跳过 join 扇形」一节。
  */
 import { test, describe, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
@@ -1288,5 +1292,233 @@ describe('選項貫通 — 几何层入参語義（严格 === \'round\' 才触�
         assert.equal(fl.sampleCount, k4.sampleCount, '小数 floor 到 4');
         const str = build_stroke_geometry([stroke], { lineCap: 'round', capSegments: '4' }).draw;
         assert.equal(str.sampleCount, k4.sampleCount, '字符串数字可用');
+    });
+});
+
+// ==================== R1 — 近平直顶点跳过 join 扇形（JOIN_MIN_GAP_AREA） ====================
+
+/** 切线（中心差分，与 _tangent_at 同算法）→ 单位法线（perp） */
+const _joinTangent = (points, i) => {
+    const n = points.length;
+    let dx, dy;
+    if (n < 2) return { x: 1, y: 0 };
+    if (i === 0) { dx = points[1].x - points[0].x; dy = points[1].y - points[0].y; }
+    else if (i === n - 1) { dx = points[i].x - points[i - 1].x; dy = points[i].y - points[i - 1].y; }
+    else { dx = points[i + 1].x - points[i - 1].x; dy = points[i + 1].y - points[i - 1].y; }
+    const l2 = dx * dx + dy * dy;
+    if (!Number.isFinite(l2) || l2 < 1e-12) return { x: 1, y: 0 };
+    const inv = 1 / Math.sqrt(l2);
+    return { x: dx * inv, y: dy * inv };
+};
+/** 法线旋转有向角（(-π, π]） */
+const _normalTurn = (a, b) => Math.atan2(a.x * b.y - a.y * b.x, a.x * b.x + a.y * b.y);
+
+/**
+ * 每个内部采样点的外侧扫掠角 sweep 与扇区面积（与实现同公式：sweep·r²/2）。
+ * 测试用：证明某 fixture 的顶点全在阈值下/上，使采样数断言自证。
+ */
+function joinSweeps(points) {
+    const n = points.length;
+    const out = [];
+    for (let i = 1; i < n - 1; i++) {
+        const n0 = { x: -_joinTangent(points, i - 1).y, y: _joinTangent(points, i - 1).x };
+        const n1 = { x: -_joinTangent(points, i).y, y: _joinTangent(points, i).x };
+        const n2 = { x: -_joinTangent(points, i + 1).y, y: _joinTangent(points, i + 1).x };
+        const sweep = Math.abs(_normalTurn(n0, n1)) + Math.abs(_normalTurn(n1, n2));
+        const r = points[i].w * 0.5;
+        out.push({ i, sweep, sector: sweep * r * r * 0.5 });
+    }
+    return out;
+}
+
+/** 「中点拐角」fixture：s0→s1 沿 +x，s1→s2 相对 +x 转 θ → 采样 1 的外侧扫掠恰为 θ */
+function midCorner(theta, w = 10, arm = 10) {
+    return [
+        { x: 0, y: 0, w },
+        { x: arm, y: 0, w },
+        { x: arm + arm * Math.cos(theta), y: arm * Math.sin(theta), w },
+    ];
+}
+
+describe('R1 — 近平直顶点跳过 join 扇形（扇区面积判据 0.01px²）', () => {
+    const K = 12; // CAP_SEGMENTS 默认
+
+    test('阈值边界：扇区面积 0.0095·r²/2 跳过、0.0105·r²/2 保留（r=5）', () => {
+        // 阈值 sweep* = 2·0.01/25 = 8e-4 rad；构造略低 / 略高各一例
+        const below = midCorner(2 * 0.0095 / 25);
+        const above = midCorner(2 * 0.0105 / 25);
+        const b = joinSweeps(below)[0], a = joinSweeps(above)[0];
+        assert.ok(b.sector < 0.01 && a.sector > 0.01, 'fixture 自证分居阈值两侧');
+        assert.ok(Math.abs(b.sweep - 2 * 0.0095 / 25) < 1e-12, '中点拐角 sweep 恰为 θ');
+
+        const gSkip = expand_triangle_strip(below, 0, { lineJoin: 'round' });
+        const gKeep = expand_triangle_strip(above, 0, { lineJoin: 'round' });
+        assert.equal(gSkip.sampleCount, 3, '近平直顶点：不插扇形（与 bevel 等价）');
+        // 保留：fan = 1(A) + 1(a1) + 1(a2) + 1(条带副本)（a1=a2=θ/2 < capStep → 各 1 步）
+        assert.equal(gKeep.sampleCount, 3 + 4, '阈值以上：最小扇形 4 采样');
+        assert.equal(gKeep.indexCount, (gKeep.sampleCount - 1) * 6);
+        for (let i = 0; i < gKeep.indexCount; i++) assert.ok(gKeep.indices[i] < gKeep.vertexCount);
+        // 跳过的结果与 bevel 逐字节一致（fan 只增不改，无 fan 即无增量）
+        const bevel = expand_triangle_strip(below, 0, { lineJoin: 'bevel' });
+        for (let i = 0; i < gSkip.positions.length; i++) {
+            assert.equal(gSkip.positions[i], bevel.positions[i], `positions[${i}]`);
+            assert.equal(gSkip.normals[i], bevel.normals[i], `normals[${i}]`);
+        }
+        assert.equal(gSkip.indexCount, bevel.indexCount);
+    });
+
+    test('判据随半径平方缩放：同 sweep 下细线跳过、粗线保留', () => {
+        const theta = 2 * 0.0105 / 25; // r=5 时 ≥ 阈值（保留）
+        for (const [w, expectSamples] of [[5, 3], [10, 7], [40, 7]]) {
+            const pts = midCorner(theta, w);
+            const g = expand_triangle_strip(pts, 0, { lineJoin: 'round' });
+            assert.equal(g.sampleCount, expectSamples, `w=${w}：sector=${joinSweeps(pts)[0].sector.toFixed(4)}px²`);
+        }
+        // r=2.5 → sector = θ·6.25/2 ≈ 0.0026 < 0.01 → 跳过；r=20 → ≈0.17 ≥ 0.01 → 保留
+        const thin = expand_triangle_strip(midCorner(theta, 5), 0, { lineJoin: 'round' });
+        const thick = expand_triangle_strip(midCorner(theta, 40), 0, { lineJoin: 'round' });
+        assert.equal(thin.sampleCount, 3);
+        assert.equal(thick.sampleCount, 7);
+    });
+
+    test('build_stroke_geometry：近平直抖动笔画 round join 无扇形增量（= bevel + 两端帽）', () => {
+        // 微抖直线：每采样 sweep ~3.5e-4 rad → sector ~4.4e-3px² < 0.01（fixture 自证）
+        const jitter = (n, step = 5, amp = 0.01) => Array.from({ length: n }, (_, i) => ({
+            fromX: i * step, fromY: amp * Math.sin(i * 0.7),
+            toX: (i + 1) * step, toY: amp * Math.sin((i + 1) * 0.7),
+        }));
+        const pts = jitter(12);
+        const nodes = [{ x: pts[0].fromX, y: pts[0].fromY }];
+        for (const p of pts) nodes.push({ x: p.toX, y: p.toY });
+        const widths = new Array(pts.length).fill(10);
+        const strip = sample_ribbon_points(nodes, widths, { tail: false });
+        const sweeps = joinSweeps(strip);
+        assert.ok(sweeps.length > 0, '应有内部采样点');
+        const maxSector = sweeps.reduce((a, s) => Math.max(a, s.sector), 0);
+        assert.ok(maxSector < 0.01, `fixture 自证：最大扇区 ${maxSector.toExponential(2)}px² < 0.01`);
+
+        const bevel = build_stroke_geometry([makeStroke(pts)], { lineCap: 'round', lineJoin: 'bevel' }).draw;
+        const round = build_stroke_geometry([makeStroke(pts)], { lineCap: 'round', lineJoin: 'round' }).draw;
+        assert.equal(round.sampleCount, bevel.sampleCount, '全跳过：圆头 = 平头（两端帽各自相同）');
+        // 全跳过 → 与平头逐字节一致（帽 + 条带全部原样；fan 零增量）
+        for (let i = 0; i < bevel.positions.length; i++) {
+            assert.equal(round.positions[i], bevel.positions[i], `positions[${i}]`);
+            assert.equal(round.normals[i], bevel.normals[i], `normals[${i}]`);
+        }
+        for (let i = 0; i < bevel.lineWidths.length; i++) {
+            assert.equal(round.lineWidths[i], bevel.lineWidths[i], `lineWidths[${i}]`);
+            assert.equal(round.sides[i], bevel.sides[i], `sides[${i}]`);
+            assert.equal(round.colors[i], bevel.colors[i], `colors[${i}]`);
+        }
+        assert.equal(round.indexCount, bevel.indexCount);
+        assert.equal(round.lineJoin, 'round');
+        assertBufferShape(round);
+    });
+
+    test('可见拐角不受影响：同一笔画中加入 30° 折点后扇形只在该处插入', () => {
+        const jog = (fromX, fromY, deg) => {
+            const rad = (deg * Math.PI) / 180;
+            const len = 6;
+            return { fromX, fromY, toX: fromX + len * Math.cos(rad), toY: fromY + len * Math.sin(rad) };
+        };
+        const pts = [
+            { fromX: 0, fromY: 0, toX: 5, toY: 0.004 },
+            { fromX: 5, fromY: 0.004, toX: 10, toY: 0 },
+            jog(10, 0, 30),                        // ← 可见折点（30°，扇区 ≈9.8px²）
+            { fromX: 15.2, fromY: 3, toX: 20, toY: 3 },
+            { fromX: 20, fromY: 3, toX: 25, toY: 3.004 },
+            { fromX: 25, fromY: 3.004, toX: 30, toY: 3 },
+        ];
+        const bevel = build_stroke_geometry([makeStroke(pts)], { lineCap: 'round', lineJoin: 'bevel' }).draw;
+        const round = build_stroke_geometry([makeStroke(pts)], { lineCap: 'round', lineJoin: 'round' }).draw;
+        const strip = bevel.sampleCount - 2 * K;    // 平头条带采样数（去两端帽）
+        assert.ok(round.sampleCount > bevel.sampleCount, '折点处应保留扇形');
+        // 与「全插」对比证明跳过生效：全插 ≈ 每内部点 4 采样；此处仅折点邻域保留
+        assert.ok(round.sampleCount < bevel.sampleCount + 4 * (strip - 2),
+            '近平直顶点应已跳过（未退化回全插）');
+        // 贪心有序子序列匹配：条带部分按序全保留（与既有条带对拍同口径）
+        const matched = new Set();
+        let si = K;
+        for (let t = 0; t < strip; t++) {
+            const bx = bevel.positions[(K + t) * 4], by = bevel.positions[(K + t) * 4 + 1];
+            let found = -1;
+            for (let s = si; s < round.sampleCount; s++) {
+                if (Math.abs(round.positions[s * 4] - bx) <= 1e-4
+                    && Math.abs(round.positions[s * 4 + 1] - by) <= 1e-4) { found = s; break; }
+            }
+            assert.ok(found >= 0, `条带采样 ${t} (${bx},${by}) 未在圆头结果中按序命中`);
+            matched.add(found);
+            si = found + 1;
+        }
+        assert.equal(matched.size, strip, '每个条带采样恰好命中一次');
+        // 未命中采样（帽 / 扇形）必须零长于某个已命中的条带采样点（同位置同宽度）
+        for (let s = 0; s < round.sampleCount; s++) {
+            if (matched.has(s)) continue;
+            const twin = [...matched].some(m =>
+                Math.abs(round.positions[s * 4] - round.positions[m * 4]) <= 1e-4
+                && Math.abs(round.positions[s * 4 + 1] - round.positions[m * 4 + 1]) <= 1e-4
+                && Math.abs(round.lineWidths[s * 2] - round.lineWidths[m * 2]) <= 1e-4);
+            assert.ok(twin, `插入采样 ${s} 应零长于某个条带采样点`);
+        }
+        assertBufferShape(round);
+    });
+
+    test('跳过不破坏覆盖单调性：round ⊆ 断言仍成立（圆头 ⊇ 平头，网格 0 回归）', () => {
+        // 抖动 + 折点混合：部分顶点跳过、部分保留 → 覆盖仍单增不回归
+        const pts = [
+            { fromX: 0, fromY: 0, toX: 5, toY: 0.003 },
+            { fromX: 5, fromY: 0.003, toX: 10, toY: 0 },
+            { fromX: 10, fromY: 0, toX: 16, toY: 6 },   // 31° 折点（保留扇形）
+            { fromX: 16, fromY: 6, toX: 21, toY: 6.003 },
+            { fromX: 21, fromY: 6.003, toX: 26, toY: 6 },
+        ];
+        const bevel = build_stroke_geometry([makeStroke(pts)], { lineJoin: 'bevel', lineCap: 'round' }).draw;
+        const round = build_stroke_geometry([makeStroke(pts)], { lineJoin: 'round', lineCap: 'round' }).draw;
+        assert.ok(round.sampleCount > bevel.sampleCount, '折点处仍有扇形');
+        assert.ok(round.sampleCount < bevel.sampleCount + 2 * K + 200, '近平直顶点已跳过（非全插）');
+        const ft = worldTriangles(bevel), rt = worldTriangles(round);
+        let regress = 0;
+        for (let x = -6; x <= 32; x += 0.25) {
+            for (let y = -8; y <= 12; y += 0.25) {
+                if (isCovered(ft, { x, y }) && !isCovered(rt, { x, y })) regress++;
+            }
+        }
+        assert.equal(regress, 0, '圆头结果必须仍包含平头全部覆盖');
+    });
+
+    test('AA 论证：跳过判据的缺口深度/面积上界远小于 1px AA 容差', () => {
+        // 缺口 ⊆ 外楔形扇区；缺口内任意点到已覆盖几何（拐点→扇形顶点弦）的
+        // 垂直距离 ≤ r·sin(sweep/2) ≤ r·sweep/2，面积 ≤ 扇区面积 sweep·r²/2。
+        const T = 0.01; // JOIN_MIN_GAP_AREA
+        let maxDepth = 0, maxSector = 0, maxDepthNormal = 0, maxSectorNormal = 0;
+        for (const r of [0.057, 0.08, 0.1, 0.15, 0.2, 0.3, 0.5, 0.7, 1, 1.5, 2, 3, 5, 8, 12, 20, 32, 50, 64]) {
+            const sweep = Math.min((2 * T) / (r * r), Math.PI * 2 - 1e-6);
+            const depth = r * Math.sin(sweep / 2);       // 缺口深度上界（解析）
+            const sector = sweep * r * r * 0.5;          // 缺口面积上界（= 判据值）
+            maxDepth = Math.max(maxDepth, depth);
+            maxSector = Math.max(maxSector, sector);
+            if (r >= 0.5) {
+                maxDepthNormal = Math.max(maxDepthNormal, depth);
+                maxSectorNormal = Math.max(maxSectorNormal, sector);
+            }
+        }
+        // 发丝线（w≈0.12px，整笔已亚像素）最坏：深度 ≈0.085px、面积 = 0.01px²
+        assert.ok(maxDepth < 0.09, `缺口深度上界应 < 0.09px（1px AA 的 1/11），实测 ${maxDepth.toFixed(4)}`);
+        assert.ok(maxSector <= 0.01 + 1e-12, '缺口面积上界即判据值 0.01px²');
+        // 常规笔画（r≥0.5px 即 w≥1px）：深度 ≤0.02px、面积 ≤0.01px²
+        assert.ok(maxDepthNormal < 0.021, `常规笔画深度上界应 < 0.021px，实测 ${maxDepthNormal.toFixed(4)}`);
+        // 实测（报告同源 fixture）：真实微抖笔画（8 细分采样后）的缺口深度 ~1e-4px
+        // 量级，比解析上界再紧两个量级——判据在真实数据上几乎不损失任何覆盖
+        const jitterNodes = Array.from({ length: 12 }, (_, i) => ({
+            x: i * 5, y: 0.01 * Math.sin(i * 0.7),
+        }));
+        const jitterStrip = sample_ribbon_points(jitterNodes, new Array(11).fill(10), { tail: false });
+        let realDepth = 0, realSector = 0;
+        for (const s of joinSweeps(jitterStrip)) {
+            realDepth = Math.max(realDepth, 5 * Math.sin(s.sweep / 2));
+            realSector = Math.max(realSector, s.sector);
+        }
+        assert.ok(realSector < 0.01, `fixture 自证：真实最大扇区 ${realSector.toExponential(2)}px² < 0.01`);
+        assert.ok(realDepth < 2e-3, `真实微抖缺口深度应 < 2e-3px，实测 ${realDepth.toExponential(2)}`);
     });
 });

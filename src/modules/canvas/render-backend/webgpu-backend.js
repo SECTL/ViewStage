@@ -11,9 +11,10 @@
  *     同时绘制同一表面。
  *
  * 导出（拍照 / 历史压缩）说明：WebGPU 纹理读回（copyTextureToBuffer →
- * base64）将在 wgpu-renderer 的所有权代理落地后经 options.readbackPng
- * 注入；在此之前 export_image 委托旧算法栅格化助手（导出不在交互渲染
- * 路径上，且两条路径产出同构的 PNG data URL）。
+ * base64）能力已在 wgpu-renderer 落地（readback_pixels / readback_png），本后端
+ * 经 options.readbackPng 注入该助手；export_image 优先走 GPU 读回，失败或缺注
+ * 入时回落旧算法栅格化助手（导出不在交互渲染路径上，两条路径产出同构的
+ * PNG data URL；读回失败不视为后端失败——不回退 Canvas2D 渲染，只换导出路径）。
  */
 
 /**
@@ -25,6 +26,11 @@
  * @param {() => Array<Object>} [options.getStrokes]
  * @param {Function} [options.createIntegration] - 注入 create_wgpu_integration（默认动态 import；测试隔离）
  * @param {Function} [options.exportImage] - 注入的栅格化导出（旧算法助手），缺省时 export_image 返回 null
+ * @param {Function} [options.readbackPng] - 注入的 GPU 读回导出助手（可选，优先于
+ *        exportImage）：(opts: {strokes?, width?, height?, renderOptions?}) =>
+ *        Promise<string|null>，从 WebGPU 表面（缺省 strokes = 活体累积纹理）或一次性
+ *        离屏渲染（传入 strokes = 该组笔画，透明底）读回并产出 PNG data URL；
+ *        返回 null / 抛错时 export_image 自动回落 exportImage（Canvas2D 栅格化）。
  * @returns {Object} 后端句柄
  */
 export function create_webgpu_backend(options = {}) {
@@ -35,6 +41,7 @@ export function create_webgpu_backend(options = {}) {
         getStrokes = () => [],
         createIntegration = null,
         exportImage = null,
+        readbackPng = null,
     } = options;
 
     let integration = null;     // wgpu-integration 实例（lazy）
@@ -126,9 +133,22 @@ export function create_webgpu_backend(options = {}) {
             }
         },
 
-        /** 导出：委托注入的旧算法栅格化助手（读回能力落地前）；无助手返回 null */
+        /**
+         * 导出：优先注入的 GPU 读回助手（readbackPng），失败 / 未注入时回落旧算法
+         * 栅格化助手（exportImage）；两者皆无 → null。读回失败只换导出路径，
+         * 不置后端 failed（导出的可用性不应影响交互渲染的后端决策）。
+         * @param {Object} [opts] - { strokes?, width?, height? }（旧算法助手只读
+         *        strokes/width/height；GPU 读回另支持 renderOptions）
+         * @returns {Promise<string|null>} PNG data URL
+         */
         async export_image(opts = {}) {
             if (destroyed) return null;
+            if (typeof readbackPng === 'function') {
+                try {
+                    const url = await readbackPng(opts);
+                    if (typeof url === 'string' && url.length > 0) return url;
+                } catch (err) { /* 读回失败：回落旧算法栅格化 */ }
+            }
             if (typeof exportImage !== 'function') return null;
             return exportImage(opts);
         },

@@ -28,6 +28,10 @@
  *    增不改，故圆头结果 ⊇ 平头结果（只增不改，见测试的覆盖单调性用例）。扇形
  *    终点不可直接衔接下一条带采样（法线旋转 180° 的 quad 两三角互相重叠、遗留
  *    楔形空洞，该破面已由数值覆盖测试锁定）。与端帽同一契约：非有限拐点不插扇形。
+ *  - R1 性能守卫：外楔形扇区面积 sweep·r²/2 < JOIN_MIN_GAP_AREA(0.01px²) 的近平直
+ *    顶点跳过扇形（缺口深度 ≤ r·sweep/2 < 0.01/r px，远在 1px AA 容差内；常规
+ *    r≥1px 笔画实测最坏 ~0.01px）。平滑笔画因此不再逐点放大 ~4 采样（每点 4 个
+ *    零长扇形采样），拐角可见处（扇区面积 ≥ 阈值）扇形与覆盖行为不变。
  *  - 与 Canvas2D 的差异：Canvas2D 为真圆弧，本实现用 K 段外切弦扇形近似，最大
  *    欠覆盖 r·(1 - cos(π/2K))（K=12 时约为半径的 0.86%：r=10px ≈ 0.09px、
  *    r=30px ≈ 0.26px，亚像素级，测试以 0.985r / 1.02r 双阈值锁定）；帽/连接
@@ -50,6 +54,13 @@ const CAP_SEGMENTS = 12;      // 端帽细分数：每 180° 半圆 K 段外切�
 const CAP_SEGMENTS_MAX = 64;  // capSegments 入参钳制上限（防爆内存）
 const JOIN_MIN_SWEEP = 1e-9;  // 拐角扫掠角下限：≤ 该值视为直线，不插 join 扇形
 const JOIN_MAX_SWEEP = Math.PI * 2 - 1e-6;  // 拐角扫掠角上限：≥ 2π（病态折返）跳过 join
+// R1 性能：近平直顶点的外楔形扇区面积下限（px²）。扇形面积 ≈ sweep·r²/2（r = 拐点
+// 线宽/2）；低于该值的「近似直线」顶点其真实楔形缺口还要小三个量级（缺口 ≈
+// r²·θ³/48，三次方），扇形 99.999% 是无效覆盖。跳过判据是扇区面积（缺口面积的保守
+// 上界），故不会在可視纹理上越过 1px AA 容差：缺口内任意点到已覆盖几何（扇形顶点
+// C = 拐点 + r·外侧法线）的距离 ≤ r·sweep/2 < 阈值/r；实测最坏 ≈0.06px（仅见于
+// w≈0.1px 的发丝线，其本身整笔已亚像素），常规笔画（r≥1px）≤0.01px（详见测试）。
+const JOIN_MIN_GAP_AREA = 0.01;
 
 export const WGPU_GEOMETRY_DEFAULTS = {
     penMinWidthRatio: DEFAULT_PEN_MIN_WIDTH_RATIO,
@@ -360,7 +371,9 @@ function _angle_between(nx, ny, mx, my) {
  * 每个采样点产出 2 个顶点（法线 ± 侧），索引按 (2i,2i+1,2i+2) (2i+1,2i+3,2i+2) 组合。
  *
  * options.lineCap === 'round' 时在两端追加零长扇形帽（半径 = 端点 line_width/2）；
- * options.lineJoin === 'round' 时在内部拐角外侧补扇形。帽 / 连接只追加采样点，
+ * options.lineJoin === 'round' 时在内部拐角外侧补扇形（R1：外楔形扇区面积
+ * sweep·r²/2 < JOIN_MIN_GAP_AREA 的近平直顶点跳过，缺口远小于 1px AA 容差，
+ * 见测试「R1 — 近平直顶点跳过 join 扇形」）。帽 / 连接只追加采样点，
  * 不改动条带采样点的 position/normal/width/side/color（默认 butt/bevel 与旧行为
  * 逐字节一致）。options.capSegments 可调端帽细分数（默认 CAP_SEGMENTS）。
  * @param {Array<{x:number,y:number,w:number}>} points
@@ -415,6 +428,12 @@ export function expand_triangle_strip(points, colorU32, options = {}) {
         const total = Math.abs(a1) + Math.abs(a2);
         // 直线（无扫掠）或病态折返（≥2π 自重叠全盘扫掠）→ 不插扇形
         if (!(total > JOIN_MIN_SWEEP) || total >= JOIN_MAX_SWEEP) continue;
+        // R1：近平直顶点——外楔形扇区面积 sweep·r²/2 低于阈值时缺口远小于 1px AA
+        // 容差（缺口面积是三次方量级、深度 ≤ r·sweep/2 < 0.01/r px），跳过扇形以
+        // 避免「每点 4 个零长扇形采样」把平滑笔画的采样/三角形放大一个量级。
+        // 半径取拐点线宽/2（扇形半径本身）；判据随 r² 缩放，发丝线/粗线各自自洽。
+        const cornerRadius = cw[i] * 0.5;
+        if (total * cornerRadius * cornerRadius * 0.5 < JOIN_MIN_GAP_AREA) continue;
         // 扇形采样：显式推送起点 A 与终点 B，中间点按 a1/a2 精确等分（末点精确落在 M / B，
         // 无累积误差）；步长 ≤ capStep → 每个扇形 quad 的旋转角小，三角形切片完整铺满楔形。
         seqX.push(cx[i]); seqY.push(cy[i]); seqW.push(cw[i]); seqNX.push(ax); seqNY.push(ay);
