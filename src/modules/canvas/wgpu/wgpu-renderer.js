@@ -9,6 +9,11 @@
  *    每帧只提交新增几何，再整屏合成到交换链。
  *
  * 依赖：wgpu-stroke-geometry.js（纯函数几何层）、wgpu-shaders.js（WGSL 源码）。
+ *
+ * 线帽 / 连接：默认向几何层下发 lineCap/lineJoin='round'（与 Canvas2D 管线
+ * stroke-renderer / pen_tessellator / eraser 的现状一致：端帽为半圆、单点笔画
+ * 为圆点、拐角外侧补圆角扇形）；renderOptions 传入 lineCap:'butt' /
+ * lineJoin:'bevel' 可显式回退平直（几何层默认值亦为平直，保持 API 向后兼容）。
  */
 
 import { build_stroke_geometry } from './wgpu-stroke-geometry.js';
@@ -39,6 +44,22 @@ const VERTEX_BUFFER_LAYOUTS = [
     { arrayStride: 4, attributes: [{ shaderLocation: 3, offset: 0, format: 'float32' }] },   // side
     { arrayStride: 4, attributes: [{ shaderLocation: 4, offset: 0, format: 'uint32' }] },    // color(packed RGBA8)
 ];
+
+/** 几何选项默认线帽 / 连接：与 Canvas2D 现状（lineCap/lineJoin='round'）对齐 */
+const DEFAULT_LINE_CAP = 'round';
+const DEFAULT_LINE_JOIN = 'round';
+
+/** 装配几何层选项：默认圆头，renderOptions 可显式覆盖（undefined 回落默认） */
+function geometryOptions(renderOptions) {
+    const opts = {
+        lineCap: DEFAULT_LINE_CAP,
+        lineJoin: DEFAULT_LINE_JOIN,
+        ...(renderOptions || {}),
+    };
+    if (opts.lineCap === undefined) opts.lineCap = DEFAULT_LINE_CAP;
+    if (opts.lineJoin === undefined) opts.lineJoin = DEFAULT_LINE_JOIN;
+    return opts;
+}
 
 /** draw 管线混合：预乘 alpha + (one, one-minus-src-alpha) ≡ Canvas2D source-over */
 const BLEND_PREMUL_OVER = {
@@ -294,14 +315,15 @@ export function create_wgpu_renderer(canvas, options = {}) {
     /**
      * 渲染一组笔画（整帧提交：draw 批次 + erase 批次 + 一次合成）。
      * @param {Array<Object>} strokes
-     * @param {Object} [renderOptions] - 透传几何层 options + { scale, offsetX/offsetY 或 offset:{x,y} }
+     * @param {Object} [renderOptions] - 透传几何层 options（默认 lineCap/lineJoin='round'，
+     * 可用 'butt'/'bevel' 覆盖）+ { scale, offsetX/offsetY 或 offset:{x,y} }
      * @returns {Promise<boolean>} 是否成功（不可用 / 已销毁返回 false）
      */
     async function render_strokes(strokes, renderOptions = {}) {
         if (state.destroyed) return false;
         if (!(await init())) return false;
 
-        const geometry = build_stroke_geometry(strokes, renderOptions);
+        const geometry = build_stroke_geometry(strokes, geometryOptions(renderOptions));
         // 空几何：不提交，交换链保留上一帧（与 Canvas2D 不重绘语义一致）
         if (!geometry) {
             state.lastFrame = { drawCalls: 0, eraseCalls: 0, compositeCalls: 0, triangles: 0, vertices: 0 };

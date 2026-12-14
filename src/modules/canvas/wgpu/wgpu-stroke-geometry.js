@@ -14,6 +14,25 @@
  *          节点过滤 / limited 常量宽度分支）
  *
  * 本模块不触碰 window / document / GPU，可在 Node 中直接单测。
+ *
+ * 圆头线帽 / 圆角连接（options.lineCap / options.lineJoin === 'round'，Canvas2D 对齐）：
+ *  - 端帽：在几何层为端点追加 capSegments 个「同位置 + 旋转法线」的零长采样点，
+ *    法线从端点切线法线连续旋转 180°（起点帽 +π / 终点帽 -π；单点笔画两端帽
+ *     superimpose 于同一点，叠加成直径为 line_width 的整圆，与 Canvas2D 对零长
+ *    线段 + round cap 的行为一致）；帽半径 = 端点 line_width/2（变宽条带用端点
+ *    宽度，与 Canvas2D round cap 语义一致）；帽的首个扇形与条带末端共享端点弦，
+ *    索引链连续，无裂缝。
+ *  - 圆角连接：在每个内部拐角外侧补扇形，法线从 -n_(i-1) 经 -n_i（外侧楔形的
+ *    角平分方向）旋转到 -n_(i+1)，半径 = 拐点 line_width/2；扇形之后追加一个
+ *    条带采样点副本，使原 quad Q_i（副本 → 采样 i+1）逐字节保留——扇形链路只
+ *    增不改，故圆头结果 ⊇ 平头结果（只增不改，见测试的覆盖单调性用例）。扇形
+ *    终点不可直接衔接下一条带采样（法线旋转 180° 的 quad 两三角互相重叠、遗留
+ *    楔形空洞，该破面已由数值覆盖测试锁定）。
+ *  - 与 Canvas2D 的差异：Canvas2D 为真圆弧，本实现用 K 段外切弦扇形近似，最大
+ *    欠覆盖 r·(1 - cos(π/2K))（K=12 时约为半径的 0.86%：r=10px ≈ 0.09px、
+ *    r=30px ≈ 0.26px，亚像素级，测试以 0.985r / 1.02r 双阈值锁定）；帽/连接
+ *    扇形与条带重叠区为同色重复覆盖（draw 的 source-over 幂等；erase 的 AA 过渡
+ *    带存在极轻二次衰减，仅见于擦除笔画帽/条带交界约 1px 内，人工验证清单已列）。
  */
 
 // ---- 常量（与现有实现逐字一致） ----
@@ -26,12 +45,22 @@ const DEFAULT_ERASER_SIZE = 20;  // batch-draw.js：lineWidth || 20
 const NORMAL_EPSILON = 1e-12; // 法线退化判据（重复点 / 零长段）
 const DEGENERATE_NORMAL = { x: 1, y: 0 };  // 退化时的任意单位法线
 
+// ---- 圆头常量（Canvas2D lineCap/lineJoin='round' 扇形近似） ----
+const CAP_SEGMENTS = 12;      // 端帽细分数：每 180° 半圆 K 段外切弦（角步长 π/K = 15°，join 扇形共用）
+const CAP_SEGMENTS_MAX = 64;  // capSegments 入参钳制上限（防爆内存）
+const JOIN_MIN_SWEEP = 1e-9;  // 拐角扫掠角下限：≤ 该值视为直线，不插 join 扇形
+const JOIN_MAX_SWEEP = Math.PI * 2 - 1e-6;  // 拐角扫掠角上限：≥ 2π（病态折返）跳过 join
+
 export const WGPU_GEOMETRY_DEFAULTS = {
     penMinWidthRatio: DEFAULT_PEN_MIN_WIDTH_RATIO,
     penWidth: DEFAULT_PEN_WIDTH,
     eraserSize: DEFAULT_ERASER_SIZE,
     penColor: '#3498db',
     penEffectMode: 'off',
+    // 线帽 / 连接默认保持平直（既有行为）；Canvas2D 对齐的圆头由调用方显式开启
+    // （wgpu-renderer 默认下发 'round'，与 Canvas2D 管线一致）
+    lineCap: 'butt',
+    lineJoin: 'bevel',
 };
 
 // ---- 颜色解析（纯函数）：输出 packed RGBA8（R 在低位，WGSL unpack4x8unorm 对应） ----
@@ -303,47 +332,147 @@ function _tangent_at(points, i, n) {
     return { x: dx * inv, y: dy * inv };
 }
 
+/** 端帽细分数解析：非有限 / <1 → 默认；>CAP_SEGMENTS_MAX → 钳制 */
+function _resolve_cap_segments(value) {
+    const n = Number(value);
+    if (!Number.isFinite(n) || n < 1) return CAP_SEGMENTS;
+    return Math.min(CAP_SEGMENTS_MAX, Math.floor(n));
+}
+
+/** 端点可加帽判据：坐标与线宽均有限（NaN 不得进入 GPU buffer） */
+function _cap_endpoint(cx, cy, cw, i) {
+    return Number.isFinite(cx[i]) && Number.isFinite(cy[i]) && Number.isFinite(cw[i]);
+}
+
+/** 单位法线 (nx,ny) 旋转 angle 弧度（绕采样点） */
+function _rotate_normal(nx, ny, angle) {
+    const c = Math.cos(angle), s = Math.sin(angle);
+    return { x: nx * c - ny * s, y: nx * s + ny * c };
+}
+
+/** 从法线 n 到 m 的有向角（(-π, π]），用于拐角外侧扇形扫掠方向 */
+function _angle_between(nx, ny, mx, my) {
+    return Math.atan2(nx * my - ny * mx, nx * mx + ny * my);
+}
+
 /**
  * 采样点序列 → 三角带顶点 / 索引数据（展开由着色器完成，这里只给中心线数据）。
  * 每个采样点产出 2 个顶点（法线 ± 侧），索引按 (2i,2i+1,2i+2) (2i+1,2i+3,2i+2) 组合。
+ *
+ * options.lineCap === 'round' 时在两端追加零长扇形帽（半径 = 端点 line_width/2）；
+ * options.lineJoin === 'round' 时在内部拐角外侧补扇形。帽 / 连接只追加采样点，
+ * 不改动条带采样点的 position/normal/width/side/color（默认 butt/bevel 与旧行为
+ * 逐字节一致）。options.capSegments 可调端帽细分数（默认 CAP_SEGMENTS）。
  * @param {Array<{x:number,y:number,w:number}>} points
  * @param {number} colorU32 - packed RGBA8
+ * @param {Object} [options] - { lineCap, lineJoin, capSegments }
  * @returns {Object|null} 顶点数据；points.length < 2 时返回 null
  */
-export function expand_triangle_strip(points, colorU32) {
+export function expand_triangle_strip(points, colorU32, options = {}) {
     const n = points.length;
     if (n < 2) return null;
 
-    // 每采样点 2 个顶点：position/normal 2 分量×2，width/side/color 每顶点 1 个
-    const positions = new Float32Array(n * 4);
-    const normals = new Float32Array(n * 4);
-    const lineWidths = new Float32Array(n * 2);
-    const sides = new Float32Array(n * 2);
-    const colors = new Uint32Array(n * 2);
-    const indices = new Uint32Array((n - 1) * 6);
+    const roundCap = options.lineCap === 'round';
+    const roundJoin = options.lineJoin === 'round';
+    const capSegments = _resolve_cap_segments(options.capSegments);
+    const capStep = Math.PI / capSegments;
 
-    let idx = 0;
+    // ---- 1) 条带：逐采样点中心线 + 法线（与平头实现逐字节一致） ----
+    // 法线先于帽 / 连接采样插入之前计算 → 条带部分不受插入影响
+    const cx = new Float64Array(n), cy = new Float64Array(n), cw = new Float64Array(n);
+    const cnx = new Float64Array(n), cny = new Float64Array(n);
     for (let i = 0; i < n; i++) {
         const p = points[i];
         const t = _tangent_at(points, i, n);
-        const nx = -t.y, ny = t.x;
+        cx[i] = p.x; cy[i] = p.y; cw[i] = p.w;
+        cnx[i] = -t.y; cny[i] = t.x;
+    }
+
+    // ---- 2) 组合采样序列（帽 / 连接只增不改；链式顺序，索引跨样本连续） ----
+    const seqX = [], seqY = [], seqW = [], seqNX = [], seqNY = [];
+
+    // 2a) 起点帽：前置 capSegments 个采样，法线自 n0+π 递减至 n0+δ；
+    //     与条带首采样的 quad 覆盖 [0, δ] 扇形 → 合计 [0, π]，零裂缝
+    if (roundCap && _cap_endpoint(cx, cy, cw, 0)) {
+        for (let j = capSegments; j >= 1; j--) {
+            const r = _rotate_normal(cnx[0], cny[0], j * capStep);
+            seqX.push(cx[0]); seqY.push(cy[0]); seqW.push(cw[0]); seqNX.push(r.x); seqNY.push(r.y);
+        }
+    }
+
+    // 2b) 条带 + 内部拐角外侧扇形（-n_(i-1) 经 -n_i 旋转至 -n_(i+1)）
+    for (let i = 0; i < n; i++) {
+        seqX.push(cx[i]); seqY.push(cy[i]); seqW.push(cw[i]); seqNX.push(cnx[i]); seqNY.push(cny[i]);
+        if (!roundJoin || i === 0 || i === n - 1) continue;
+        const ax = -cnx[i - 1], ay = -cny[i - 1];  // A = -n_(i-1)：外侧楔形扇形起点
+        const mx = -cnx[i], my = -cny[i];          // M = -n_i：外侧楔形角平分方向
+        const bx = -cnx[i + 1], by = -cny[i + 1];  // B = -n_(i+1)：外侧楔形扇形终点
+        const a1 = _angle_between(ax, ay, mx, my);
+        const a2 = _angle_between(mx, my, bx, by);
+        const total = Math.abs(a1) + Math.abs(a2);
+        // 直线（无扫掠）或病态折返（≥2π 自重叠全盘扫掠）→ 不插扇形
+        if (!(total > JOIN_MIN_SWEEP) || total >= JOIN_MAX_SWEEP) continue;
+        // 扇形采样：显式推送起点 A 与终点 B，中间点按 a1/a2 精确等分（末点精确落在 M / B，
+        // 无累积误差）；步长 ≤ capStep → 每个扇形 quad 的旋转角小，三角形切片完整铺满楔形。
+        seqX.push(cx[i]); seqY.push(cy[i]); seqW.push(cw[i]); seqNX.push(ax); seqNY.push(ay);
+        if (Math.abs(a1) > JOIN_MIN_SWEEP) {
+            const steps = Math.max(1, Math.ceil(Math.abs(a1) / capStep));
+            for (let j = 1; j <= steps; j++) {
+                const r = _rotate_normal(ax, ay, a1 * (j / steps));
+                seqX.push(cx[i]); seqY.push(cy[i]); seqW.push(cw[i]); seqNX.push(r.x); seqNY.push(r.y);
+            }
+        }
+        if (Math.abs(a2) > JOIN_MIN_SWEEP) {
+            const steps = Math.max(1, Math.ceil(Math.abs(a2) / capStep));
+            for (let j = 1; j <= steps; j++) {
+                const r = _rotate_normal(mx, my, a2 * (j / steps));
+                seqX.push(cx[i]); seqY.push(cy[i]); seqW.push(cw[i]); seqNX.push(r.x); seqNY.push(r.y);
+            }
+        } else {
+            seqX.push(cx[i]); seqY.push(cy[i]); seqW.push(cw[i]); seqNX.push(bx); seqNY.push(by);
+        }
+        // 条带采样点 i 的副本：使 Q_i（副本 → 采样 i+1）逐字节保留。
+        // 注意不可让扇形终点 B(-n_(i+1)) 直接接采样 i+1(n_(i+1))——法线旋转 180° 的
+        // quad 两三角会互相重叠并遗留空洞（数值验证过的破面）；经副本回转后所有
+        // 零长 quad 旋转 < π，且原条带 quad 一个不少 → 圆头结果 ⊇ 平头结果。
+        seqX.push(cx[i]); seqY.push(cy[i]); seqW.push(cw[i]); seqNX.push(cnx[i]); seqNY.push(cny[i]);
+    }
+
+    // 2c) 终点帽：追加 capSegments 个采样，法线自 n_end-δ 递减至 n_end-π
+    if (roundCap && _cap_endpoint(cx, cy, cw, n - 1)) {
+        for (let j = 1; j <= capSegments; j++) {
+            const r = _rotate_normal(cnx[n - 1], cny[n - 1], -j * capStep);
+            seqX.push(cx[n - 1]); seqY.push(cy[n - 1]); seqW.push(cw[n - 1]); seqNX.push(r.x); seqNY.push(r.y);
+        }
+    }
+
+    // ---- 3) 顶点 / 索引发射（每采样点 2 顶点；quad = 2 三角，链式连续） ----
+    const total = seqX.length;
+    const positions = new Float32Array(total * 4);
+    const normals = new Float32Array(total * 4);
+    const lineWidths = new Float32Array(total * 2);
+    const sides = new Float32Array(total * 2);
+    const colors = new Uint32Array(total * 2);
+    const indices = new Uint32Array((total - 1) * 6);
+
+    for (let i = 0; i < total; i++) {
         // 顶点 2i：-1 侧；顶点 2i+1：+1 侧
-        positions[i * 4 + 0] = p.x; positions[i * 4 + 1] = p.y;
-        positions[i * 4 + 2] = p.x; positions[i * 4 + 3] = p.y;
-        normals[i * 4 + 0] = nx; normals[i * 4 + 1] = ny;
-        normals[i * 4 + 2] = nx; normals[i * 4 + 3] = ny;
-        lineWidths[i * 2 + 0] = p.w; lineWidths[i * 2 + 1] = p.w;
+        positions[i * 4 + 0] = seqX[i]; positions[i * 4 + 1] = seqY[i];
+        positions[i * 4 + 2] = seqX[i]; positions[i * 4 + 3] = seqY[i];
+        normals[i * 4 + 0] = seqNX[i]; normals[i * 4 + 1] = seqNY[i];
+        normals[i * 4 + 2] = seqNX[i]; normals[i * 4 + 3] = seqNY[i];
+        lineWidths[i * 2 + 0] = seqW[i]; lineWidths[i * 2 + 1] = seqW[i];
         sides[i * 2 + 0] = -1; sides[i * 2 + 1] = 1;
         colors[i * 2 + 0] = colorU32; colors[i * 2 + 1] = colorU32;
     }
 
-    for (let i = 0; i < n - 1; i++) {
+    let idx = 0;
+    for (let i = 0; i < total - 1; i++) {
         const a = i * 2, b = i * 2 + 1, c = i * 2 + 2, d = i * 2 + 3;
         indices[idx++] = a; indices[idx++] = b; indices[idx++] = c;
         indices[idx++] = b; indices[idx++] = d; indices[idx++] = c;
     }
 
-    const vertexCount = n * 2;
     return {
         positions,
         normals,
@@ -351,10 +480,12 @@ export function expand_triangle_strip(points, colorU32) {
         sides,
         colors,
         indices,
-        vertexCount,
+        vertexCount: total * 2,
         indexCount: indices.length,
-        sampleCount: n,
-        triangleCount: (n - 1) * 2,
+        sampleCount: total,
+        triangleCount: (total - 1) * 2,
+        lineCap: roundCap ? 'round' : 'butt',
+        lineJoin: roundJoin ? 'round' : 'bevel',
         erase: false,
     };
 }
@@ -508,7 +639,11 @@ function _stroke_to_group(stroke, options) {
         ? 0xff000000  // destination-out 不使用颜色，固定不透写黑
         : parse_color(stroke.color || options.penColor || WGPU_GEOMETRY_DEFAULTS.penColor);
 
-    const group = expand_triangle_strip(pts2, color);
+    const group = expand_triangle_strip(pts2, color, {
+        lineCap: options.lineCap,
+        lineJoin: options.lineJoin,
+        capSegments: options.capSegments,
+    });
     if (!group) return null;
 
     group.strokeCount = 1;
@@ -556,6 +691,8 @@ function _merge_groups(entries) {
         sampleCount: samples,
         strokeCount: entries.length,
         triangleCount: iOff / 3,
+        lineCap: entries[0].lineCap,
+        lineJoin: entries[0].lineJoin,
         erase: entries[0].erase === true,
     };
     if (out.erase) {

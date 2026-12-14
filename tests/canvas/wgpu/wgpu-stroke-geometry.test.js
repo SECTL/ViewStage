@@ -583,3 +583,443 @@ describe('颜色打包', () => {
         for (let i = 0; i < a.draw.vertexCount; i++) assert.equal(a.draw.colors[i], rgba8(255, 0, 0));
     });
 });
+
+// ==================== 圆头线帽 / 圆角连接（lineCap / lineJoin = 'round'） ====================
+
+/** 顶点世界坐标（模拟顶点着色器展开，dpr = scale = 1） */
+function stripWorld(group, vi) {
+    const x = group.positions[vi * 2], y = group.positions[vi * 2 + 1];
+    const nx = group.normals[vi * 2], ny = group.normals[vi * 2 + 1];
+    const half = group.lineWidths[vi] * 0.5 * group.sides[vi];
+    return { x: x + nx * half, y: y + ny * half };
+}
+
+/** 采样点 s 的法线（positions/normals 每采样点 2 顶点 × 2 分量 = 4 个 float） */
+function normalAt(group, s) {
+    return { x: group.normals[s * 4], y: group.normals[s * 4 + 1] };
+}
+
+/** 采样点 s 的法线角度 */
+function normalAngle(group, s) {
+    const n = normalAt(group, s);
+    return Math.atan2(n.y, n.x);
+}
+
+/** typed array 中非有限元素计数 */
+function nonFiniteCount(arr) {
+    let c = 0;
+    for (let i = 0; i < arr.length; i++) if (!Number.isFinite(arr[i])) c++;
+    return c;
+}
+
+/** 点是否在三角形内（含边，避免相邻三角接缝漏判） */
+function pointInTriangle(p, a, b, c) {
+    const s = (px, py, ax, ay, bx, by) => (px - bx) * (ay - by) - (ax - bx) * (py - by);
+    const d1 = s(p.x, p.y, a.x, a.y, b.x, b.y);
+    const d2 = s(p.x, p.y, b.x, b.y, c.x, c.y);
+    const d3 = s(p.x, p.y, c.x, c.y, a.x, a.y);
+    return !((d1 < 0 || d2 < 0 || d3 < 0) && (d1 > 0 || d2 > 0 || d3 > 0));
+}
+
+/** 预计算三角带的世界坐标三角形列表 */
+function worldTriangles(group) {
+    const tris = [];
+    for (let i = 0; i < group.indexCount; i += 3) {
+        tris.push([
+            stripWorld(group, group.indices[i]),
+            stripWorld(group, group.indices[i + 1]),
+            stripWorld(group, group.indices[i + 2]),
+        ]);
+    }
+    return tris;
+}
+
+/** 几何覆盖判定（不含 AA：与扇形弦近似的欠覆盖区间对应） */
+function isCovered(tris, p) {
+    return tris.some(t => pointInTriangle(p, t[0], t[1], t[2]));
+}
+
+describe('圆头端帽 — 数量公式与几何构造', () => {
+    const W = 10, R = W / 2;
+
+    test('帽顶点 / 索引数量公式：仅端帽 → 采样数 = n + 2K', () => {
+        const flat = expand_triangle_strip([{ x: 0, y: 0, w: W }, { x: 100, y: 0, w: W }], 0);
+        const caps = expand_triangle_strip([{ x: 0, y: 0, w: W }, { x: 100, y: 0, w: W }], 0,
+            { lineCap: 'round', lineJoin: 'bevel', capSegments: 4 });
+        const K = 4;
+        assert.equal(caps.sampleCount, flat.sampleCount + 2 * K, '两端各追加 K 个零长扇形采样');
+        assert.equal(caps.vertexCount, caps.sampleCount * 2);
+        assert.equal(caps.indexCount, (caps.sampleCount - 1) * 6, 'quad 数 = 采样数 - 1');
+        assert.equal(caps.triangleCount, (caps.sampleCount - 1) * 2);
+        assert.equal(caps.indexCount % 6, 0);
+        for (let i = 0; i < caps.indexCount; i++) {
+            assert.ok(caps.indices[i] < caps.vertexCount, `索引 ${i} 越界`);
+        }
+        assert.equal(caps.lineCap, 'round');
+        assert.equal(caps.lineJoin, 'bevel');
+    });
+
+    test('build_stroke_geometry：常量路径 8N+1+2K；tessellator 路径 8N+5+2K', () => {
+        const K = 12; // CAP_SEGMENTS 默认
+        for (const N of [1, 3]) {
+            const out = build_stroke_geometry([makeStroke(HORIZONTAL(N))], { lineCap: 'round' });
+            assert.equal(out.draw.sampleCount, 8 * N + 1 + 2 * K, `pen-off N=${N}`);
+            assert.equal(out.draw.vertexCount, out.draw.sampleCount * 2);
+            assert.equal(out.draw.indexCount, (out.draw.sampleCount - 1) * 6);
+            assertBufferShape(out.draw);
+        }
+        const tess = build_stroke_geometry([makeStroke(HORIZONTAL(4), { storedWidths: [9, 9, 9, 9] })],
+            { penEffectMode: 'full', lineCap: 'round' });
+        assert.equal(tess.draw.sampleCount, 8 * 4 + 5 + 2 * K, 'tessellator 路径（带收尾）');
+    });
+
+    test('帽半径 = 端点 line_width/2（变宽条带用端点宽度）', () => {
+        const pts = [{ x: 0, y: 0, w: 6 }, { x: 100, y: 0, w: 30 }];
+        const K = 6;
+        const g = expand_triangle_strip(pts, 0, { lineCap: 'round', capSegments: K });
+        // 起点帽：前 K 个采样，世界顶点距起点 = 3（w0/2）
+        for (let s = 0; s < K; s++) {
+            for (let v = 0; v < 2; v++) {
+                const w = stripWorld(g, s * 2 + v);
+                assert.ok(Math.abs(Math.hypot(w.x, w.y) - 3) < 1e-6, `起点帽顶点距起点应为 3，实际 ${Math.hypot(w.x, w.y)}`);
+            }
+        }
+        // 终点帽：后 K 个采样，世界顶点距终点 = 15（wLast/2）
+        const first = g.sampleCount - K;
+        for (let s = first; s < g.sampleCount; s++) {
+            for (let v = 0; v < 2; v++) {
+                const w = stripWorld(g, s * 2 + v);
+                assert.ok(Math.abs(Math.hypot(w.x - 100, w.y) - 15) < 1e-6, '终点帽顶点距终点应为 15');
+            }
+        }
+        // 帽采样全部落在端点上（零长段）
+        for (let s = 0; s < K; s++) {
+            assert.equal(g.positions[s * 4], 0);
+            assert.equal(g.positions[s * 4 + 1], 0);
+        }
+    });
+
+    test('帽法线旋转单调连续：起点 +π/K·j，终点 -π/K·j，末法线 = -n_端点', () => {
+        const pts = [{ x: 0, y: 0, w: W }, { x: 100, y: 0, w: 30 }];
+        const K = 6, step = Math.PI / K;
+        const g = expand_triangle_strip(pts, 0, { lineCap: 'round', capSegments: K });
+        const ang = (s) => normalAngle(g, s);
+        // 端点法线：水平笔画 → n = (0, 1)（角度 π/2）
+        const n0 = ang(K); // 条带首采样（索引 K）
+        assert.ok(Math.abs(n0 - Math.PI / 2) < 1e-6, `条带首法线应为 (0,1)，实际角度 ${n0}`);
+        // 起点帽（索引 0..K-1）：角度 = π/2 + j·step（j = K..1），单调递减收敛到条带法线
+        for (let j = K; j >= 1; j--) {
+            let expect = Math.PI / 2 + j * step;
+            while (expect <= -Math.PI) expect += 2 * Math.PI;
+            while (expect > Math.PI) expect -= 2 * Math.PI;
+            assert.ok(Math.abs(ang(K - j) - expect) < 1e-6,
+                `起点帽采样 ${K - j} 角度 ${ang(K - j)} 应为 ${expect}`);
+        }
+        // 终点帽（索引 n+K .. n+2K-1）：角度 = π/2 - j·step，末采样 = -n_end
+        const nEnd = ang(g.sampleCount - K - 1);
+        assert.ok(Math.abs(nEnd - Math.PI / 2) < 1e-6, `条带末法线应为 (0,1)`);
+        for (let j = 1; j <= K; j++) {
+            const s = g.sampleCount - K - 1 + j;
+            let expect = Math.PI / 2 - j * step;
+            while (expect <= -Math.PI) expect += 2 * Math.PI;
+            while (expect > Math.PI) expect -= 2 * Math.PI;
+            assert.ok(Math.abs(ang(s) - expect) < 1e-6, `终点帽采样 ${s} 角度 ${ang(s)} 应为 ${expect}`);
+        }
+        const last = normalAt(g, g.sampleCount - 1);
+        assert.ok(Math.abs(last.x - 0) < 1e-6 && Math.abs(last.y + 1) < 1e-6,
+            `末帽法线应等于 -n_end = (0,-1)，实际 (${last.x},${last.y})`);
+    });
+
+    test('帽只增不改：条带部分与平头结果逐顶点一致', () => {
+        const pts = [{ x: 3, y: 7, w: 12 }, { x: 90, y: 7, w: 12 }];
+        const K = 4;
+        const flat = expand_triangle_strip(pts, 0x11223344, {});
+        const round = expand_triangle_strip(pts, 0x11223344, { lineCap: 'round', capSegments: K });
+        // 采样点属性逐字节一致（position / normal 每采样点 4 float；width/side/color 每采样点 2）
+        for (let i = 0; i < flat.positions.length; i++) {
+            assert.equal(round.positions[i + 4 * K], flat.positions[i], `positions[${i}]`);
+        }
+        for (let i = 0; i < flat.normals.length; i++) {
+            assert.equal(round.normals[i + 4 * K], flat.normals[i], `normals[${i}]`);
+        }
+        for (let i = 0; i < flat.lineWidths.length; i++) {
+            assert.equal(round.lineWidths[i + 2 * K], flat.lineWidths[i], `lineWidths[${i}]`);
+            assert.equal(round.sides[i + 2 * K], flat.sides[i]);
+            assert.equal(round.colors[i + 2 * K], flat.colors[i]);
+        }
+        // 索引：圆头的条带 quad = 平头 quad 平移 2K 个顶点
+        for (let q = 0; q < flat.indexCount / 6; q++) {
+            for (let j = 0; j < 6; j++) {
+                assert.equal(round.indices[(q + K) * 6 + j], flat.indices[q * 6 + j] + 2 * K);
+            }
+        }
+        // 帽的首扇形与条带末端共享端点弦：最后一个帽采样与条带首采样的法线差恰为 π/K
+        const a = normalAt(round, K - 1);
+        const b = normalAt(round, K);
+        const dot = Math.max(-1, Math.min(1, a.x * b.x + a.y * b.y));
+        assert.ok(Math.abs(Math.acos(dot) - Math.PI / K) < 1e-6, '帽末扇形与条带弦法线差 = π/K');
+    });
+
+    test('单点笔画（from==to）→ 两端帽叠加成整圆', () => {
+        const out = build_stroke_geometry([makeStroke([{ fromX: 5, fromY: 5, toX: 5, toY: 5 }])], { lineCap: 'round' });
+        const g = out.draw;
+        assert.equal(g.sampleCount, 9 + 2 * 12, '9 平直采样 + 两端帽');
+        // 全部顶点落在以 (5,5) 为圆心、r = 5 的圆上（包围盒即圆外框）
+        for (let v = 0; v < g.vertexCount; v++) {
+            const w = stripWorld(g, v);
+            assert.ok(Math.abs(Math.hypot(w.x - 5, w.y - 5) - 5) < 1e-6, `顶点应在半径 5 上，实际 ${Math.hypot(w.x - 5, w.y - 5)}`);
+        }
+        // 覆盖：内点全覆、外点全空（扇形弦近似 → 0.985r 内必覆，1.02r 外必空）
+        const tris = worldTriangles(g);
+        let inner = 0, outer = 0, innerMiss = 0, outerHit = 0;
+        for (let x = 4.2; x <= 5.8; x += 0.05) {
+            for (let y = 4.2; y <= 5.8; y += 0.05) {
+                const d = Math.hypot(x - 5, y - 5);
+                if (d <= 5 * 0.985) { inner++; if (!isCovered(tris, { x, y })) innerMiss++; }
+                if (d >= 5 * 1.02) { outer++; if (isCovered(tris, { x, y })) outerHit++; }
+            }
+        }
+        assert.ok(inner > 100, `内点样本应充足，实际 ${inner}`);
+        assert.equal(innerMiss, 0, '整圆内部不得有空洞');
+        assert.equal(outerHit, 0, '整圆外部不得有溢出');
+    });
+
+    test('窄宽（w<1）/ 零宽 + 圆头不崩', () => {
+        for (const w of [0.4, 0, 1e-9]) {
+            const g = expand_triangle_strip([{ x: 0, y: 0, w }, { x: 20, y: 0, w }], 0,
+                { lineCap: 'round', capSegments: 4 });
+            assertAllFinite(g.positions, `w=${w} positions`);
+            assertAllFinite(g.normals, `w=${w} normals`);
+            assertAllFinite(g.lineWidths, `w=${w} lineWidths`);
+            assert.equal(g.sampleCount, 2 + 2 * 4);
+            for (let i = 0; i < g.indexCount; i++) assert.ok(g.indices[i] < g.vertexCount);
+            // 极窄宽度下全部顶点仍应收敛到中心线附近（半宽 < 0.5px）
+            for (let v = 0; v < g.vertexCount; v++) {
+                const p = stripWorld(g, v);
+                assert.ok(Math.abs(p.x) <= 20.5 && Math.abs(p.y) <= 0.5, `w=${w} 顶点应在线段附近`);
+            }
+        }
+    });
+
+    test('NaN 安全：端点非有限 → 该端不起帽，且不新增非有限数据', () => {
+        const K = 4;
+        // 约定：expand_triangle_strip 不做入参消毒（由 _stroke_to_group 的 _sanitize_nodes
+        // 负责）→ 平头结果中条带本身的 NaN 原样保留；圆头只保证「帽不新增 NaN」。
+        const nanStart = [{ x: NaN, y: 0, w: 5 }, { x: 10, y: 0, w: 5 }];
+        const a = expand_triangle_strip(nanStart, 0, { lineCap: 'round', capSegments: K });
+        assert.equal(a.sampleCount, 2 + K, '起点非有限 → 只补终点帽');
+        assert.equal(nonFiniteCount(a.positions), nonFiniteCount(expand_triangle_strip(nanStart, 0, {}).positions),
+            '帽顶点不得引入新的非有限坐标');
+        assert.equal(nonFiniteCount(a.normals), 0, '法线（含帽）全部有限');
+        // 终点帽（后 K 个采样）全部有限
+        for (let s = a.sampleCount - K; s < a.sampleCount; s++) {
+            assert.ok(Number.isFinite(a.positions[s * 4]) && Number.isFinite(a.positions[s * 4 + 1]));
+        }
+        // 中点 NaN（非端点）：两端均起帽（中间 NaN 只影响法线退化回退）
+        const midNaN = [{ x: 0, y: 0, w: 5 }, { x: NaN, y: NaN, w: 5 }, { x: 30, y: 0, w: 5 }];
+        const b = expand_triangle_strip(midNaN, 0, { lineCap: 'round', capSegments: K });
+        assert.equal(b.sampleCount, 3 + 2 * K, '中点点位 NaN 不影响两端帽');
+        assert.equal(nonFiniteCount(b.normals), 0, '中点点位 NaN → 法线退化回退，仍有限');
+        // 两端均非有限：无帽（回退平直），且不抛错
+        const bothNaN = [{ x: NaN, y: 0, w: 5 }, { x: 10, y: NaN, w: 5 }];
+        const c = expand_triangle_strip(bothNaN, 0, { lineCap: 'round', capSegments: K });
+        assert.equal(c.sampleCount, 2, '两端非有限 → 无帽');
+        assert.equal(nonFiniteCount(c.positions), nonFiniteCount(expand_triangle_strip(bothNaN, 0, {}).positions));
+        // 宽度 NaN：该端同样不起帽
+        const wNaN = [{ x: 0, y: 0, w: NaN }, { x: 10, y: 0, w: 5 }];
+        const d = expand_triangle_strip(wNaN, 0, { lineCap: 'round', capSegments: K });
+        assert.equal(d.sampleCount, 2 + K, '起点宽度 NaN → 只补终点帽');
+        assert.equal(nonFiniteCount(d.lineWidths), nonFiniteCount(expand_triangle_strip(wNaN, 0, {}).lineWidths),
+            '帽顶点不得引入新的非有限线宽');
+    });
+
+    test('capSegments 非法值回退默认 / 钳制', () => {
+        const pts = [{ x: 0, y: 0, w: 10 }, { x: 50, y: 0, w: 10 }];
+        const base = expand_triangle_strip(pts, 0, { lineCap: 'round' });
+        for (const bad of [undefined, NaN, Infinity, 0, -3, 'x']) {
+            const g = expand_triangle_strip(pts, 0, { lineCap: 'round', capSegments: bad });
+            assert.equal(g.sampleCount, base.sampleCount, `capSegments=${String(bad)} 应回退默认`);
+        }
+        const clamped = expand_triangle_strip(pts, 0, { lineCap: 'round', capSegments: 1e9 });
+        assert.equal(clamped.sampleCount, 2 + 2 * 64, 'capSegments 上限 64');
+        const one = expand_triangle_strip(pts, 0, { lineCap: 'round', capSegments: 1 });
+        assert.equal(one.sampleCount, 2 + 2, 'capSegments=1 → 每端 1 个扇形采样');
+    });
+
+    test('erase 组同样获得圆头帽（半径 = eraserSize/2）', () => {
+        const out = build_stroke_geometry(
+            [{ type: 'erase', eraserSize: 30, points: HORIZONTAL(2) }],
+            { lineCap: 'round' },
+        );
+        assert.ok(out.erase);
+        const K = 12;
+        assert.equal(out.erase.sampleCount, 17 + 2 * K, '擦除常量路径 1+8N + 两端帽');
+        for (let s = 0; s < K; s++) {
+            for (let v = 0; v < 2; v++) {
+                const w = stripWorld(out.erase, s * 2 + v);
+                assert.ok(Math.abs(Math.hypot(w.x, w.y) - 15) < 1e-6, '擦除帽半径 = eraserSize/2 = 15');
+            }
+        }
+    });
+
+    test('几何层默认保持平直（lineCap 缺省 = butt，显式 butt 亦然）', () => {
+        const pts = [{ x: 0, y: 0, w: 10 }, { x: 50, y: 0, w: 10 }];
+        const flat = expand_triangle_strip(pts, 0);
+        const butt = expand_triangle_strip(pts, 0, { lineCap: 'butt', lineJoin: 'bevel' });
+        assert.equal(butt.sampleCount, flat.sampleCount);
+        assert.equal(butt.indexCount, flat.indexCount);
+        assert.equal(butt.lineCap, 'butt');
+        assert.equal(butt.lineJoin, 'bevel');
+        // 与默认逐字节一致
+        for (let i = 0; i < flat.positions.length; i++) assert.equal(butt.positions[i], flat.positions[i]);
+    });
+});
+
+describe('圆角连接（lineJoin = round）', () => {
+    // 拐角 fixture：(0,0) → (50,0) → (50,50)，w=20（r=10）
+    const CORNER = [{ x: 0, y: 0, w: 20 }, { x: 50, y: 0, w: 20 }, { x: 50, y: 50, w: 20 }];
+
+    test('join 采样数公式：1(A) + steps1 + steps2 + 1(条带副本)', () => {
+        // n_0=(0,1)@90°，n_1=(-.707,.707)@135°，n_2=(-1,0)@180°；
+        // A=-n_0@270°，M=-n_1@315°，B=-n_2@0° → a1=a2=π/4，steps=ceil(45°/15°)=3
+        const g = expand_triangle_strip(CORNER, 0, { lineJoin: 'round', capSegments: 12 });
+        assert.equal(g.sampleCount, 3 + 1 + 3 + 3 + 1, '3 条带 + 扇形(A+3+3) + 副本');
+        assert.equal(g.vertexCount, g.sampleCount * 2);
+        assert.equal(g.indexCount, (g.sampleCount - 1) * 6);
+        for (let i = 0; i < g.indexCount; i++) assert.ok(g.indices[i] < g.vertexCount);
+    });
+
+    test('join 扇形半径 = 拐点 line_width/2 且位于拐点', () => {
+        const g = expand_triangle_strip(CORNER, 0, { lineJoin: 'round' });
+        // 插入区间 = 采样 1 之后、采样 2 之前（采样 1 为拐点）
+        for (let s = 2; s < g.sampleCount - 1; s++) {
+            assert.equal(g.positions[s * 4], 50, '扇形采样位于拐点 x');
+            assert.equal(g.positions[s * 4 + 1], 0, '扇形采样位于拐点 y');
+            for (let v = 0; v < 2; v++) {
+                const w = stripWorld(g, s * 2 + v);
+                assert.ok(Math.abs(Math.hypot(w.x - 50, w.y) - 10) < 1e-6, '扇形顶点距拐点 = r');
+            }
+        }
+    });
+
+    test('join 填充外侧楔形（无裂缝）：探测点由「未覆盖」翻转为「已覆盖」', () => {
+        const flat = expand_triangle_strip(CORNER, 0, {});
+        const round = expand_triangle_strip(CORNER, 0, { lineJoin: 'round' });
+        const ft = worldTriangles(flat), rt = worldTriangles(round);
+        // 外侧楔形探测点（拐角 (50,0) 的右下外侧，角度 ≈292°，半径 8 ≤ r=10）
+        const probe = { x: 53.0, y: -7.42 };
+        assert.equal(isCovered(ft, probe), false, '平头下该点应落在 bevel 缺口');
+        assert.equal(isCovered(rt, probe), true, '圆角连接应填平该缺口');
+    });
+
+    test('join 覆盖单调：圆头 ⊇ 平头（grid 无一处回归）', () => {
+        const flat = expand_triangle_strip(CORNER, 0, {});
+        const round = expand_triangle_strip(CORNER, 0, { lineJoin: 'round' });
+        const ft = worldTriangles(flat), rt = worldTriangles(round);
+        let checked = 0, regress = 0;
+        for (let x = -12; x <= 62; x += 0.5) {
+            for (let y = -12; y <= 62; y += 0.5) {
+                checked++;
+                if (isCovered(ft, { x, y }) && !isCovered(rt, { x, y })) regress++;
+            }
+        }
+        assert.ok(checked > 5000, `网格样本应充足，实际 ${checked}`);
+        assert.equal(regress, 0, '圆头结果必须包含平头结果的全部覆盖');
+    });
+
+    test('join 首尾法线连续：扇形从 -n_(i-1) 精确起步、以 -n_(i+1) 收尾', () => {
+        const g = expand_triangle_strip(CORNER, 0, { lineJoin: 'round' });
+        const ang = (s) => normalAngle(g, s);
+        // 链式顺序：[s0, s1, A, (a1×3), (a2×3)=B, 副本, s2] → A@2 … B@sampleCount-3, 副本@sampleCount-2
+        // 扇形首采样（索引 2，紧跟拐点采样 1）：-n_0 = (0,-1) → -90°
+        assert.ok(Math.abs(ang(2) + Math.PI / 2) < 1e-6, `扇形首法线应为 -n_0，实际 ${ang(2)}`);
+        // 扇形末采样（索引 sampleCount-3）：-n_2 = (1,0) → 0°
+        assert.ok(Math.abs(ang(g.sampleCount - 3) - 0) < 1e-6,
+            `扇形末法线应为 -n_2，实际 ${ang(g.sampleCount - 3)}`);
+        // 副本（索引 sampleCount-2）= 拐点条带法线 n_1 = (-0.707, 0.707) → 135°
+        const dup = normalAt(g, g.sampleCount - 2);
+        assert.ok(Math.abs(dup.x + Math.SQRT1_2) < 1e-6 && Math.abs(dup.y - Math.SQRT1_2) < 1e-6,
+            `副本应复原拐点条带法线，实际 (${dup.x},${dup.y})`);
+        // 末采样（索引 sampleCount-1）为条带自身末点，法线 n_2 = (-1,0)
+        const tail = normalAt(g, g.sampleCount - 1);
+        assert.ok(Math.abs(tail.x + 1) < 1e-6 && Math.abs(tail.y) < 1e-6,
+            `末采样应为条带末点法线 n_2，实际 (${tail.x},${tail.y})`);
+        // 扇形角度链（索引 2..sampleCount-3）每步恒为 π/12：-90° → -45° → 0°
+        const chain = [];
+        for (let s = 2; s <= g.sampleCount - 3; s++) chain.push(ang(s));
+        assert.equal(chain.length, 7, '扇形采样数 = 1(A) + 3 + 3(B)');
+        for (let i = 1; i < chain.length; i++) {
+            const d = chain[i] - chain[i - 1];
+            assert.ok(Math.abs(d - Math.PI / 12) < 1e-6, `扇形步进应恒为 π/12，实际 ${d}`);
+        }
+    });
+
+    test('直线段 + join 无增量（与平头逐字节一致）', () => {
+        const straight = [{ x: 0, y: 0, w: 10 }, { x: 30, y: 0, w: 10 }, { x: 60, y: 0, w: 10 }];
+        const flat = expand_triangle_strip(straight, 0xdeadbeef, {});
+        const round = expand_triangle_strip(straight, 0xdeadbeef, { lineJoin: 'round' });
+        assert.equal(round.sampleCount, flat.sampleCount, '直线无扇形增量');
+        for (let i = 0; i < flat.positions.length; i++) assert.equal(round.positions[i], flat.positions[i]);
+        for (let i = 0; i < flat.normals.length; i++) assert.equal(round.normals[i], flat.normals[i]);
+        assert.equal(round.indexCount, flat.indexCount);
+    });
+
+    test('帽 + 连接同时开启：数量可叠加且覆盖仍单调', () => {
+        const K = 12;
+        const g = expand_triangle_strip(CORNER, 0, { lineCap: 'round', lineJoin: 'round' });
+        // 两端帽 2K + join(1+3+3+1) = 24 + 8
+        assert.equal(g.sampleCount, 3 + 2 * K + 8);
+        const flat = expand_triangle_strip(CORNER, 0, {});
+        const ft = worldTriangles(flat), rt = worldTriangles(g);
+        let regress = 0;
+        for (let x = -15; x <= 65; x += 1) {
+            for (let y = -15; y <= 55; y += 1) {
+                if (isCovered(ft, { x, y }) && !isCovered(rt, { x, y })) regress++;
+            }
+        }
+        assert.equal(regress, 0, '帽 + 连接的组合仍须只增不改');
+    });
+
+    test('退化输入 + 圆头：全重复点 / 折返不崩且有限', () => {
+        const dups = Array.from({ length: 4 }, () => ({ x: 7, y: 7, w: 8 }));
+        const g = expand_triangle_strip(dups, 0, { lineCap: 'round', lineJoin: 'round' });
+        assertAllFinite(g.positions, 'dups positions');
+        assertAllFinite(g.normals, 'dups normals');
+        assertAllFinite(g.lineWidths, 'dups lineWidths');
+        for (let i = 0; i < g.indexCount; i++) assert.ok(g.indices[i] < g.vertexCount);
+        // 全重复点：两端帽叠加成整圆（半径 4），全覆盖内部
+        const tris = worldTriangles(g);
+        for (let x = 3.5; x <= 10.5; x += 0.5) {
+            for (let y = 3.5; y <= 10.5; y += 0.5) {
+                if (Math.hypot(x - 7, y - 7) <= 4 * 0.985) {
+                    assert.ok(isCovered(tris, { x, y }), `(${x},${y}) 应在圆点内`);
+                }
+            }
+        }
+        // 急折返（拐角 > 150°）：法线退化路径 + join 守卫仍安全
+        const hairpin = [{ x: 0, y: 0, w: 10 }, { x: 40, y: 0, w: 10 }, { x: 39.5, y: 0.2, w: 10 }, { x: 0, y: 0.4, w: 10 }];
+        const h = expand_triangle_strip(hairpin, 0, { lineCap: 'round', lineJoin: 'round' });
+        assertAllFinite(h.positions, 'hairpin positions');
+        assertAllFinite(h.normals, 'hairpin normals');
+        for (let i = 0; i < h.indexCount; i++) assert.ok(h.indices[i] < h.vertexCount);
+    });
+
+    test('build_stroke_geometry：lineCap=round 默认不带 join（lineJoin 需显式 round）', () => {
+        // 带真实拐角的笔画（水平 → 右上斜），直线 fixture 不产生 join 增量
+        const cornerPts = [
+            { fromX: 0, fromY: 0, toX: 10, toY: 0 },
+            { fromX: 10, fromY: 0, toX: 20, toY: 10 },
+        ];
+        const capsOnly = build_stroke_geometry([makeStroke(cornerPts)], { lineCap: 'round' });
+        const both = build_stroke_geometry([makeStroke(cornerPts)], { lineCap: 'round', lineJoin: 'round' });
+        assert.ok(both.draw.sampleCount > capsOnly.draw.sampleCount, 'join 应追加扇形采样');
+        // caps-only：采样数 = 8N+1+2K（join 未启用）
+        assert.equal(capsOnly.draw.sampleCount, 8 * 2 + 1 + 24);
+        assert.equal(both.draw.lineJoin, 'round');
+        assert.equal(capsOnly.draw.lineJoin, 'bevel');
+        // 直线笔画两侧配置采样数一致（无拐角即无 join 增量）
+        const flatLine = build_stroke_geometry([makeStroke(HORIZONTAL(3))], { lineCap: 'round', lineJoin: 'round' });
+        const flatLine2 = build_stroke_geometry([makeStroke(HORIZONTAL(3))], { lineCap: 'round' });
+        assert.equal(flatLine.draw.sampleCount, flatLine2.draw.sampleCount);
+    });
+});
