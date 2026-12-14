@@ -27,7 +27,7 @@
  *    条带采样点副本，使原 quad Q_i（副本 → 采样 i+1）逐字节保留——扇形链路只
  *    增不改，故圆头结果 ⊇ 平头结果（只增不改，见测试的覆盖单调性用例）。扇形
  *    终点不可直接衔接下一条带采样（法线旋转 180° 的 quad 两三角互相重叠、遗留
- *    楔形空洞，该破面已由数值覆盖测试锁定）。
+ *    楔形空洞，该破面已由数值覆盖测试锁定）。与端帽同一契约：非有限拐点不插扇形。
  *  - 与 Canvas2D 的差异：Canvas2D 为真圆弧，本实现用 K 段外切弦扇形近似，最大
  *    欠覆盖 r·(1 - cos(π/2K))（K=12 时约为半径的 0.86%：r=10px ≈ 0.09px、
  *    r=30px ≈ 0.26px，亚像素级，测试以 0.985r / 1.02r 双阈值锁定）；帽/连接
@@ -404,6 +404,9 @@ export function expand_triangle_strip(points, colorU32, options = {}) {
     for (let i = 0; i < n; i++) {
         seqX.push(cx[i]); seqY.push(cy[i]); seqW.push(cw[i]); seqNX.push(cnx[i]); seqNY.push(cny[i]);
         if (!roundJoin || i === 0 || i === n - 1) continue;
+        // 与端帽同一契约：非有限拐点不插扇形（扇形采样会复制该拐点的位置/宽度，
+        // 否则 NaN 会被复制多份进 GPU buffer；生产路径已由 _sanitize_* 保证有限）
+        if (!_cap_endpoint(cx, cy, cw, i)) continue;
         const ax = -cnx[i - 1], ay = -cny[i - 1];  // A = -n_(i-1)：外侧楔形扇形起点
         const mx = -cnx[i], my = -cny[i];          // M = -n_i：外侧楔形角平分方向
         const bx = -cnx[i + 1], by = -cny[i + 1];  // B = -n_(i+1)：外侧楔形扇形终点

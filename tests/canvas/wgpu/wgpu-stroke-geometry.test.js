@@ -784,6 +784,33 @@ describe('圆头端帽 — 数量公式与几何构造', () => {
         assert.equal(outerHit, 0, '整圆外部不得有溢出');
     });
 
+    test('弦扇形近似的精确理论界：内切多边形内径 = r·cos(π/2K) 内全覆、r 外必空', () => {
+        // K 段外切弦扇形（相邻法线角步长 π/K = 15°，楔形半角 π/2K = 7.5°）：
+        // 最大欠覆盖 = r·(1 - cos(π/2K)) ≈ 0.86%·r（K=12、r=15px → ≈0.13px，亚像素级）
+        const W = 30, R = W / 2, K = 12;
+        const g = expand_triangle_strip([{ x: 100, y: 100, w: W }, { x: 100, y: 100, w: W }], 0, { lineCap: 'round' });
+        const tris = worldTriangles(g);
+        const apothem = R * Math.cos(Math.PI / (2 * K)); // 内切多边形内径（保证全覆盖的半径）
+        const sagitta = R * (1 - Math.cos(Math.PI / (2 * K))); // 单楔形最大欠覆盖（弧-弦矢高）
+        assert.ok(Math.abs(sagitta - R * 0.0085561) < 1e-4, `K=12 矢高应 ≈ 0.86%·r，实际 ${sagitta}`);
+        let inner = 0, innerMiss = 0, outer = 0, outerHit = 0;
+        for (let a = 0; a < Math.PI * 2; a += Math.PI / 720) {
+            const cx = 100 + apothem * 0.999 * Math.cos(a), cy = 100 + apothem * 0.999 * Math.sin(a);
+            inner++; if (!isCovered(tris, { x: cx, y: cy })) innerMiss++;
+            const ox = 100 + R * 1.001 * Math.cos(a), oy = 100 + R * 1.001 * Math.sin(a);
+            outer++; if (isCovered(tris, { x: ox, y: oy })) outerHit++;
+        }
+        assert.equal(innerMiss, 0, `r·cos(π/2K)·0.999 内不得有空洞（欠覆盖上限 ${sagitta.toFixed(4)}px）`);
+        assert.equal(outerHit, 0, 'r·1.001 外不得有溢出');
+        // 欠覆盖带内（矢高区间）确实存在未被覆盖点 → 证明「近似」而非「等价」
+        let bandMiss = 0, bandTotal = 0;
+        for (let a = 0; a < Math.PI * 2; a += Math.PI / 360) {
+            const bx = 100 + R * 0.9995 * Math.cos(a), by = 100 + R * 0.9995 * Math.sin(a);
+            bandTotal++; if (!isCovered(tris, { x: bx, y: by })) bandMiss++;
+        }
+        assert.ok(bandMiss > 0 && bandMiss < bandTotal, `矢高带应部分未覆（${bandMiss}/${bandTotal}），印证弦近似`);
+    });
+
     test('窄宽（w<1）/ 零宽 + 圆头不崩', () => {
         for (const w of [0.4, 0, 1e-9]) {
             const g = expand_triangle_strip([{ x: 0, y: 0, w }, { x: 20, y: 0, w }], 0,
@@ -1021,5 +1048,245 @@ describe('圆角连接（lineJoin = round）', () => {
         const flatLine = build_stroke_geometry([makeStroke(HORIZONTAL(3))], { lineCap: 'round', lineJoin: 'round' });
         const flatLine2 = build_stroke_geometry([makeStroke(HORIZONTAL(3))], { lineCap: 'round' });
         assert.equal(flatLine.draw.sampleCount, flatLine2.draw.sampleCount);
+    });
+
+    test('圆头 ⊇ 平头的顶点级证明：每个平头三角形原样存在于圆头结果中', () => {
+        // 「替代 quad 可证明覆盖原 quad」的最强形式：扇形链路之后追加的条带副本
+        // 使原 quad Q_i（副本 → 采样 i+1）逐顶点保留 → 平头三角形集合是圆头三角形
+        // 集合的子集（不只是面积覆盖）。
+        const flat = expand_triangle_strip(CORNER, 0, {});
+        const round = expand_triangle_strip(CORNER, 0, { lineCap: 'round', lineJoin: 'round' });
+        const key = (t) => t.map(p => `${p.x.toFixed(4)},${p.y.toFixed(4)}`).join('|');
+        const roundSet = new Set(worldTriangles(round).map(key));
+        const flatTris = worldTriangles(flat);
+        assert.ok(flatTris.length > 0);
+        for (const t of flatTris) {
+            assert.ok(roundSet.has(key(t)), `平头三角形 ${key(t)} 未原样出现在圆头结果中`);
+        }
+        assert.ok(worldTriangles(round).length > flatTris.length, '圆头应严格新增扇形三角形');
+    });
+});
+
+// ==================== 條帶對拍：圓頭開啟後條帶部分仍與 pen_tessellator 逐點一致 ====================
+
+/** 直角拐角 fixture（供選項語義 / 對拍複用） */
+const CORNER_PTS = [{ x: 0, y: 0, w: 20 }, { x: 50, y: 0, w: 20 }, { x: 50, y: 50, w: 20 }];
+
+/**
+ * 重建 tessellator 的录制：pathPts = 去重后的真实采样点序列（位置精确）；
+ * batches = 每次 beginPath/moveTo 起批（含初始批）——Canvas2D 以 WIDTH_EPSILON=0.5
+ * 换批，批内 lineWidth 为常数，故记录里的 lineWidth 是「批宽度」而非逐点宽度，
+ * 逐点宽度基准由 batches 的錨點 + 換批結構間接給出（見 assertWidthsMatchRecording）。
+ */
+function tessellationRecording(points, lineWidth, options) {
+    const ref = tess().tessellator_build_stroke_from_stroke_data({ points, lineWidth, color: '#000' }, options);
+    assert.ok(ref && ref.segments.length >= 1, 'tessellator 参考应可构建');
+    const { ctx, calls } = createRecordingCtx();
+    tess().tessellator_render_stroke(ctx, ref);
+    const pathPts = [], batches = [];
+    for (const c of calls) {
+        if (c.name !== 'moveTo' && c.name !== 'lineTo') continue;
+        const [x, y] = c.args;
+        const w = c.state.lineWidth;
+        const last = pathPts[pathPts.length - 1];
+        if (c.name === 'moveTo') {
+            batches.push({ x, y, w });
+            // 换批重描：新批 moveTo(pts[i-1]) 与上一条 lineTo 同点 → 不计入点序列
+            if (last && Math.abs(last.x - x) < 1e-9 && Math.abs(last.y - y) < 1e-9) continue;
+        }
+        pathPts.push({ x, y, w });
+    }
+    return { pathPts, batches };
+}
+
+/** 复刻 tessellator_render_stroke 的换批步行进（WIDTH_EPSILON = 0.5） */
+function batchWalk(widths) {
+    const out = [{ i: 0, w: widths[0] }];
+    let batch = widths[0];
+    for (let i = 1; i < widths.length; i++) {
+        if (Math.abs(widths[i] - batch) >= 0.5) { batch = widths[i]; out.push({ i, w: widths[i] }); }
+    }
+    return out;
+}
+
+/**
+ * 逐点宽度差分（容差 1e-4）：GPU 条带逐点宽度驱动的换批步行进，必须与 Canvas2D
+ * 录制到的批结构（批数 / 批起点 / 批宽度）完全一致——批起点即「真实逐点宽度」錨點。
+ */
+function assertWidthsMatchRecording(stripWidths, rec, label) {
+    assert.equal(stripWidths.length, rec.pathPts.length, `${label} 条带采样数应等于参考点数`);
+    const walk = batchWalk(stripWidths);
+    assert.equal(walk.length, rec.batches.length,
+        `${label} 换批次数应一致（GPU ${walk.length} vs Canvas2D ${rec.batches.length}）`);
+    for (let b = 0; b < walk.length; b++) {
+        const startIdx = b === 0 ? 0 : walk[b].i - 1; // 换批时 moveTo 重描于前一采样点
+        assert.ok(Math.abs(rec.batches[b].x - rec.pathPts[startIdx].x) <= 1e-4
+            && Math.abs(rec.batches[b].y - rec.pathPts[startIdx].y) <= 1e-4,
+            `${label} 第 ${b} 批起点应为前一采样点`);
+        assert.ok(Math.abs(stripWidths[walk[b].i] - rec.batches[b].w) <= 1e-4,
+            `${label} 第 ${b} 批（錨點 ${walk[b].i}）宽度：${stripWidths[walk[b].i]} vs ${rec.batches[b].w}`);
+    }
+}
+
+describe('條帶對拍 — 圓頭開啟後條帶部分與 pen_tessellator 逐點一致（Float32 容差 1e-4）', () => {
+    const K = 12; // CAP_SEGMENTS 默认
+
+    test('storedWidths 变宽 + round cap/join：条带逐点位置 / 宽度一致，帽零長於端點', () => {
+        const pts = HORIZONTAL(5, 12);
+        const sw = [11, 3, 9, 2, 13];
+        const rec = tessellationRecording(pts, 10, { storedWidths: sw });
+        assert.equal(rec.pathPts.length, 8 * 5 + 5, 'tessellator 带收尾采样');
+
+        const g = build_stroke_geometry([makeStroke(pts, { storedWidths: sw })],
+            { penEffectMode: 'full', lineCap: 'round', lineJoin: 'round' }).draw;
+        assert.equal(g.sampleCount, rec.pathPts.length + 2 * K, '直线 fixture 无 join 增量：条带 + 两端帽');
+        for (let i = 0; i < rec.pathPts.length; i++) {
+            const s = K + i;
+            assert.ok(Math.abs(g.positions[s * 4] - rec.pathPts[i].x) <= 1e-4,
+                `第 ${i} 点 x：${g.positions[s * 4]} vs ${rec.pathPts[i].x}`);
+            assert.ok(Math.abs(g.positions[s * 4 + 1] - rec.pathPts[i].y) <= 1e-4,
+                `第 ${i} 点 y：${g.positions[s * 4 + 1]} vs ${rec.pathPts[i].y}`);
+            assert.equal(g.lineWidths[s * 2 + 1], g.lineWidths[s * 2], '两侧顶点同宽');
+        }
+        // 起点帽全部零長于首节点 (0,0)，终点帽全部零長于末节点 (60,0)
+        for (let s = 0; s < K; s++) {
+            assert.ok(Math.abs(g.positions[s * 4]) <= 1e-4 && Math.abs(g.positions[s * 4 + 1]) <= 1e-4, `起点帽 ${s}`);
+        }
+        for (let s = g.sampleCount - K; s < g.sampleCount; s++) {
+            assert.ok(Math.abs(g.positions[s * 4] - 60) <= 1e-4 && Math.abs(g.positions[s * 4 + 1]) <= 1e-4, `终点帽 ${s}`);
+        }
+        const stripWidths = [];
+        for (let i = 0; i < rec.pathPts.length; i++) stripWidths.push(g.lineWidths[(K + i) * 2]);
+        assertWidthsMatchRecording(stripWidths, rec, 'storedWidths 变宽');
+        assertAllFinite(g.normals, 'normals');
+    });
+
+    test('penEffectMode=full 无 stored（速度重算 + 起笔 taper）：条带逐点一致', () => {
+        const pts = HORIZONTAL(8, 40);
+        const rec = tessellationRecording(pts, 10, {});
+        assert.equal(rec.pathPts.length, 8 * 8 + 5);
+
+        const g = build_stroke_geometry([makeStroke(pts, { lineWidth: 10 })],
+            { penEffectMode: 'full', lineCap: 'round', lineJoin: 'round' }).draw;
+        assert.equal(g.sampleCount, rec.pathPts.length + 2 * K);
+        let maxPosErr = 0;
+        const stripWidths = [];
+        for (let i = 0; i < rec.pathPts.length; i++) {
+            const s = K + i;
+            maxPosErr = Math.max(maxPosErr,
+                Math.abs(g.positions[s * 4] - rec.pathPts[i].x), Math.abs(g.positions[s * 4 + 1] - rec.pathPts[i].y));
+            stripWidths.push(g.lineWidths[s * 2]);
+        }
+        assert.ok(maxPosErr <= 1e-4, `最大位置误差 ${maxPosErr} 应 ≤ 1e-4（Float32 舍入）`);
+        assertWidthsMatchRecording(stripWidths, rec, '速度重算 + taper');
+        assertAllFinite(g.positions, 'positions');
+        assertAllFinite(g.normals, 'normals');
+    });
+
+    test('带真实拐角 + round join：条带按序全匹配，插入采样零長於既有条带采样点', () => {
+        const pts = [
+            { fromX: 0, fromY: 0, toX: 10, toY: 0 },
+            { fromX: 10, fromY: 0, toX: 20, toY: 10 },
+            { fromX: 20, fromY: 10, toX: 30, toY: 25 },
+        ];
+        const sw = [8, 12, 6];
+        const rec = tessellationRecording(pts, 10, { storedWidths: sw });
+        assert.equal(rec.pathPts.length, 8 * 3 + 5);
+
+        const g = build_stroke_geometry([makeStroke(pts, { storedWidths: sw })],
+            { penEffectMode: 'full', lineCap: 'round', lineJoin: 'round' }).draw;
+        assert.ok(g.sampleCount > rec.pathPts.length + 2 * K, '应有帽 + 连接增量');
+
+        // 贪心有序子序列匹配（位置命中即计为条带采样；Canvas2D 录制宽度为批宽度，
+        // 逐点宽度基准另由 assertWidthsMatchRecording 的锚点结构驗證）
+        const matched = new Set();
+        const matchedWidths = [];
+        let si = 0;
+        for (const rp of rec.pathPts) {
+            let found = -1;
+            for (let s = si; s < g.sampleCount; s++) {
+                if (Math.abs(g.positions[s * 4] - rp.x) <= 1e-4
+                    && Math.abs(g.positions[s * 4 + 1] - rp.y) <= 1e-4) { found = s; break; }
+            }
+            assert.ok(found >= 0, `参考点 (${rp.x},${rp.y}) 未在 GPU 序列中按序命中`);
+            matched.add(found);
+            matchedWidths.push(g.lineWidths[found * 2]);
+            si = found + 1;
+        }
+        assert.equal(matched.size, rec.pathPts.length, '每个参考点恰好命中一个采样');
+        assertWidthsMatchRecording(matchedWidths, rec, '拐角 + join');
+        // 未命中采样（帽 / 连接扇形）必须与某个已命中条带采样同位置同宽度（零長叠加）
+        for (let s = 0; s < g.sampleCount; s++) {
+            if (matched.has(s)) continue;
+            const twin = [...matched].some(m =>
+                Math.abs(g.positions[s * 4] - g.positions[m * 4]) <= 1e-4
+                && Math.abs(g.positions[s * 4 + 1] - g.positions[m * 4 + 1]) <= 1e-4
+                && Math.abs(g.lineWidths[s * 2] - g.lineWidths[m * 2]) <= 1e-4);
+            assert.ok(twin, `插入采样 ${s} 应零長于某个条带采样点`);
+        }
+    });
+});
+
+// ==================== 選項貫通 — lineCap / lineJoin / capSegments 入参語義 ====================
+
+describe('選項貫通 — 几何层入参語義（严格 === \'round\' 才触发圆头）', () => {
+    test('lineCap：仅严格小写 \'round\' 触发端帽；square / 大寫 / null / 0 均按平头', () => {
+        const pts = [{ x: 0, y: 0, w: 10 }, { x: 50, y: 0, w: 10 }];
+        const flat = expand_triangle_strip(pts, 0);
+        for (const v of ['square', 'ROUND', 'Round', null, undefined, 0, true, {}]) {
+            const g = expand_triangle_strip(pts, 0, { lineCap: v });
+            assert.equal(g.sampleCount, flat.sampleCount, `lineCap=${JSON.stringify(v)} 不应触发端帽`);
+            assert.equal(g.lineCap, 'butt');
+        }
+        const r = expand_triangle_strip(pts, 0, { lineCap: 'round' });
+        assert.equal(r.sampleCount, flat.sampleCount + 2 * 12);
+        assert.equal(r.lineCap, 'round');
+    });
+
+    test('lineJoin：仅严格小写 \'round\' 触发连接扇形；bevel / miter / 大寫均无增量', () => {
+        const flat = expand_triangle_strip(CORNER_PTS, 0, {});
+        for (const v of ['bevel', 'miter', 'ROUND', null, undefined]) {
+            const g = expand_triangle_strip(CORNER_PTS, 0, { lineJoin: v });
+            assert.equal(g.sampleCount, flat.sampleCount, `lineJoin=${JSON.stringify(v)} 不应触发扇形`);
+            assert.equal(g.lineJoin, 'bevel');
+        }
+        const r = expand_triangle_strip(CORNER_PTS, 0, { lineJoin: 'round' });
+        assert.ok(r.sampleCount > flat.sampleCount, 'round 应触发扇形');
+        assert.equal(r.lineJoin, 'round');
+    });
+
+    test('WGPU_GEOMETRY_DEFAULTS 线帽 / 连接默认平直（API 向后兼容）', () => {
+        assert.equal(WGPU_GEOMETRY_DEFAULTS.lineCap, 'butt');
+        assert.equal(WGPU_GEOMETRY_DEFAULTS.lineJoin, 'bevel');
+        // 不传选项 == 显式 butt/bevel（逐字节一致）
+        const a = build_stroke_geometry([makeStroke(HORIZONTAL(3))]).draw;
+        const b = build_stroke_geometry([makeStroke(HORIZONTAL(3))], { lineCap: 'butt', lineJoin: 'bevel' }).draw;
+        assert.equal(a.sampleCount, b.sampleCount);
+        assert.equal(a.lineCap, 'butt');
+        assert.equal(a.lineJoin, 'bevel');
+        for (let i = 0; i < a.positions.length; i++) assert.equal(a.positions[i], b.positions[i]);
+    });
+
+    test('合并组保留 lineCap / lineJoin 語義（draw + erase 同源）', () => {
+        const strokes = [
+            makeStroke(HORIZONTAL(2)),
+            { type: 'erase', eraserSize: 20, points: HORIZONTAL(2) },
+        ];
+        const out = build_stroke_geometry(strokes, { lineCap: 'round', lineJoin: 'round' });
+        assert.equal(out.draw.lineCap, 'round');
+        assert.equal(out.draw.lineJoin, 'round');
+        assert.equal(out.erase.lineCap, 'round');
+        assert.equal(out.erase.lineJoin, 'round');
+        assert.ok(out.erase.sampleCount > 17, 'erase 组同样带帽');
+    });
+
+    test('capSegments 透传至 build_stroke_geometry（小数 floor / 字符串数字）', () => {
+        const stroke = makeStroke(HORIZONTAL(2));
+        const k4 = build_stroke_geometry([stroke], { lineCap: 'round', capSegments: 4 }).draw;
+        assert.equal(k4.sampleCount, 17 + 2 * 4);
+        const fl = build_stroke_geometry([stroke], { lineCap: 'round', capSegments: 4.9 }).draw;
+        assert.equal(fl.sampleCount, k4.sampleCount, '小数 floor 到 4');
+        const str = build_stroke_geometry([stroke], { lineCap: 'round', capSegments: '4' }).draw;
+        assert.equal(str.sampleCount, k4.sampleCount, '字符串数字可用');
     });
 });
