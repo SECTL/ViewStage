@@ -123,6 +123,13 @@ function main_wgpu_fallback_to_canvas2d(reason) {
 
 /**
  * 全量渲染入口（供 main_render_all_strokes / tile 触发处调用）。
+ *
+ * 视图约定（哪一层负责偏移）：GPU 画布挂在带 CSS transform 的 canvasWrapper 内，
+ * 平移/缩放由容器 CSS transform 独家承担（与 imageElement / 瓦片同一套），故
+ * space = VIEW_SPACE_CANVAS（'canvas'，常量见 wgpu-integration.js）—— 着色器按
+ * 画布坐标系输出（offset/scale 恒等），不再把 canvasX/canvasY/scale 写进 uniform，
+ * 否则会与 CSS transform 叠加两次导致笔迹与图片错位。
+ * 权威说明见 wgpu-integration.js 文件头「视图约定」。
  * @param {{minX:number,minY:number,maxX:number,maxY:number}} [bounds] - 局部脏矩形（透传瓦片管线）
  * @returns {Promise<boolean>} true=已由调度器渲染；false=未渲染（调用方自行走 Canvas2D）
  */
@@ -134,6 +141,9 @@ async function main_wgpu_render_all(bounds) {
         canvasY: state.canvasY,
         scale: state.scale,
         bounds,
+        // 视图约定：'canvas' = 画布坐标系（平移/缩放已由 canvasWrapper 的 CSS
+        // transform 承担，着色器 offset/scale 必须恒等，见 wgpu-integration.js）
+        space: 'canvas',
         // 不传 dpr：由 WebGPU 接入层按 calc_annotation_dpr(scale) 动态推导，
         // 与瓦片路径 update_visible_tile_dpr 同语义，并保证 sync_view 判定一致
     });
@@ -142,8 +152,13 @@ async function main_wgpu_render_all(bounds) {
 /**
  * 缩放/平移收尾时同步批注层视图。
  * 语义与 update_visible_tile_dpr(scale) 对齐：仅当推导出的 DPR/尺寸变化才
- * 触发全量重绘，未变化时零开销（画布内容由 CSS transform 跟随）。
+ * 触发全量重绘，未变化时零开销（平移由 canvasWrapper 的 CSS transform 整体
+ * 搬动表面，笔迹与 imageElement/瓦片始終对齐；缩放才改 DPR → 重绘提清晰度）。
  * Canvas2D 路径（开关关闭 / 已整体回退）为空路径。
+ *
+ * 视图约定：space = VIEW_SPACE_CANVAS（'canvas'）—— GPU 画布在 CSS transform
+ * 容器内，偏移由 CSS transform 独家承担，详见 wgpu-integration.js 文件头
+ * 「视图约定」与 main_wgpu_render_all 的同名注释。
  * @returns {boolean} 是否由 WebGPU 后端处理
  */
 function main_wgpu_sync_view() {
@@ -152,6 +167,7 @@ function main_wgpu_sync_view() {
         canvasX: state.canvasX,
         canvasY: state.canvasY,
         scale: state.scale,
+        space: 'canvas',
     });
 }
 
@@ -214,6 +230,12 @@ function main_get_preview_sink() {
                             getConfig: () => DRAW_CONFIG,
                             getState: () => state,
                             getStrokes: () => state.strokeHistory,
+                            // 视图约定：'canvas' = 预览画布与主批注画布一样挂在带 CSS
+                            // transform 的 canvasWrapper 内，平移/缩放由容器 CSS
+                            // transform 独家承担，着色器必须按画布坐标系输出
+                            // （offset/scale 恒等）——否则叠加两次，预览笔与历史
+                            // 笔迹/图片错位。常量见 wgpu-annotation-layer.js
+                            space: 'canvas',
                             hooks: { onInactive: (reason) => this._deactivate(reason) },
                         });
                     }

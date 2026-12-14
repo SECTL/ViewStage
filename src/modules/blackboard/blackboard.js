@@ -347,6 +347,13 @@ class BlackboardManager {
      * 全量渲染入口（供 _render_all_strokes / 切页重建 / resize 调用）。
      * WebGPU 接管时由 GPU 画布全量绘制，跳过瓦片重建（避免双绘）；Canvas2D 时由
      * 调度器经注入钩子委派既有瓦片管线（bounds 局部重绘优化原样透传）。
+     *
+     * 视图约定（哪一层负责偏移，与主窗口 main_wgpu_render_all 一致）：GPU 画布挂在
+     * 带 CSS transform 的 bb_wrapper 内，平移/缩放由容器 CSS transform 独家承担
+     * （瓦片与 GPU 画布的共同父节点，见 _get_render_backend 的 container 注入），
+     * 故 space = 'canvas'（VIEW_SPACE_CANVAS，常量见 wgpu-integration.js）——
+     * 着色器按画布坐标系输出（offset/scale 恒等）。权威说明见 wgpu-integration.js
+     * 文件头「视图约定」。
      * @param {{minX:number,minY:number,maxX:number,maxY:number}} [bounds]
      * @returns {Promise<boolean>} true=已由调度器渲染；false=未渲染（调用方自行走 Canvas2D）
      */
@@ -358,6 +365,9 @@ class BlackboardManager {
             canvasY: this.bb_state.canvas_y,
             scale: this.bb_state.scale,
             bounds,
+            // 视图约定：'canvas' = 画布坐标系（平移/缩放已由 bb_wrapper 的 CSS
+            // transform 承担，着色器 offset/scale 必须恒等，见 wgpu-integration.js）
+            space: 'canvas',
             // 不传 dpr：由 WebGPU 接入层按 calc_annotation_dpr(scale) 动态推导，
             // 与瓦片路径 update_visible_tile_dpr 同语义，并保证 sync_view 判定一致
         });
@@ -366,6 +376,10 @@ class BlackboardManager {
     /**
      * 缩放/平移收尾时同步批注层视图（DPR/尺寸变化才重绘，未变化零开销）。
      * Canvas2D 路径（开关关闭 / 已整体回退）为空路径。
+     *
+     * 视图约定：space = 'canvas'（VIEW_SPACE_CANVAS）—— GPU 画布在 bb_wrapper 的
+     * CSS transform 内，平移/缩放由容器 CSS transform 独家承担，详见
+     * _wgpu_render_all 的同名注释与 wgpu-integration.js 文件头「视图约定」。
      * @returns {boolean} 是否由 WebGPU 后端处理
      */
     _wgpu_sync_view() {
@@ -374,6 +388,7 @@ class BlackboardManager {
             canvasX: this.bb_state.canvas_x,
             canvasY: this.bb_state.canvas_y,
             scale: this.bb_state.scale,
+            space: 'canvas',
         });
     }
 

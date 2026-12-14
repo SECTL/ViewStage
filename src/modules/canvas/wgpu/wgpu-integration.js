@@ -13,6 +13,24 @@
  *  - 任何异常 → console.warn + 自动回退 Canvas2D（本层置 failed 并销毁画布，
  *    调用方 render_all 返回 false 后继续走原有瓦片路径），不中断用户操作。
  *
+ * 视图约定（「哪一层负责偏移」的唯一权威说明，改动前必读）：
+ *  wgpu 批注表面一律挂在带 CSS transform 的容器（canvasWrapper / bb_wrapper）内：
+ *   - 画布 CSS 盒尺寸 = 画布逻辑尺寸（canvasW × canvasH）；
+ *   - 容器 transform = `translate3d(canvasX, canvasY, 0) scale(scale)`
+ *     （transform-origin: 0 0），与 imageElement / 瓦片 / overlay 共用同一套变换。
+ *  ⇒ 对这类表面，「画布坐标 → 屏幕」的平移与缩放由**容器 CSS transform 独家承担**；
+ *    着色器必须按**画布坐标系**输出（offset / scale 恒等：scale=1、offset=（0,0）），
+ *    仅按当前 scale 推导 DPR 作为光栅分辨率（语义同瓦片 _calc_target_dpr）。
+ *  ⇒ 若再把 view.canvasX/canvasY/scale 写进 uniform，就与容器 CSS transform
+ *    **叠加两次**：平移时笔迹相对图片错位 2×canvasX，缩放时偏移 scale²·p 且
+ *    线宽按 scale² 变粗（px 级错位，与 Cam/图片对不齐）。
+ *  仅当表面**不在**该容器内（自带 transform 的贴屏 / 离屏表面，如导出读回）才按
+ *  屏幕坐标系着色：view.canvasX/canvasY/scale 原样进 uniform（VIEW_SPACE_SCREEN）。
+ *  调用方以 view.space 声明所属空间；主窗口（main.js main_wgpu_render_all /
+ *  main_wgpu_sync_view）、黑板（blackboard.js _wgpu_render_all / _wgpu_sync_view）
+ *  与预览 stage（wgpu-annotation-layer.js create_preview_stage）均为
+ *  VIEW_SPACE_CANVAS，三处一致。
+ *
  * 依赖：wgpu-renderer.js（create_wgpu_renderer，内部经 wgpu-stroke-geometry.js 的
  * build_stroke_geometry 生成顶点数据）、wgpu-shaders.js（WGSL）。
  */
@@ -21,6 +39,19 @@ import { create_wgpu_renderer } from './wgpu-renderer.js';
 
 /** 批注画布 className（style 由本模块内联设置，避免新增 CSS 规则影响现有样式表） */
 const CANVAS_CLASS = 'wgpu-annotation-canvas';
+
+/**
+ * 视图空间（view.space）取值 —— 见文件头「视图约定」。
+ * VIEW_SPACE_CANVAS：表面挂在带 CSS transform 的容器内，平移/缩放由容器 CSS
+ *   transform 独家承担 → 着色器 offset/scale 恒等（scale=1、offset=（0,0）），
+ *   DPR 仍按当前 scale 推导（光栅分辨率）。主窗口 / 黑板 / 预览 stage 都是这一种。
+ * VIEW_SPACE_SCREEN：表面自带 transform（不在该容器内），view.canvasX/canvasY/scale
+ *   原样进 uniform。缺省值（保持既有低层契约不变）。
+ *   wgpu-annotation-layer.js 的预览 stage 有同名同位义的常量（按该文件既有约定
+ *   独立复制，不引用接入层）。
+ */
+export const VIEW_SPACE_CANVAS = 'canvas';
+export const VIEW_SPACE_SCREEN = 'screen';
 
 /** 零统计（初始态 / 空历史 / 失败回退） */
 function _zero_stats() {
@@ -159,7 +190,21 @@ export function create_wgpu_integration(options = {}) {
         return renderer;
     }
 
-    /** 解析渲染选项（view 覆盖默认值；默认画布即 wrapper 全幅，故 scale=1/offset=0） */
+    /**
+     * 解析渲染选项（view 覆盖默认值）。
+     *
+     * 空间（view.space，取值见 VIEW_SPACE_* 常量与文件头「视图约定」）决定
+     * **哪一层负责偏移**：
+     *  - VIEW_SPACE_CANVAS：表面在带 CSS transform 的容器（canvasWrapper /
+     *    bb_wrapper）内，平移/缩放已由容器 CSS transform 承担 → 着色器强制按
+     *    画布坐标系输出：scale=1、offset=（0,0），杜绝与 CSS transform 叠加两次；
+     *    DPR 不变（仍按当前 scale 推导，保证缩放着色不掉清晰度）。
+     *  - VIEW_SPACE_SCREEN（缺省）：表面自带 transform，view.canvasX/canvasY/scale
+     *    原样进 uniform（既有低层契约，主要供导出读回等离屏表面使用）。
+     * view.canvasX/canvasY/scale 在两种空间下都随 view 传入（诊断 + screen 空间
+     * 可用），canvas 空间下对着色器变换无效。
+     * @returns {Object} { w, h, dpr, scale, offsetX, offsetY, space, cfg }
+     */
     function resolve_view(view) {
         const cfg = getConfig() || {};
         const st = getState() || {};
@@ -168,10 +213,18 @@ export function create_wgpu_integration(options = {}) {
         const dpr = (view && Number.isFinite(view.dpr) && view.dpr > 0)
             ? view.dpr
             : calc_annotation_dpr(st.scale || 1, cfg);
-        const scale = (view && Number.isFinite(view.scale)) ? view.scale : 1;
-        const offsetX = (view && Number.isFinite(view.canvasX)) ? view.canvasX : 0;
-        const offsetY = (view && Number.isFinite(view.canvasY)) ? view.canvasY : 0;
-        return { w, h, dpr, scale, offsetX, offsetY, cfg };
+        const canvasSpace = view && view.space === VIEW_SPACE_CANVAS;
+        const scale = (canvasSpace) ? 1
+            : ((view && Number.isFinite(view.scale)) ? view.scale : 1);
+        const offsetX = (canvasSpace) ? 0
+            : ((view && Number.isFinite(view.canvasX)) ? view.canvasX : 0);
+        const offsetY = (canvasSpace) ? 0
+            : ((view && Number.isFinite(view.canvasY)) ? view.canvasY : 0);
+        return {
+            w, h, dpr, scale, offsetX, offsetY,
+            space: canvasSpace ? VIEW_SPACE_CANVAS : VIEW_SPACE_SCREEN,
+            cfg,
+        };
     }
 
     /** 几何层选项：与 main_render_strokes_to_context 读同一份 DRAW_CONFIG */
@@ -188,7 +241,10 @@ export function create_wgpu_integration(options = {}) {
     /**
      * 全量渲染一批笔画（按 draw/erase run 保序提交）。
      * @param {Array<Object>} strokes - 笔画历史（与 renderStrokesToContext 同构）
-     * @param {Object} [view] - { canvasX, canvasY, scale, dpr }（见 resolve_view）
+     * @param {Object} [view] - { canvasX, canvasY, scale, dpr?, bounds?, space? }。
+     *        space=VIEW_SPACE_CANVAS（主窗口/黑板/预览的调用点均传此值）时按画布
+     *        坐标系着色（偏移由容器 CSS transform 承担，详见文件头「视图约定」）；
+     *        缺省为 VIEW_SPACE_SCREEN（view 的 canvasX/canvasY/scale 原样进 uniform）。
      * @returns {Promise<boolean>} true=WebGPU 已渲染；false=未启用/失败（调用方回退 Canvas2D）
      */
     async function render_all(strokes, view = {}) {
@@ -244,7 +300,12 @@ export function create_wgpu_integration(options = {}) {
 
     /**
      * 视图同步（缩放/平移收尾时调用）：仅当推导出的 DPR/尺寸变化才全量重绘，
-     * 未变化则直接返回 true（画布已由 CSS transform 跟随，内容无需重画）。
+     * 未变化则直接返回 true。
+     *
+     * 平移不改 DPR → 不重绘：画布内容按画布坐标系存放（view.space=VIEW_SPACE_CANVAS
+     * 时 offset/scale 恒等，见文件头「视图约定」），平移由容器 CSS transform
+     * 整体搬动表面，笔迹与 imageElement/瓦片始終对齐；缩放改 DPR → 全量重绘，
+     * 只是提高光栅分辨率，缩放本身同样由 CSS transform 承担。
      */
     function sync_view(view = {}) {
         if (destroyed || failed || !is_enabled()) return false;

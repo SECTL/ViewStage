@@ -206,6 +206,21 @@ function split_preview_runs(strokes) {
 /** 预览画布 className（样式由本模块内联设置，避免新增 CSS 规则影响现有样式表） */
 const PREVIEW_CANVAS_CLASS = 'wgpu-preview-canvas';
 
+/**
+ * 视图空间（view.space / options.space）取值 —— 与 wgpu-integration.js 的
+ * VIEW_SPACE_* 常量**同源同义**（按本文件既有约定独立复制：本门面不引用接入层，
+ * 避免依赖其内部实现演进）。权威说明见 wgpu-integration.js 文件头「视图约定」。
+ *
+ * VIEW_SPACE_CANVAS：预览表面挂在带 CSS transform 的容器（canvasWrapper）内，
+ *   平移/缩放由容器 CSS transform 独家承担 → 着色器 offset/scale 恒等
+ *   （scale=1、offset=（0,0）），DPR 仍按当前 scale 推导。主窗口的预览 stage
+ *   即这一种（main.js 预览桥传 space=VIEW_SPACE_CANVAS）。
+ * VIEW_SPACE_SCREEN：表面自带 transform，view.canvasX/canvasY/scale 原样进
+ *   uniform（缺省值，保持既有低层契约不变）。
+ */
+export const VIEW_SPACE_CANVAS = 'canvas';
+export const VIEW_SPACE_SCREEN = 'screen';
+
 /** 预览画布 z-index：与 Canvas2D overlay（draw-overlay=4）同级，压过 GPU 批注画布（3） */
 const PREVIEW_Z_INDEX = '4';
 
@@ -225,6 +240,12 @@ const PREVIEW_Z_INDEX = '4';
  *  - 核心创建/初始化/渲染失败：本会话 sticky 置为不可用并回调 onInactive
  *    （调用方回退 Canvas2D overlay 并回放已提交段），绝不与 overlay 同绘。
  *
+ * 视图空间（options.space）：预览画布同样挂在带 CSS transform 的 canvasWrapper 内，
+ * 平移/缩放由容器 CSS transform 独家承担，故主窗口预览桥传 VIEW_SPACE_CANVAS
+ * ——着色器按画布坐标系输出（offset/scale 恒等），与主批注表面同一视图约定
+ * （权威说明见 wgpu-integration.js 文件头「视图约定」）。缺省 VIEW_SPACE_SCREEN
+ * 保持既有低层契约（view 的 canvasX/canvasY/scale 原样进 uniform）。
+ *
  * 进程模型：begin / submit_segments / end 内部串行化（Promise 链），
  * 乱序调用不会颠倒「历史 → 增量」的提交次序。
  */
@@ -237,7 +258,13 @@ export function create_preview_stage(options = {}) {
         backend = 'webgpu',
         hooks = {},
         logger = null,
+        // 视图空间：默认 VIEW_SPACE_SCREEN（既有低层契约）；主窗口预览桥传
+        // VIEW_SPACE_CANVAS —— 预览画布与主批注画布一样挂在带 CSS transform 的
+        // canvasWrapper 内，平移/缩放由容器 CSS transform 独家承担，着色器必须按
+        // 画布坐标系输出，否则与 CSS transform 叠加两次（见「视图约定」注释）。
+        space = VIEW_SPACE_SCREEN,
     } = options;
+    const canvasSpace = space === VIEW_SPACE_CANVAS;
 
     let canvas = null;      // 预览画布（整条会话复用；核心按笔画重建）
     let layer = null;       // 当前批注层（每条笔画 begin 时重建 → 离屏表面重置）
@@ -259,7 +286,12 @@ export function create_preview_stage(options = {}) {
         catch { /* 日志不影响主流程 */ }
     }
 
-    /** 视图：尺寸=画布逻辑尺寸、dpr=动态推导、scale/offset 与主批注路径同一份 state */
+    /**
+     * 视图：尺寸=画布逻辑尺寸、dpr=动态推导；scale/offset 与主批注路径同一份 state，
+     * 但**画布坐标系**（VIEW_SPACE_CANVAS）下强制恒等——平移/缩放由容器 CSS
+     * transform 独家承担，与主批注表面同一视图约定（见 wgpu-integration.js
+     * 文件头「视图约定」）。VIEW_SPACE_SCREEN（缺省）下按 state 原样输出。
+     */
     function resolve_view() {
         const cfg = getConfig() || {};
         const st = getState() || {};
@@ -268,9 +300,11 @@ export function create_preview_stage(options = {}) {
         const scale = Number.isFinite(st.scale) ? st.scale : 1;
         const dpr = calc_preview_dpr(scale, cfg);
         return {
-            w, h, dpr, scale,
-            offsetX: Number.isFinite(st.canvasX) ? st.canvasX : 0,
-            offsetY: Number.isFinite(st.canvasY) ? st.canvasY : 0,
+            w, h, dpr,
+            scale: canvasSpace ? 1 : scale,
+            offsetX: canvasSpace ? 0 : (Number.isFinite(st.canvasX) ? st.canvasX : 0),
+            offsetY: canvasSpace ? 0 : (Number.isFinite(st.canvasY) ? st.canvasY : 0),
+            space: canvasSpace ? VIEW_SPACE_CANVAS : VIEW_SPACE_SCREEN,
         };
     }
 
