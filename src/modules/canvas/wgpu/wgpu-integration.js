@@ -36,6 +36,15 @@
  */
 
 import { create_wgpu_renderer } from './wgpu-renderer.js';
+// PERF-PROBE（wgpu-perf-probe.js，默认关闭）：接入层决策/调度的采集点，
+// 全部受 probe_enabled() 守卫，禁用态零行为变化（守卫块为纯插入行）。
+import {
+    probe_count,
+    probe_enabled,
+    probe_frame_begin,
+    probe_frame_end,
+    probe_mark,
+} from './wgpu-perf-probe.js';
 
 /** 批注画布 className（style 由本模块内联设置，避免新增 CSS 规则影响现有样式表） */
 const CANVAS_CLASS = 'wgpu-annotation-canvas';
@@ -206,6 +215,7 @@ export function create_wgpu_integration(options = {}) {
      * @returns {Object} { w, h, dpr, scale, offsetX, offsetY, space, cfg }
      */
     function resolve_view(view) {
+        if (probe_enabled()) probe_mark('integration:resolve_view');
         const cfg = getConfig() || {};
         const st = getState() || {};
         const w = Math.max(1, Number(cfg.canvasW) || 1);
@@ -251,17 +261,26 @@ export function create_wgpu_integration(options = {}) {
         if (destroyed) return false;
         if (!is_enabled()) { teardown(); return false; }
         if (failed) return false;
+        // ---- PERF-PROBE：接入层决策帧（resolve + 切 run 的开销单独成帧； ----
+        // ---- 渲染核心的 render_strokes 自带帧圈定，会先封存本帧后开自己的帧） ----
+        if (probe_enabled()) probe_frame_begin();
 
         const v = resolve_view(view);
         const list = Array.isArray(strokes) ? strokes : [];
         const t0 = (typeof performance !== 'undefined' && performance.now)
             ? performance.now() : Date.now();
+        if (probe_enabled()) probe_mark('integration:split_runs');
 
         const runs = split_stroke_runs(list);
+        if (probe_enabled()) {
+            probe_mark('integration:submit_runs');
+            probe_count('render_all_calls');
+        }
         if (runs.length === 0) {
             // 空历史（清空 / 撤销到底）：销毁表面，下次渲染自动重建，不残留上一帧
             teardown();
             lastStats = Object.assign(_zero_stats(), { lastFrameMs: _elapsed(t0) });
+            if (probe_enabled()) { probe_count('render_all_empty'); probe_frame_end(); }
             return true;
         }
 
@@ -275,8 +294,10 @@ export function create_wgpu_integration(options = {}) {
             const stats = _zero_stats();
             stats.runs = runs.length;
             stats.strokes = list.length;
+            if (probe_enabled()) { probe_count('runs', runs.length); probe_count('strokes', list.length); }
             for (const run of runs) {
                 const ok = await r.render_strokes(run.strokes, opts);
+                if (probe_enabled()) probe_count('render_calls');
                 if (!ok) throw new Error(`${run.kind} run 渲染失败`);
                 const frame = r.last_frame || {};
                 stats.drawCalls += frame.drawCalls || 0;
@@ -290,6 +311,7 @@ export function create_wgpu_integration(options = {}) {
             return true;
         } catch (err) {
             console.warn('[wgpu-integration] WebGPU 批注渲染失败，回退 Canvas2D 渲染：', err);
+            if (probe_enabled()) probe_frame_end();   // 封存失败帧（失败开销同样是数据）
             failed = true;
             failReason = err && err.message ? err.message : String(err);
             teardown();
@@ -310,8 +332,13 @@ export function create_wgpu_integration(options = {}) {
     function sync_view(view = {}) {
         if (destroyed || failed || !is_enabled()) return false;
         if (!canvas) return false;
+        // ---- PERF-PROBE：视图同步决策帧（去重跳过 / DPR 判断各记一帧） ----
+        if (probe_enabled()) { probe_frame_begin(); probe_count('sync_view_calls'); }
         const v = resolve_view(view);
-        if (v.w === applied.w && v.h === applied.h && v.dpr === applied.dpr) return true;
+        if (v.w === applied.w && v.h === applied.h && v.dpr === applied.dpr) {
+            if (probe_enabled()) { probe_count('sync_view_dedup'); probe_frame_end(); }
+            return true;
+        }
         const strokes = getStrokes ? getStrokes() : [];
         // render_all 为 async；同步收尾路径不等待结果，异常已在内部回退
         render_all(strokes, view).catch(() => { /* 已在 render_all 内回退 */ });

@@ -1,0 +1,313 @@
+<!DOCTYPE html>
+<!--
+  ViewStage 开发工具：WGPU 批注渲染管线性能探针基准（dev-perf）
+  ---------------------------------------------------------------------------
+  用途：为后续深度优化提供「场景 × 指标」的基准数据。探针
+        （src/modules/canvas/wgpu/wgpu-perf-probe.js）默认关闭；本页在跑基准前
+        开启它，逐场景采集：几何构建 ms、上传字节、draw 调用、缓冲区创建、
+        每帧 CPU ms（p50/p95）、GPU pass ms（真机 timestamp-query 可用时）。
+
+  打开方式：开发构建下用浏览器/WebView2 直接打开本文件（无 WebGPU 也可用——
+        基准跑在与测试同款的 fake GPU 上，确定性与单测一致）；
+        若从仓库根目录静态伺服（或 tauri dev），fake 直接 import 测试同款 helper；
+        src 根目录伺服时回退到页内内置的同形 fake（行为一致，仅记录字段略简）。
+
+  输出：控制台 + 页面表格 + 可选实时浮层（probe_install_overlay）。
+  说明：fake GPU 下 GPU 时间戳列显示「—」（features 为空集，探针按设计静默
+        跳过）；真机 WebGPU 复测段落仅当浏览器原生 navigator.gpu 存在时出现，
+        届时若适配器支持 timestamp-query，GPU 列由探针自动填充。
+-->
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<title>ViewStage 渲染性能探针基准（Canvas2D ↔ WebGPU）</title>
+<style>
+  body { font: 13px/1.6 -apple-system, "Segoe UI", "PingFang SC", sans-serif; margin: 24px; background: #fafafa; }
+  h1 { font-size: 18px; }
+  h2 { font-size: 14px; margin-top: 22px; }
+  .row { display: flex; gap: 10px; align-items: center; margin: 12px 0; flex-wrap: wrap; }
+  button { font: 12px/1.4 inherit; padding: 5px 12px; border: 1px solid #bbb; background: #fff; border-radius: 4px; cursor: pointer; }
+  button:hover { background: #f0f0f0; }
+  table { border-collapse: collapse; margin-top: 12px; }
+  th, td { border: 1px solid #ddd; padding: 4px 10px; text-align: right; background: #fff; }
+  th:first-child, td:first-child { text-align: left; }
+  #log { white-space: pre-wrap; font-family: Consolas, monospace; background: #fff; border: 1px solid #ddd; padding: 8px; margin-top: 12px; }
+  code { font-family: Consolas, monospace; background: #f0f0f0; padding: 0 3px; }
+  .muted { color: #777; }
+  #overlayHost { width: 0; height: 0; }
+</style>
+</head>
+<body>
+<h1>WGPU 批注渲染管线 — 性能探针基准</h1>
+<p class="muted">探针模块 <code>src/modules/canvas/wgpu/wgpu-perf-probe.js</code>（默认关闭，禁用态零开销）。
+devtools 控制台实时读数：<code>window.__VIEWSTAGE_PERF__.snapshot()</code>。</p>
+
+<h2>探针 API</h2>
+<table>
+  <tr><th>函数</th><th>说明</th></tr>
+  <tr><td><code>probe_set_enabled(bool)</code> / <code>probe_enabled()</code></td><td>全局开关；关闭即清空（语义 = 停止并清空）</td></tr>
+  <tr><td><code>probe_mark(name)</code></td><td>起点标记（stopwatch）：下一标记/frame_end 把经过时间计入上一 phase</td></tr>
+  <tr><td><code>probe_measure(name, fn, …)</code> / <code>probe_measure_async(…)</code></td><td>区间计时（同步/异步），按名累加 ms</td></tr>
+  <tr><td><code>probe_count(name, n=1)</code></td><td>计数器：总量 + 帧明细（bytes_uploaded / buffers_created / submits …）</td></tr>
+  <tr><td><code>probe_frame_begin()</code> / <code>probe_frame_end()</code></td><td>帧圈定：dangling 帧自动封存；环缓存最近 120 帧</td></tr>
+  <tr><td><code>probe_snapshot()</code></td><td>可 JSON 序列化诊断对象：环明细 + min/avg/p50/p95/max + 计数总量</td></tr>
+  <tr><td><code>probe_reset()</code></td><td>清空采集数据（保留开关）</td></tr>
+  <tr><td><code>probe_install_overlay(el)</code> / <code>probe_remove_overlay()</code></td><td>轻量 DOM 实时浮层（仅 enabled + DOM 可用时）</td></tr>
+  <tr><td><code>probe_gpu_bind / gpu_active / gpu_pass_stamp / gpu_collect</code></td><td>真机延展：timestamp-query 采集 GPU pass 时延（不可用则静默跳过）</td></tr>
+</table>
+
+<div class="row">
+  <button id="run">跑 fake GPU 基准</button>
+  <button id="overlayOn">注入实时浮层</button>
+  <button id="overlayOff">移除浮层</button>
+  <span id="mode" class="muted"></span>
+</div>
+<div id="log">点击「跑 fake GPU 基准」开始…</div>
+<div id="results"></div>
+<div id="overlayHost"></div>
+
+<script type="module">
+import {
+    probe_install_overlay, probe_remove_overlay,
+    probe_reset, probe_set_enabled, probe_snapshot,
+} from './modules/canvas/wgpu/wgpu-perf-probe.js';
+import { create_wgpu_renderer } from './modules/canvas/wgpu/wgpu-renderer.js';
+
+const logEl = document.getElementById('log');
+const out = (s) => { logEl.textContent += '\n' + s; };
+
+/** 基准配置 */
+const W = 600, H = 400, DPR = 1;
+const FRAMES = 60;              // 每场景帧数（p50/p95 需要一定样本）
+
+/** fake GPU：优先 import 与测试同款的 helper（仓库根目录伺服时），失败回退页内同形 fake */
+let fakeSource = 'inline';
+let createFakeGpu = null;
+let createFakeAnnotationCanvas = null;
+try {
+    const helpers = await import('../tests/helpers/fake-gpu.js');
+    createFakeGpu = helpers.createFakeGpu;
+    createFakeAnnotationCanvas = helpers.createFakeAnnotationCanvas;
+    fakeSource = 'tests/helpers/fake-gpu.js';
+} catch (e) {
+    createFakeGpu = inlineCreateFakeGpu;
+    createFakeAnnotationCanvas = inlineCreateFakeCanvas;
+}
+
+/** 页内同形 fake（src 根目录伺服、tests/ 不可达时的回退；记录形状与 helper 一致） */
+function inlineCreateFakeGpu() {
+    const log = [];
+    const device = {
+        label: 'fake-device', features: new Set(), limits: {},
+        queue: {
+            writeBuffer(buffer, offset, data) { buffer.writes.push({ offset, bytes: data ? data.byteLength : 0 }); },
+            submit(cmds) { log.push(['submit', Array.isArray(cmds) ? cmds.length : 0]); },
+        },
+        createBuffer(desc) {
+            const buf = { label: desc.label || '', size: desc.size, usage: desc.usage, writes: [], destroyed: false };
+            buf.destroy = () => { buf.destroyed = true; };
+            log.push(['createBuffer', buf.label, buf.size, buf.usage]);
+            return buf;
+        },
+        createShaderModule(desc) { return { label: desc.label || '', code: desc.code || '', getCompilationInfo: async () => ({ messages: [] }) }; },
+        createRenderPipeline(desc) { return { label: desc.label || '', desc, getBindGroupLayout: () => ({ __fakeLayout: 0 }) }; },
+        createBindGroup(desc) { return { layout: desc.layout, entries: desc.entries }; },
+        createTexture(desc) {
+            return { ...desc, createView: () => ({ __fakeView: true }), destroy() {} };
+        },
+        createSampler(desc) { return { ...desc }; },
+        createCommandEncoder() {
+            return {
+                beginRenderPass(rpDesc) {
+                    const att = rpDesc.colorAttachments[0];
+                    log.push(['beginRenderPass', att.loadOp]);
+                    return {
+                        setPipeline: (p) => log.push(['setPipeline', p && p.label ? p.label : '']),
+                        setBindGroup: (i) => log.push(['setBindGroup', i]),
+                        setVertexBuffer: (slot) => log.push(['setVertexBuffer', slot]),
+                        setIndexBuffer: (buf) => log.push(['setIndexBuffer', buf && buf.label ? buf.label : '']),
+                        draw: (n) => log.push(['draw', n]),
+                        drawIndexed: (n) => log.push(['drawIndexed', n]),
+                        end: () => log.push(['endPass']),
+                    };
+                },
+                finish() { return { __fakeCommands: true }; },
+            };
+        },
+        destroy() {},
+    };
+    const adapter = { features: new Set(), limits: {}, requestDevice: async () => device };
+    const gpu = { requestAdapter: async () => adapter, getPreferredCanvasFormat: () => 'bgra8unorm' };
+    return { gpu, adapter, device, log };
+}
+
+function inlineCreateFakeCanvas() {
+    let ctx = null;
+    return {
+        width: 0, height: 0, style: {},
+        getContext(type) {
+            if (type === 'webgpu') {
+                if (!ctx) ctx = {
+                    configure() {}, unconfigure() {},
+                    getCurrentTexture: () => ({ width: 0, height: 0, createView: () => ({}) }),
+                };
+                return ctx;
+            }
+            return null;
+        },
+    };
+}
+
+/** fixture：覆盖几何/宽度/擦除/join/单点（与 dev-parity / 单测同款） */
+function fixtures() {
+    const line = (pts, extra = {}) => ({
+        type: 'draw', color: '#3498db', lineWidth: 8,
+        points: pts.map((p, i) => ({ fromX: i === 0 ? p[0] : pts[i - 1][0], fromY: i === 0 ? p[1] : pts[i - 1][1], toX: p[0], toY: p[1] })),
+        ...extra,
+    });
+    return [
+        ['直线', [line([[60, 60], [540, 60]])]],
+        ['变速曲线', [line([[60, 80], [140, 200], [240, 90], [360, 210], [520, 120]])]],
+        ['折角 join', [line([[60, 60], [300, 300], [540, 60]])]],
+        ['单点', [line([[300, 200]])]],
+        ['细宽 1px', [line([[60, 300], [540, 300]], { lineWidth: 1 })]],
+        ['大宽 40px', [line([[60, 340], [540, 340]], { lineWidth: 40 })]],
+        ['draw+erase', [
+            line([[60, 60], [540, 200]], { lineWidth: 20 }),
+            { type: 'erase', color: '#000', lineWidth: 20, eraserSize: 20, eraserSizeRaw: 20, points: [
+                { fromX: 200, fromY: 100, toX: 400, toY: 160 },
+            ] },
+        ]],
+        ['变宽曲线', [line([[60, 100], [120, 220], [200, 80], [300, 240], [400, 90], [540, 220]], { lineWidth: 12 })]],
+    ];
+}
+
+/** 安装 fake navigator.gpu（渲染器 create 时读取；真机 GPU 句柄先行保留） */
+const realGpu = (typeof navigator !== 'undefined' && navigator.gpu) || null;
+function installFakeGpu(fake) {
+    Object.defineProperty(globalThis.navigator, 'gpu', {
+        value: fake.gpu, configurable: true, writable: true,
+    });
+}
+
+/** 单场景基准：fresh 渲染器 + FRAMES 帧，返回探针快照 */
+async function runScenario(name, strokes) {
+    const fake = createFakeGpu();
+    installFakeGpu(fake);
+    const canvas = createFakeAnnotationCanvas('webgpu', fake.log);
+    const renderer = create_wgpu_renderer(canvas);
+    if (!(await renderer.init())) throw new Error('renderer.init() 失败');
+    renderer.resize(W, H, DPR);
+
+    probe_set_enabled(true);
+    probe_reset();
+    for (let i = 0; i < FRAMES; i++) {
+        const ok = await renderer.render_strokes(strokes, { scale: 1, offsetX: 0, offsetY: 0 });
+        if (!ok) throw new Error(`第 ${i} 帧 render_strokes 失败`);
+    }
+    const snap = probe_snapshot();
+    const submits = fake.log.filter(e => e[0] === 'submit').length;
+    return { name, snap, submits };
+}
+
+/** 场景 × 指标 行 */
+function metrics(row) {
+    const { snap } = row;
+    const frames = Math.max(1, snap.frames.total);
+    const phase = (k) => snap.summary.phases[k];
+    const per = (k) => (snap.counts[k] ? snap.counts[k].total / frames : 0);
+    return {
+        geometryP50: phase('geometry_build') ? phase('geometry_build').p50 : null,
+        geometryP95: phase('geometry_build') ? phase('geometry_build').p95 : null,
+        bytesPerFrame: per('bytes_uploaded'),
+        drawsPerFrame: per('draw_indexed_calls') + per('erase_draw_calls'),
+        buffersCreated: snap.counts.buffers_created ? snap.counts.buffers_created.total : 0,
+        cpuP50: snap.summary.cpuMs ? snap.summary.cpuMs.p50 : null,
+        cpuP95: snap.summary.cpuMs ? snap.summary.cpuMs.p95 : null,
+        gpuP50: snap.summary.gpuMs ? snap.summary.gpuMs.p50 : null,
+        submits: row.submits,
+        frames: snap.frames.total,
+    };
+}
+
+const f2 = (v) => (typeof v === 'number' && Number.isFinite(v) ? v.toFixed(2) : '—');
+const f0 = (v) => (typeof v === 'number' && Number.isFinite(v) ? String(Math.round(v)) : '—');
+
+async function runBenchmarks() {
+    logEl.textContent = '初始化中…';
+    out(`fake GPU 来源: ${fakeSource}`);
+    out(`每场景 ${FRAMES} 帧；draw/erase 合并为单次 render_strokes 提交`);
+    const rows = [];
+    for (const [name, strokes] of fixtures()) {
+        try {
+            const row = await runScenario(name, strokes);
+            const m = metrics(row);
+            rows.push([name, m, 'OK']);
+            out(`${name}: 几何 p50=${f2(m.geometryP50)}ms 上传/push=${f0(m.bytesPerFrame)}B `
+                + `draw/帧=${f2(m.drawsPerFrame)} 缓冲创建=${m.buffersCreated} `
+                + `CPU p50=${f2(m.cpuP50)}ms p95=${f2(m.cpuP95)}ms GPU p50=${f2(m.gpuP50)}ms`);
+        } catch (e) {
+            rows.push([name, null, 'FAIL']);
+            out(`${name}: 失败 — ${e && e.message ? e.message : e}`);
+        }
+    }
+    const anyFail = rows.some(r => r[2] === 'FAIL');
+    out(anyFail ? '判定：FAIL（存在场景失败）' : '判定：OK（fake GPU 基准完成；数据为 CPU 侧读数）');
+
+    document.getElementById('results').innerHTML =
+        '<table><tr><th>场景</th><th>几何构建 p50 ms</th><th>几何构建 p95 ms</th>'
+        + '<th>上传字节/帧</th><th>draw 调用/帧</th><th>缓冲区创建(总)</th>'
+        + '<th>CPU ms p50</th><th>CPU ms p95</th><th>GPU ms p50</th></tr>'
+        + rows.map(([name, m, verdict]) => (m
+            ? `<tr><td>${name}</td><td>${f2(m.geometryP50)}</td><td>${f2(m.geometryP95)}</td>`
+              + `<td>${f0(m.bytesPerFrame)}</td><td>${f2(m.drawsPerFrame)}</td><td>${m.buffersCreated}</td>`
+              + `<td>${f2(m.cpuP50)}</td><td>${f2(m.cpuP95)}</td><td>${f2(m.gpuP50)}</td></tr>`
+            : `<tr><td>${name}</td><td colspan="8" class="fail">${verdict}</td></tr>`)).join('')
+        + '</table>'
+        + '<p class="muted">说明：缓冲区创建应集中在首帧（buffer 复用增长）；若每帧非 0 即存在反复重分配。</p>';
+    if (realGpu) out('检测到真机 WebGPU：见下「真机复测」段');
+}
+
+/** 真机复测（仅当浏览器原生 navigator.gpu 存在）：同样的 fixture + 真实设备 */
+async function runRealGpu() {
+    if (!realGpu) return;
+    out('— 真机 WebGPU 复测 —');
+    const [name, strokes] = fixtures()[0];
+    try {
+        Object.defineProperty(globalThis.navigator, 'gpu', { value: realGpu, configurable: true, writable: true });
+        const canvas = document.createElement('canvas');
+        canvas.width = W * DPR; canvas.height = H * DPR;
+        const renderer = create_wgpu_renderer(canvas);
+        if (!(await renderer.init())) { out('真机 renderer.init() 失败（适配器不可用）'); return; }
+        renderer.resize(W, H, DPR);
+        probe_set_enabled(true);
+        probe_reset();
+        for (let i = 0; i < FRAMES; i++) {
+            await renderer.render_strokes(strokes, { scale: 1, offsetX: 0, offsetY: 0 });
+        }
+        const m = metrics({ snap: probe_snapshot(), submits: 0 });
+        out(`${name}（真机）: CPU p50=${f2(m.cpuP50)}ms p95=${f2(m.cpuP95)}ms `
+            + `GPU p50=${f2(m.gpuP50)}ms（timestamp-query 不可用时为 —）`);
+        renderer.destroy();
+    } catch (e) {
+        out(`真机复测失败（不影响 fake 基准）：${e && e.message ? e.message : e}`);
+    }
+}
+
+document.getElementById('run').addEventListener('click', async () => {
+    try { await runBenchmarks(); await runRealGpu(); }
+    catch (e) { out('基准异常: ' + (e && e.message ? e.message : e)); }
+});
+document.getElementById('overlayOn').addEventListener('click', () => {
+    probe_set_enabled(true);
+    const el = probe_install_overlay(document.getElementById('overlayHost'));
+    out(el ? '浮层已注入（右下角）' : '浮层注入失败（需 enabled + DOM）');
+});
+document.getElementById('overlayOff').addEventListener('click', () => {
+    out(probe_remove_overlay() ? '浮层已移除' : '无浮层可移除');
+});
+document.getElementById('mode').textContent = `fake GPU 来源：${fakeSource}`;
+out('就绪。点击「跑 fake GPU 基准」。');
+</script>
+</body>
+</html>

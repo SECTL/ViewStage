@@ -27,6 +27,20 @@ import {
     WGSL_STROKE_FRAG,
     WGSL_STROKE_VERT,
 } from './wgpu-shaders.js';
+// PERF-PROBE（wgpu-perf-probe.js，默认关闭）：以下采集点全部受 probe_enabled() 守卫，
+// 禁用态零行为变化（守卫块为纯插入行）。
+import {
+    probe_count,
+    probe_enabled,
+    probe_frame_begin,
+    probe_frame_end,
+    probe_gpu_active,
+    probe_gpu_bind,
+    probe_gpu_collect,
+    probe_gpu_pass_stamp,
+    probe_mark,
+    probe_measure,
+} from './wgpu-perf-probe.js';
 
 // WebGPU 常量在浏览器是全局对象；Node（测试桩）取字面量回退，数值与规范一致
 const GPU_BUFFER_USAGE = globalThis.GPUBufferUsage || {
@@ -62,6 +76,17 @@ function geometryOptions(renderOptions) {
     if (opts.lineCap === undefined) opts.lineCap = DEFAULT_LINE_CAP;
     if (opts.lineJoin === undefined) opts.lineJoin = DEFAULT_LINE_JOIN;
     return opts;
+}
+
+/**
+ * PERF-PROBE（wgpu-perf-probe.js）：真机延展——timestamp-query 特性可用时给 render
+ * pass descriptor 注入 timestampWrites；禁用态 / 特性不可用 / 槽位用尽时原样返回
+ * desc（属性与顺序均不变，beginRenderPass 收到的参数逐字等价）。
+ */
+function with_pass_timestamps(desc, slot) {
+    if (!probe_enabled()) return desc;
+    const stamp = probe_gpu_pass_stamp(slot);
+    return stamp ? { ...desc, timestampWrites: stamp } : desc;
 }
 
 /** draw 管线混合：预乘 alpha + (one, one-minus-src-alpha) ≡ Canvas2D source-over */
@@ -232,6 +257,8 @@ function _create_pipelines(device, format) {
         primitive: { topology: 'triangle-list', cullMode: 'none' },
     });
 
+    // PERF-PROBE: 管线创建计数（draw/erase/composite 各一套，缓存未命中指标）
+    if (probe_enabled()) probe_count('pipelines_created', 3);
     return { draw, erase, composite };
 }
 
@@ -245,6 +272,8 @@ function _get_pipelines(device, format) {
     if (!entry) {
         entry = _create_pipelines(device, format);
         byFormat.set(format, entry);
+        // PERF-PROBE: 管线缓存未命中（真机上每 miss 一次 = 一次 WGSL 编译 + 管线创建）
+        if (probe_enabled()) probe_count('pipeline_cache_misses');
     }
     return entry;
 }
@@ -331,6 +360,8 @@ export function create_wgpu_renderer(canvas, options = {}) {
                 usage: GPU_BUFFER_USAGE.UNIFORM | GPU_BUFFER_USAGE.COPY_DST,
                 label: 'wgpu-annotation-uniform',
             });
+            // PERF-PROBE: 初始化期 buffer 创建（每渲染器一次；落在调用方已开的帧或总量）
+            if (probe_enabled()) probe_count('buffers_created');
             state.readyFlag = true;
             return true;
         })();
@@ -352,6 +383,8 @@ export function create_wgpu_renderer(canvas, options = {}) {
         const buffer = state.device.createBuffer({ size, usage, label: `wgpu-annotation-${name}` });
         if (existing) existing.buffer.destroy?.();
         state.buffers.set(name, { buffer, size });
+        // PERF-PROBE: buffer 新建/增长次数（每帧应为 0——非 0 即存在反复重分配的洞）
+        if (probe_enabled()) probe_count('buffers_created');
         return buffer;
     }
 
@@ -377,6 +410,13 @@ export function create_wgpu_renderer(canvas, options = {}) {
         device.queue.writeBuffer(sides, 0, group.sides);
         device.queue.writeBuffer(colors, 0, group.colors);
         device.queue.writeBuffer(indices, 0, group.indices);
+        // PERF-PROBE: 顶点/索引上传（6 次 writeBuffer 的字节与调用数）
+        if (probe_enabled()) {
+            probe_count('buffer_writes', 6);
+            probe_count('bytes_uploaded',
+                group.positions.byteLength + group.normals.byteLength + group.lineWidths.byteLength
+                + group.sides.byteLength + group.colors.byteLength + group.indices.byteLength);
+        }
         return { positions, normals, widths, sides, colors, indices, indexCount: group.indexCount };
     }
 
@@ -410,6 +450,8 @@ export function create_wgpu_renderer(canvas, options = {}) {
         state.offscreenH = h;
         state.offscreenView = state.offscreen.createView();
         state.offscreenFresh = true;
+        // PERF-PROBE: 离屏累积纹理创建次数（尺寸变化才应重建）
+        if (probe_enabled()) probe_count('textures_created');
         state.compositeBind = null;
         return state.offscreenView;
     }
@@ -430,6 +472,8 @@ export function create_wgpu_renderer(canvas, options = {}) {
                 layout,
                 entries: [{ binding: 0, resource: { buffer: state.uniform } }],
             });
+            // PERF-PROBE: uniform bind group 创建（按管线组缓存，稳态应为 0 增长）
+            if (probe_enabled()) probe_count('bind_groups_created');
         }
         return entry[name];
     }
@@ -447,6 +491,8 @@ export function create_wgpu_renderer(canvas, options = {}) {
                 { binding: 1, resource: state.sampler },
             ],
         });
+        // PERF-PROBE: 合成 bind group 创建（离屏纹理重建后才会重新创建）
+        if (probe_enabled()) probe_count('bind_groups_created');
         return state.compositeBind;
     }
 
@@ -465,6 +511,11 @@ export function create_wgpu_renderer(canvas, options = {}) {
         d[4] = offsetX; d[5] = offsetY; // offset
         d[6] = 0; d[7] = 0;         // padding
         state.device.queue.writeBuffer(state.uniform, 0, d);
+        // PERF-PROBE: uniform 上传（每帧 1 次 32B；远大于此即存在冗余 uniform 写入）
+        if (probe_enabled()) {
+            probe_count('uniform_writes');
+            probe_count('bytes_uploaded', state.uniformData.byteLength);
+        }
     }
 
     /**
@@ -478,20 +529,26 @@ export function create_wgpu_renderer(canvas, options = {}) {
         if (state.destroyed) return false;
         if (!(await init())) return false;
 
-        const geometry = build_stroke_geometry(strokes, geometryOptions(renderOptions));
+        // ---- PERF-PROBE（wgpu-perf-probe.js）：帧圈定 + GPU 计时绑定（禁用态零开销） ----
+        if (probe_enabled()) { probe_gpu_bind(state.device); probe_frame_begin(); }
+
+        const geometry = probe_measure('geometry_build', build_stroke_geometry, strokes, geometryOptions(renderOptions));
         // 空几何：不提交，交换链保留上一帧（与 Canvas2D 不重绘语义一致）
         if (!geometry) {
+            if (probe_enabled()) { probe_mark('accumulate'); probe_frame_end(); }
             state.lastFrame = { drawCalls: 0, eraseCalls: 0, compositeCalls: 0, triangles: 0, vertices: 0 };
             return true;
         }
 
+        if (probe_enabled()) probe_mark('accumulate');
         writeUniforms(renderOptions);
 
         const encoder = state.device.createCommandEncoder({ label: 'wgpu-annotation-frame' });
+        if (probe_enabled()) probe_count('encoder_creations');
 
         // ---- pass 1：离屏累积（load 保留既有笔迹，新建纹理首帧 clear） ----
         const offscreenView = ensureOffscreenView();
-        const accumulate = encoder.beginRenderPass({
+        const accumulate = encoder.beginRenderPass(with_pass_timestamps({
             label: 'wgpu-annotation-accumulate',
             colorAttachments: [{
                 view: offscreenView,
@@ -499,7 +556,8 @@ export function create_wgpu_renderer(canvas, options = {}) {
                 storeOp: 'store',
                 clearValue: { r: 0, g: 0, b: 0, a: 0 },
             }],
-        });
+        }, 'accumulate'));
+        if (probe_enabled()) probe_count('render_passes');
         state.offscreenFresh = false;
 
         const frame = { drawCalls: 0, eraseCalls: 0, compositeCalls: 1, triangles: 0, vertices: 0 };
@@ -516,15 +574,23 @@ export function create_wgpu_renderer(canvas, options = {}) {
             accumulate.setVertexBuffer(4, bufs.colors);
             accumulate.setIndexBuffer(bufs.indices, 'uint32');
             accumulate.drawIndexed(bufs.indexCount);
+            // PERF-PROBE: 笔迹 draw 调用与几何量（每 run 期望 1 次）
+            if (probe_enabled()) {
+                probe_count(name === 'draw' ? 'draw_indexed_calls' : 'erase_draw_calls');
+                probe_count('triangles', group.triangleCount);
+                probe_count('vertices', group.vertexCount);
+            }
             if (name === 'draw') frame.drawCalls++; else frame.eraseCalls++;
             frame.triangles += group.triangleCount;
             frame.vertices += group.vertexCount;
         }
         accumulate.end();
+        // PERF-PROBE: accumulate phase = uniform 写入 + encoder + pass1 编码 + 上传
+        if (probe_enabled()) probe_mark('composite');
 
         // ---- pass 2：离屏 → 交换链合成 ----
         const currentTexture = state.context.getCurrentTexture();
-        const present = encoder.beginRenderPass({
+        const present = encoder.beginRenderPass(with_pass_timestamps({
             label: 'wgpu-annotation-present',
             colorAttachments: [{
                 view: currentTexture.createView(),
@@ -532,13 +598,21 @@ export function create_wgpu_renderer(canvas, options = {}) {
                 storeOp: 'store',
                 clearValue: { r: 0, g: 0, b: 0, a: 0 },
             }],
-        });
+        }, 'present'));
+        if (probe_enabled()) probe_count('render_passes');
         present.setPipeline(state.pipelines.composite);
         present.setBindGroup(0, ensureCompositeBind());
         present.draw(3);
+        if (probe_enabled()) probe_count('composite_draw_calls');
         present.end();
+        // PERF-PROBE: composite phase = 合成 pass 编码；submit phase = queue.submit(+GPU 回收)
+        if (probe_enabled()) probe_mark('submit');
 
         state.device.queue.submit([encoder.finish()]);
+        if (probe_enabled()) probe_count('submits');
+        // 真机延展：timestamp-query 可用时回收 GPU pass 时延（不可用则两个布尔短路）
+        if (probe_enabled() && probe_gpu_active()) await probe_gpu_collect(state.device);
+        if (probe_enabled()) probe_frame_end();
         state.lastFrame = frame;
         return true;
     }
@@ -621,6 +695,11 @@ export function create_wgpu_renderer(canvas, options = {}) {
             usage: GPU_BUFFER_USAGE.MAP_READ | GPU_BUFFER_USAGE.COPY_DST,
             label: `wgpu-annotation-readback-${label}`,
         });
+        // PERF-PROBE: 读回 buffer 分配与搬运字节（拍照 / 历史压缩路径的重度指标）
+        if (probe_enabled()) {
+            probe_count('readback_buffers_created');
+            probe_count('readback_bytes', size);
+        }
         try {
             const encoder = existingEncoder
                 || state.device.createCommandEncoder({ label: 'wgpu-annotation-readback-copy' });
@@ -630,6 +709,7 @@ export function create_wgpu_renderer(canvas, options = {}) {
                 [w, h, 1],
             );
             state.device.queue.submit([encoder.finish()]);
+            if (probe_enabled()) probe_count('submits');
             await buffer.mapAsync(GPU_MAP_MODE_READ);
             const mapped = new Uint8Array(buffer.getMappedRange());
             const pixels = extractPixels(mapped, w, h, bytesPerRow, format, raw);
@@ -712,6 +792,8 @@ export function create_wgpu_renderer(canvas, options = {}) {
     async function readback_pixels(opts = {}) {
         if (state.destroyed) return null;
         if (!(await init())) return null;
+        // ---- PERF-PROBE：读回也是一「帧」（一次性离屏渲染 + 复制一次提交） ----
+        if (probe_enabled()) { probe_gpu_bind(state.device); probe_frame_begin(); probe_mark('readback'); }
         const raw = opts.raw === true;
         const format = readbackFormat(opts);
         const renderOptions = opts.renderOptions || {};
@@ -720,15 +802,20 @@ export function create_wgpu_renderer(canvas, options = {}) {
             // renderOneShot 返回已编码好渲染 pass 的 encoder：渲染 + 复制同一次提交
             const { texture, encoder } = renderOneShot(opts.strokes, renderOptions, w, h, format);
             try {
+                if (probe_enabled()) probe_mark('readback_copy');
                 return await copyTextureToPixels(texture, w, h, format, raw, 'oneshot', encoder);
             } finally {
                 texture.destroy?.();
+                if (probe_enabled()) probe_frame_end();
             }
         }
         // 累积纹理读回：确保表面存在（从未渲染过 → 新建的空纹理 = 全透明）
         ensureOffscreenView();
         const [w, h] = canvasPixelSize();
-        return copyTextureToPixels(state.offscreen, w, h, state.format, raw, 'accumulate');
+        if (probe_enabled()) probe_mark('readback_copy');
+        const readbackResult = await copyTextureToPixels(state.offscreen, w, h, state.format, raw, 'accumulate');
+        if (probe_enabled()) probe_frame_end();
+        return readbackResult;
     }
 
     /**
