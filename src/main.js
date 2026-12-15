@@ -204,7 +204,9 @@ function main_wgpu_preview_takes_over() {
     const backend = main_get_render_backend();
     if (backend.destroyed) return false;
     if (backend.initialized) return backend.active_backend === 'webgpu';
-    return backend.preferred_backend() === 'webgpu';
+    // preferred_backend 是调度器暴露的只读 getter（render-backend/index.js），
+    // 不可当函数调用——真实模块形态与早期 mock（函数）不一致曾导致首笔落笔即崩溃
+    return backend.preferred_backend === 'webgpu';
 }
 
 /**
