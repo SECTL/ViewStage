@@ -183,6 +183,16 @@ function main_wgpu_sync_view() {
 let renderPreviewSink = null;   // 实时预览桥（跨笔画复用；stage 表面按笔画重建）
 
 /**
+ * 预览提交合并上限（K 点/批）。
+ * 测绘（tests/canvas/batch-draw/bench-live-preview.mjs，120 点/笔、每点一 flush）：
+ * 笔效 off 时每笔 7.2ms 里 93% 耗在异步 sink 提交；把 K 个增量段攒成一条 stroke
+ * 一次提交后 K=3 达 -57%（K=4 分摊收益饱和反升）。代价 = 预览最多晚 K-1=2 个
+ * 输入事件（约 30ms@60Hz 输入采样）；batch-draw 侧另有 10ms 时间闸门兜底，
+ * 稀疏输入时不等 K，延迟不被放大。
+ */
+const PREVIEW_SINK_BATCH = 3;
+
+/**
  * WebGPU 是否应接管实时预览。
  * 已决策 webgpu → 接管；已决策 canvas2d / 已整体回退 → 不接管；
  * 未决策（首笔）→ 按首选后端乐观接管（预览 surface 自建、与调度器决策解耦：
@@ -207,6 +217,10 @@ function main_get_preview_sink() {
         renderPreviewSink = {
             stage: null,          // create_preview_stage 实例（跨笔画复用，核心按笔画重建）
             stagePromise: Promise.resolve(false),
+            // 合并提交能力（K 点/批）：batch-draw 据此把多次 flush 的增量段攒成
+            // 一条 stroke 一次提交 —— 减少 sink 调用与预览 stage 每提交对象，
+            // 语义不变（前导节点/笔效宽度/收尾补齐全部保留，见 batch-draw 文件头）
+            batching: PREVIEW_SINK_BATCH,
             beginning: false,
             forwarding: false,    // stage 就绪且补放完毕：后续段直接转发
             unavailable: false,   // WebGPU 预览 sticky 不可用 → 本会话回退 Canvas2D overlay
@@ -259,14 +273,17 @@ function main_get_preview_sink() {
                 return this.stagePromise;
             },
 
-            /** 一次 flush 的增量段（batch-draw 调用；sink 协议） */
+            /** 一次 flush 的增量段（batch-draw 调用；sink 协议；合并模式下为 K 个 flush 攒的一批） */
             submit_segments(segments) {
                 if (this.unavailable) return null;
                 const items = Array.isArray(segments) ? segments : [];
                 if (items.length === 0) return null;
                 this.recorded.push(...items);
                 if (this.forwarding && this.stage) {
-                    return Promise.resolve(this.stage.submit_segments(items)).catch(() => false);
+                    // 直接对 stage 返回的 Promise 挂一次 catch，不再 Promise.resolve
+                    // 包一层（P3 实测该模式 557ns/次，直接挂 catch ~6ns 量级）
+                    const p = this.stage.submit_segments(items);
+                    return (p && typeof p.catch === 'function') ? p.catch(() => false) : p;
                 }
                 if (!this.beginning) this.begin();   // 防御：未被 begin 过
                 this.pending.push(items);            // stage 未就绪：缓存，就绪后按序补放
@@ -305,6 +322,14 @@ function main_get_preview_sink() {
                     if (recorded.length > 0 && typeof bdm.batch_draw_submit_raw_commands === 'function') {
                         // 原样回放（宽度即实时预览真值）——预览连续、不丢段
                         bdm.batch_draw_submit_raw_commands(recorded);
+                    }
+                    // 合并模式下 batch-draw 缓冲里可能还有未提交的残留段（晚于已提交段）：
+                    // 取出并按序追加回放 —— recorded + 残留 = 本笔全量，次序不乱
+                    if (typeof bdm.take_sink_pending === 'function') {
+                        const stranded = bdm.take_sink_pending();
+                        if (stranded.length > 0 && typeof bdm.batch_draw_submit_raw_commands === 'function') {
+                            bdm.batch_draw_submit_raw_commands(stranded);
+                        }
                     }
                 }
                 console.info(`[preview] WebGPU 实时预览不可用（${reason}），本笔剩余预览回退 Canvas2D overlay`);

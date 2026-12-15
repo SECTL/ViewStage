@@ -1,3 +1,24 @@
+/**
+ * 预览提交合并（K 点/批）—— sink 路径性能优化（2026-12-15）。
+ *
+ * 测绘结论（tests/canvas/batch-draw/bench-live-preview.mjs，120 点/笔、每点一
+ * flush、fake GPU）：笔效 off 时每笔 7.2ms 中 93% 耗在异步 sink 提交（L4 预览桥
+ * + L5 预览 stage 的 build_stroke/lastSubmit/render），而提交的**段数**并未减少
+ * ——纯属「每输入事件一次提交」的固定开销。把 K 个增量段攒成一条 stroke 一次提交：
+ *   K=1 4.113ms / 120 次；K=2 2.426ms / 60 次（-41%）；K=3 1.768ms / 40 次（-57%）；
+ *   K=4 2.579ms / 30 次（反升：分摊收益饱和）。
+ * 故取 K=3，并把启动开关交给 sink 能力协商（见 set_preview_sink）。
+ *
+ * 语义不变式：合并只改「提交节奏」，不改段表内容 —— 笔效宽度逐字按原节奏算、
+ * 每批仍以「上一批末段」为前导节点补入，跨批 ribbon 连续性与逐 flush 提交一致；
+ * 落笔收尾（handle_end）与运行期回退都把残留未提交段补齐，不丢段不乱序。
+ */
+
+/** 默认合并上限（sink 以 batching:true 声明时的兜底） */
+const SINK_BATCH_DEFAULT = 3;
+/** 时间闸门：距上次提交 ≥10ms 也放行 —— 稀疏输入时预览延迟不受 K 约束 */
+const SINK_BATCH_GATE_MS = 10;
+
 class RealtimeBatchDrawManager {
     constructor() {
         this.pendingCommands = [];
@@ -75,6 +96,15 @@ class RealtimeBatchDrawManager {
         this._previewSink = null;
         // 上一批已提交的末段：作为下一批的前导节点补入，保证增量 ribbon 跨批连续
         this._lastSinkCommand = null;
+        // ---- 预览提交合并（K 点/批）状态 ----
+        this._sinkBatchLimit = 0;        // 合并上限 K；0 = 不合并（sink 未声明 batching 能力）
+        this._sinkBatchGateMs = SINK_BATCH_GATE_MS;
+        this._sinkLastSubmitMs = 0;      // 上次提交时刻（本笔未提交过时 = 笔画起点）：时间闸门基准
+        this._sinkQueue = [];            // 已生成未提交的增量段（保序；收尾/回退必须补齐）
+        // ---- 瞬态中间对象池（仅在下游确认不保留引用处复用，逐项论证见 _sink_submit_batch 注释）----
+        this._boundsBoxPool = [];        // dirty bounds 盒（每笔 1 次分配，跨笔复用）
+        this._erasePathPool = [];        // 擦除瓦片路径 {fromX,fromY,toX,toY}（flush 内瞬态）
+        this._eraseEntryPool = [];       // 擦除瓦片分组 {paths,lineWidths}（flush 内瞬态）
     }
 
     /**
@@ -177,15 +207,41 @@ class RealtimeBatchDrawManager {
      * 安装实时预览接管 sink（WebGPU 接管批注层时，进行中的一笔改画在 GPU 预览
      * 表面上，不再画 Canvas2D overlay）。sink 协议：
      *   submit_segments(items) —— 一次 flush 的增量段（已含笔效宽度）；
-     *   end(tailItems)        —— 笔画结束：末段收尾 + 预览表面销毁。
+     *   end(tailItems)        —— 笔画结束：末段收尾 + 预览表面销毁；
+     *   batching?: number|true —— 可选：声明支持「K 点合并提交」（见文件头说明）。
      * 传入 null/不满足协议的对象即卸载（回退 Canvas2D overlay）。
-     * @param {{submit_segments:Function,end?:Function}|null} sink
+     *
+     * 合并能力协商：sink 以 batching:K（K≥2，或 true = 缺省 3）声明支持后，本类
+     * 才把多次 flush 的增量段攒成一条 stroke 一次提交；未声明的 sink 保持
+     * 「一 flush 一提交」的原始节奏（既有调用方与测试替身行为逐字不变）。
+     * @param {{submit_segments:Function,end?:Function,batching?:number|boolean}|null} sink
      * @returns {Object|null} 实际安装的 sink
      */
     set_preview_sink(sink) {
         this._previewSink = (sink && typeof sink.submit_segments === 'function') ? sink : null;
-        if (!this._previewSink) this._lastSinkCommand = null;
+        // 合并上限随 sink 重新协商（卸载 = 0）
+        this._sinkBatchLimit = this._parse_sink_batching(this._previewSink);
+        if (!this._previewSink) {
+            this._lastSinkCommand = null;
+            this._sinkLastSubmitMs = 0;
+            // 注意：此处不清 _sinkQueue —— 卸载瞬间可能还有未提交残留段，
+            // 由 take_sink_pending() 或下一次 flush 的安全网接管（绝不丢段）
+        }
         return this._previewSink;
+    }
+
+    /**
+     * 解析 sink 声明的合并上限（batching:数字 | true）。
+     * @param {Object|null} sink
+     * @returns {number} K（≥2）或 0（不合并）
+     */
+    _parse_sink_batching(sink) {
+        if (!sink) return 0;
+        const b = sink.batching;
+        const k = (b === true) ? SINK_BATCH_DEFAULT
+            : (typeof b === 'number') ? b
+                : (b && typeof b === 'object') ? b.limit : 0;
+        return (Number.isFinite(k) && k >= 2) ? Math.floor(k) : 0;
     }
 
     /** 缩放期间隐藏 overlay，释放 GPU 合成层 */
@@ -240,7 +296,7 @@ class RealtimeBatchDrawManager {
         } else {
             this._overlayCtx.clearRect(0, 0, this._overlayCanvas.width, this._overlayCanvas.height);
         }
-        this._dirtyBoundsCanvas = null;
+        this._release_bounds_box();
         this._overlayTransformScale = 0;
         this._overlayTransformX = 0;
         this._overlayTransformY = 0;
@@ -404,6 +460,19 @@ class RealtimeBatchDrawManager {
      * @returns {number} 入队段数
      */
     batch_draw_submit_raw_commands(list) {
+        const n = this._enqueue_raw_commands(list);
+        if (n > 0) this.batch_draw_setup_schedule();
+        return n;
+    }
+
+    /**
+     * 把预先算好宽度的段命令原样灌入待绘队列（rawWidth=true：flush 不做笔效
+     * 宽度重算）。**不触发 RAF 调度** —— 调用方自行决定 flush 时机：
+     * 运行期回退回放走 batch_draw_submit_raw_commands（公有），合并残留补齐走这里。
+     * @param {Array<{type:string,fromX:number,fromY:number,toX:number,toY:number,color:string,lineWidth:number}>} list
+     * @returns {number} 入队段数
+     */
+    _enqueue_raw_commands(list) {
         if (!Array.isArray(list) || list.length === 0) return 0;
         let idx = this.pendingCount;
         for (const c of list) {
@@ -425,8 +494,115 @@ class RealtimeBatchDrawManager {
             idx++;
         }
         this.pendingCount = idx;
-        this.batch_draw_setup_schedule();
         return list.length;
+    }
+
+    /**
+     * 取出合并缓冲里尚未提交的残留段（供 sink 运行期失败后的原样回放：调用方先
+     * 回放已提交段，再回放本方法返回的残留段，拼接即全量且保序）。
+     * 取出后缓冲清空；无残留返回空数组。
+     * @returns {Array<Object>} 残留段表（保序）
+     */
+    take_sink_pending() {
+        const q = this._sinkQueue;
+        if (q.length === 0) return [];
+        this._sinkQueue = [];
+        return q;
+    }
+
+    /**
+     * sink 已卸载但缓冲仍有残留段：并入待绘队列（rawWidth 回放，绝不因卸载丢段）。
+     * **前插**：残留段的生成时刻早于任何当前待绘命令，必须排在它们之前，否则
+     * 回退到 overlay 的笔迹会乱序。
+     */
+    _sink_adopt_pending() {
+        const left = this.take_sink_pending();
+        const n = left.length;
+        if (n === 0) return 0;
+        const cmds = this.pendingCommands;
+        const base = this.pendingCount;
+        // 后移现有待绘命令 n 个槽位（从高到低拷贝，原地安全）
+        for (let i = base - 1; i >= 0; i--) {
+            const src = cmds[i];
+            let dst = cmds[i + n];
+            if (!dst) {
+                dst = {
+                    type: null, fromX: 0, fromY: 0, toX: 0, toY: 0,
+                    color: null, lineWidth: 0, originalLineWidth: 0, rawWidth: false
+                };
+                cmds[i + n] = dst;
+            }
+            dst.type = src.type;
+            dst.fromX = src.fromX;
+            dst.fromY = src.fromY;
+            dst.toX = src.toX;
+            dst.toY = src.toY;
+            dst.color = src.color;
+            dst.lineWidth = src.lineWidth;
+            dst.originalLineWidth = src.originalLineWidth;
+            dst.rawWidth = src.rawWidth;
+        }
+        // 残留段写进前 n 槽（rawWidth：宽度即实时预览真值，不做笔效重算）
+        for (let j = 0; j < n; j++) {
+            const c = left[j];
+            let cmd = cmds[j];
+            if (!cmd) {
+                cmd = {
+                    type: null, fromX: 0, fromY: 0, toX: 0, toY: 0,
+                    color: null, lineWidth: 0, originalLineWidth: 0, rawWidth: false
+                };
+                cmds[j] = cmd;
+            }
+            cmd.type = c.type;
+            cmd.fromX = c.fromX;
+            cmd.fromY = c.fromY;
+            cmd.toX = c.toX;
+            cmd.toY = c.toY;
+            cmd.color = c.color;
+            cmd.lineWidth = c.lineWidth;
+            cmd.originalLineWidth = c.lineWidth;
+            cmd.rawWidth = true;
+        }
+        this.pendingCount = base + n;
+        return n;
+    }
+
+    /**
+     * 提交合并缓冲中的一批增量段：[上一批末段（前导节点）, ...本批新段]。
+     *
+     * 生命周期（对象池安全边界）：交出的 items 数组中，**段对象不由本类池化复用**
+     * —— 预览桥 recorded 会把它们留到整笔结束（失败回放真值），预览 stage 的
+     * last_submit 也浅拷贝保留同一批对象（诊断/测试快照）；数组本身每批新建后
+     * 不再改写（预览 stage 的 Promise 链异步消费），因此可以直接交出。
+     * @param {Object} sink
+     * @returns {boolean} 是否发生了提交
+     */
+    _sink_submit_batch(sink) {
+        const q = this._sinkQueue;
+        const n = q.length;
+        if (n === 0) return false;
+        const leader = this._lastSinkCommand;
+        let items;
+        if (leader) {
+            items = new Array(n + 1);
+            items[0] = leader;
+            for (let i = 0; i < n; i++) items[i + 1] = q[i];
+            q.length = 0;                 // 交出的是副本：原数组复位复用
+        } else {
+            items = q;                    // 本笔首批（无前导节点）：直接交出，之后不再改写
+            this._sinkQueue = [];
+        }
+        this._lastSinkCommand = items[items.length - 1];
+        this._sinkLastSubmitMs = performance.now();
+        try {
+            const p = sink.submit_segments(items);
+            // 只在边界挂一次 catch（不再 Promise.resolve 包一层再 catch）：
+            // P3 实测 Promise.resolve(p).catch(cb) 557ns vs 直接对 p 挂 catch ~6ns 量级
+            if (p && typeof p.catch === 'function') p.catch(() => { /* sink 内部已回退 */ });
+        } catch (err) {
+            console.warn('batch-draw: 预览表面提交失败：', err);
+        }
+        return true;
     }
 
     batch_draw_setup_schedule() {
@@ -658,17 +834,26 @@ class RealtimeBatchDrawManager {
     }
 
     batch_draw_handle_flush() {
+        // sink 已卸载（运行期失败回退 overlay）而合并缓冲还有残留段：并入本批待绘
+        // 队列，绝不因卸载丢段（调用方已显式回放的场景下这里必然为空）
+        if (!this._previewSink && this._sinkQueue.length > 0) this._sink_adopt_pending();
+
         const count = this.pendingCount;
         if (count === 0) return;
         this.pendingCount = 0;
 
         const drawStart = performance.now();
 
-        // WebGPU 接管：本批增量段提交进 GPU 预览表面（sink），overlay/瓦片一律不触碰
+        // WebGPU 接管：本批增量段提交进 GPU 预览表面（sink），overlay/瓦片一律不触碰。
+        // 合并模式（sink 声明 batching:K）：先入 _sinkQueue，攒够 K 段 / 超过时间
+        // 闸门才整批提交；非合并模式逐 flush 提交（sinkItems 即提交内容）。
         const sink = this._previewSink;
-        const sinkItems = sink
+        const batchK = sink ? this._sinkBatchLimit : 0;
+        const batched = batchK >= 2;
+        const sinkItems = (sink && !batched)
             ? (this._lastSinkCommand ? [this._lastSinkCommand] : [])
             : null;
+        const sinkQueue = (sink && batched) ? this._sinkQueue : null;
 
         if (!sink) this._sync_overlay_transform();
 
@@ -743,8 +928,9 @@ class RealtimeBatchDrawManager {
                 currentColor = cmd.color;
             }
 
-            // sink 接管：收集本批增量段（含笔效宽度），末段留作下一批的前导节点
-            if (sinkItems) {
+            // sink 接管：收集本批增量段（含笔效宽度）。合并模式下先入缓冲队列，
+            // 前导节点（上一批已提交末段）到提交时才补入 —— 语义与逐 flush 提交一致
+            if (sinkItems || sinkQueue) {
                 const item = {
                     type: cmd.type,
                     fromX: cmd.fromX, fromY: cmd.fromY,
@@ -752,8 +938,12 @@ class RealtimeBatchDrawManager {
                     color: cmd.color || currentColor,
                     lineWidth: lineWidth
                 };
-                sinkItems.push(item);
-                this._lastSinkCommand = item;
+                if (sinkItems) {
+                    sinkItems.push(item);
+                    this._lastSinkCommand = item;
+                } else {
+                    sinkQueue.push(item);
+                }
             }
 
             if (cmd.type === 'erase') {
@@ -772,10 +962,14 @@ class RealtimeBatchDrawManager {
                     for (const info of infos) {
                         let entry = eraseByTile.get(info.key);
                         if (!entry) {
-                            entry = { paths: [], lineWidths: [] };
+                            // 瞬态对象池复用：entry/路径对象都在本 flush 内被
+                            // renderEraseSegment 同步消费完（不保留引用，见下方回收）
+                            entry = this._eraseEntryPool.pop() || { paths: [], lineWidths: [] };
                             eraseByTile.set(info.key, entry);
                         }
-                        entry.paths.push({ fromX, fromY, toX, toY });
+                        const path = this._erasePathPool.pop() || { fromX: 0, fromY: 0, toX: 0, toY: 0 };
+                        path.fromX = fromX; path.fromY = fromY; path.toX = toX; path.toY = toY;
+                        entry.paths.push(path);
                         entry.lineWidths.push(lineWidth);
                     }
                 }
@@ -831,7 +1025,10 @@ class RealtimeBatchDrawManager {
             const minY = Math.min(fromY, toY) - halfW;
             const maxY = Math.max(fromY, toY) + halfW;
             if (!this._dirtyBoundsCanvas) {
-                this._dirtyBoundsCanvas = { x: minX, y: minY, x2: maxX, y2: maxY };
+                // 对象池复用：盒只在 flush/clear_overlay 内被读，无外部保留引用
+                const box = this._boundsBoxPool.pop();
+                if (box) { box.x = minX; box.y = minY; box.x2 = maxX; box.y2 = maxY; this._dirtyBoundsCanvas = box; }
+                else this._dirtyBoundsCanvas = { x: minX, y: minY, x2: maxX, y2: maxY };
             } else {
                 if (minX < this._dirtyBoundsCanvas.x) this._dirtyBoundsCanvas.x = minX;
                 if (minY < this._dirtyBoundsCanvas.y) this._dirtyBoundsCanvas.y = minY;
@@ -874,7 +1071,7 @@ class RealtimeBatchDrawManager {
                     ctx.setTransform(dpr, 0, 0, dpr, -info.rect.x * dpr, -info.rect.y * dpr);
                     ctx.globalCompositeOperation = 'destination-out';
                     ctx.strokeStyle = 'rgba(0,0,0,1)';
-                    
+
                     const eraser = window.__eraser;
                     if (eraser) {
                         for (let j = 0; j < entry.paths.length; j++) {
@@ -886,6 +1083,11 @@ class RealtimeBatchDrawManager {
                         }
                     }
                     ctx.restore();
+                    // 回收：renderEraseSegment 同步消费且不保留引用（eraser.js 只写 ctx），
+                    // 故路径/分组对象可安全复用；数组长度复位后一起入池
+                    while (entry.paths.length > 0) this._erasePathPool.push(entry.paths.pop());
+                    entry.lineWidths.length = 0;
+                    this._eraseEntryPool.push(entry);
                 }
             }
         }
@@ -922,10 +1124,22 @@ class RealtimeBatchDrawManager {
         // WebGPU 接管：把本批增量段（含前导节点）提交进预览表面。
         // sink 内部串行化提交；失败时的回退由 sink 自行处理（卸载 + overlay 回放）。
         if (sink) {
-            try {
-                Promise.resolve(sink.submit_segments(sinkItems)).catch(() => { /* sink 内部已回退 */ });
-            } catch (err) {
-                console.warn('batch-draw: 预览表面提交失败：', err);
+            if (batched) {
+                // 合并提交双闸门：攒够 K 段，或距上次提交已超时间闸门
+                // （稀疏输入时不等 K，预览延迟不被合并放大）
+                if (this._sinkQueue.length >= batchK ||
+                    (curTime - this._sinkLastSubmitMs) >= this._sinkBatchGateMs) {
+                    this._sink_submit_batch(sink);
+                }
+            } else {
+                try {
+                    const p = sink.submit_segments(sinkItems);
+                    // 只在边界挂一次 catch（不再 Promise.resolve 包一层再 catch）：
+                    // P3 实测 Promise.resolve(p).catch(cb) 557ns vs 直接对 p 挂 catch ~6ns 量级
+                    if (p && typeof p.catch === 'function') p.catch(() => { /* sink 内部已回退 */ });
+                } catch (err) {
+                    console.warn('batch-draw: 预览表面提交失败：', err);
+                }
             }
         }
     }
@@ -976,7 +1190,7 @@ class RealtimeBatchDrawManager {
         this._speedBuffer = [];
         this._storedWidths = [];
         this._segmentTimes = [];
-        this._dirtyBoundsCanvas = null;
+        this._release_bounds_box();
         this._limitedTailWidth = null;
         this.ellipseMode = window.DRAW_CONFIG?.ellipseStrokeEnabled === true;
         this._strokeActive = false;
@@ -984,7 +1198,22 @@ class RealtimeBatchDrawManager {
         // 笔画级预览接管状态一并复位（delete_all 的完整语义：回到无笔画的初始态）
         this._previewSink = null;
         this._lastSinkCommand = null;
+        // 合并提交状态复位：本笔已无 sink，残留段整笔作废（delete_all 语义）
+        this._sinkQueue.length = 0;
+        this._sinkBatchLimit = 0;
+        this._sinkLastSubmitMs = 0;
         this.clear_overlay();
+    }
+
+    /**
+     * 归还 dirty bounds 盒到对象池（盒只在 flush/clear_overlay 内被读，
+     * batch-draw 之外无任何引用——全仓 grep 仅本类使用，故跨笔复用安全）
+     */
+    _release_bounds_box() {
+        if (this._dirtyBoundsCanvas) {
+            if (this._boundsBoxPool.length < 4) this._boundsBoxPool.push(this._dirtyBoundsCanvas);
+            this._dirtyBoundsCanvas = null;
+        }
     }
 
     batch_draw_init_start() {
@@ -1004,8 +1233,12 @@ class RealtimeBatchDrawManager {
         this._speedBuffer = [];
         this._storedWidths = [];
         this._segmentTimes = [];
-        this._dirtyBoundsCanvas = null;
+        this._release_bounds_box();
         this.eraserShape = 'square';
+        // 预览提交合并状态按笔画复位：合并缓冲不跨笔画
+        // （_sinkBatchLimit 不动：sink 在 init_start 之前已由 set_preview_sink 协商好）
+        this._sinkQueue.length = 0;
+        this._sinkLastSubmitMs = performance.now();   // 首批的时间闸门基准（首点即时上屏）
 
         if (this.is_adaptive) {
             this.currentFps = this.LOW_LOAD_FPS;
@@ -1089,6 +1322,9 @@ class RealtimeBatchDrawManager {
             // ==== WGPU 接管：末段收尾提交进 GPU 预览表面，随后销毁该表面 ====
             // 本笔自此只由主路径全量渲染；预览表面与主批注表面物理隔离，
             // 同一笔迹从不同时存在于两条管线 —— 提交不双绘（提交前也不双绘）。
+            // 合并提交收尾：handle_flush 可能只攒了 <K 段，先把残留一次提交
+            // （不丢段、不乱序），次序即「增量全提交 → tail → end」
+            if (this._sinkQueue.length > 0) this._sink_submit_batch(sink);
             const tail = this._build_sink_tail();
             this.set_preview_sink(null);
             this.show_overlay();
@@ -1102,10 +1338,13 @@ class RealtimeBatchDrawManager {
                 this.drawTimes = [];
                 this.commandCounts = [];
             }
-            return Promise.resolve(sink.end(tail)).catch((err) => {
-                console.warn('batch-draw: 预览表面收尾失败：', err);
-                return false;
-            });
+            const ending = sink.end(tail);
+            return (ending && typeof ending.catch === 'function')
+                ? ending.catch((err) => {
+                    console.warn('batch-draw: 预览表面收尾失败：', err);
+                    return false;
+                })
+                : ending;
         }
 
         if (this._lastMidX !== null && this._lastToX !== null) {
