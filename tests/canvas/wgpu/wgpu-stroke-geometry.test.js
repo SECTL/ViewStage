@@ -7,6 +7,10 @@
  * R1（性能）：round join 扇形对近平直顶点按「外楔形扇区面积 sweep·r²/2 <
  * JOIN_MIN_GAP_AREA(0.01px²)」跳过（缺口深度 ≤ r·sin(sweep/2) ≪ 1px AA），
  * 见文件末尾「R1 — 近平直顶点跳过 join 扇形」一节。
+ *
+ * R2（性能，输出逐字节不变）对拍：本文件末尾的「R2 — 几何性能优化等价性」一节
+ * 逐位证明 — 帽扇形 sin/cos 查表、边侧 / 索引模式表（set）、颜色 fill、两趟
+ * 「计数 + 直接发射进合并 buffer」——与优化前的逐元素实现位模式完全一致。
  */
 import { test, describe, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
@@ -1520,5 +1524,204 @@ describe('R1 — 近平直顶点跳过 join 扇形（扇区面积判据 0.01px²
         }
         assert.ok(realSector < 0.01, `fixture 自证：真实最大扇区 ${realSector.toExponential(2)}px² < 0.01`);
         assert.ok(realDepth < 2e-3, `真实微抖缺口深度应 < 2e-3px，实测 ${realDepth.toExponential(2)}`);
+    });
+});
+// ==================== R2 — 几何性能优化等价性（逐位 / 逐字节） ====================
+
+/**
+ * R2 优化的等价性证明（「效果完全一致」的验收）：
+ *  - 帽扇形 sin/cos 查表：表值必须与「同一表达式直接调用 Math.cos/Math.sin」
+ *    逐位相同（差异 0，不是 ≤1ulp）——用 Float32 位模式断言；
+ *  - 边侧 / 索引模式表（TypedArray.set）与颜色 fill：与「逐元素写」的参考实现
+ *    逐字节一致；
+ *  - 两趟「计数 + 直接发射进合并 buffer」：与「逐笔独立 build 后手动合并」的
+ *    参考结果逐字节一致（含每笔边界少 1 个 quad 的索引恒等式）。
+ * 基准 / 分配指标见 tests/canvas/wgpu/wgpu-geometry-perf.test.js。
+ */
+describe('R2 — 几何性能优化等价性（位模式级）', () => {
+    /** Float32Array 的位模式（Uint32 视图），用于逐位比较 */
+    const bitsOf = (arr) => new Uint32Array(arr.buffer, arr.byteOffset, arr.length);
+
+    /** 参考实现：按优化前的写法逐元素生成一条 cap 的采样序列（位置 / 法线 / 宽度） */
+    function referenceRoundCap(points, colorU32, K) {
+        const n = points.length;
+        // 法线（与实现同算法：中心差分，退化回退 (1,0)）
+        const cnx = new Array(n), cny = new Array(n);
+        for (let i = 0; i < n; i++) {
+            let dx, dy;
+            if (n < 2) { dx = 1; dy = 0; }
+            else if (i === 0) { dx = points[1].x - points[0].x; dy = points[1].y - points[0].y; }
+            else if (i === n - 1) { dx = points[i].x - points[i - 1].x; dy = points[i].y - points[i - 1].y; }
+            else { dx = points[i + 1].x - points[i - 1].x; dy = points[i + 1].y - points[i - 1].y; }
+            const l2 = dx * dx + dy * dy;
+            let tx, ty;
+            if (!Number.isFinite(l2) || l2 < 1e-12) { tx = 1; ty = 0; }
+            else { const inv = 1 / Math.sqrt(l2); tx = dx * inv; ty = dy * inv; }
+            cnx[i] = -ty; cny[i] = tx;
+        }
+        const step = Math.PI / K;
+        const samples = [];
+        for (let j = K; j >= 1; j--) {
+            const c = Math.cos(j * step), s = Math.sin(j * step);
+            samples.push({
+                x: points[0].x, y: points[0].y, w: points[0].w,
+                nx: cnx[0] * c - cny[0] * s, ny: cnx[0] * s + cny[0] * c,
+            });
+        }
+        for (let i = 0; i < n; i++) {
+            samples.push({ x: points[i].x, y: points[i].y, w: points[i].w, nx: cnx[i], ny: cny[i] });
+        }
+        for (let j = 1; j <= K; j++) {
+            const c = Math.cos(-j * step), s = Math.sin(-j * step);
+            samples.push({
+                x: points[n - 1].x, y: points[n - 1].y, w: points[n - 1].w,
+                nx: cnx[n - 1] * c - cny[n - 1] * s, ny: cnx[n - 1] * s + cny[n - 1] * c,
+            });
+        }
+        // 顶点 / 索引发射（逐元素写法 = 优化前的实现）
+        const total = samples.length;
+        const positions = new Float32Array(total * 4), normals = new Float32Array(total * 4);
+        const lineWidths = new Float32Array(total * 2), sides = new Float32Array(total * 2);
+        const colors = new Uint32Array(total * 2), indices = new Uint32Array((total - 1) * 6);
+        for (let i = 0; i < total; i++) {
+            positions[i * 4] = samples[i].x; positions[i * 4 + 1] = samples[i].y;
+            positions[i * 4 + 2] = samples[i].x; positions[i * 4 + 3] = samples[i].y;
+            normals[i * 4] = samples[i].nx; normals[i * 4 + 1] = samples[i].ny;
+            normals[i * 4 + 2] = samples[i].nx; normals[i * 4 + 3] = samples[i].ny;
+            lineWidths[i * 2] = samples[i].w; lineWidths[i * 2 + 1] = samples[i].w;
+            sides[i * 2] = -1; sides[i * 2 + 1] = 1;
+            colors[i * 2] = colorU32; colors[i * 2 + 1] = colorU32;
+        }
+        let idx = 0;
+        for (let i = 0; i < total - 1; i++) {
+            const a = i * 2;
+            indices[idx++] = a; indices[idx++] = a + 1; indices[idx++] = a + 2;
+            indices[idx++] = a + 1; indices[idx++] = a + 3; indices[idx++] = a + 2;
+        }
+        return { positions, normals, lineWidths, sides, colors, indices, sampleCount: total };
+    }
+
+    test('帽扇形查表 + 模式表（set/fill）K=1..64 与逐元素参考实现逐位一致', () => {
+        // 覆盖：水平笔画（法线常量）、斜笔画（法线含无理数分量）、退化笔画（重复点）
+        const fixtures = [
+            [{ x: 0, y: 0, w: 10 }, { x: 100, y: 0, w: 10 }],
+            [{ x: 3, y: 7, w: 6.5 }, { x: 90, y: 21.25, w: 6.5 }],
+            [{ x: -17.5, y: 4, w: 0.4 }, { x: 2.25, y: -30, w: 0.4 }],
+        ];
+        for (const pts of fixtures) {
+            for (let K = 1; K <= 64; K++) {
+                const mine = expand_triangle_strip(pts, 0xdeadbeef, { lineCap: 'round', lineJoin: 'bevel', capSegments: K });
+                const ref = referenceRoundCap(pts, 0xdeadbeef, K);
+                assert.equal(mine.sampleCount, ref.sampleCount, `K=${K} 采样数`);
+                for (const [k, v] of [['positions', ref.positions], ['normals', ref.normals],
+                    ['lineWidths', ref.lineWidths], ['sides', ref.sides], ['colors', ref.colors],
+                    ['indices', ref.indices]]) {
+                    assert.deepEqual(Array.from(mine[k]), Array.from(v), `${k} K=${K} 应逐字节一致`);
+                }
+            }
+        }
+    });
+
+    test('端帽查表与直接 Math.cos/Math.sin 的 Float32 结果位模式相同（无 1ulp 妥协）', () => {
+        // 直连断言「表 = 同一表达式」：位模式差必须为 0。端点法线按实现的同算法
+        // （中心差分）算出，避免把测试自身的假设当成期望值。
+        const pts = [{ x: 12.5, y: -3.25, w: 13 }, { x: 240, y: 77.5, w: 13 }];
+        const dx = pts[1].x - pts[0].x, dy = pts[1].y - pts[0].y;
+        const inv = 1 / Math.sqrt(dx * dx + dy * dy);
+        const n0 = { x: -(dy * inv), y: dx * inv };   // 法线 = (-t.y, t.x)
+        for (const K of [1, 2, 3, 12, 17, 64]) {
+            const g = expand_triangle_strip(pts, 0, { lineCap: 'round', capSegments: K });
+            const step = Math.PI / K;
+            for (let j = K; j >= 1; j--) {
+                const s = K - j;  // 采样索引：起点帽为 0..K-1，j 递减 → 索引 K-j
+                const c = Math.cos(j * step), sn = Math.sin(j * step);
+                const nx = n0.x * c - n0.y * sn, ny = n0.x * sn + n0.y * c;
+                const ua = bitsOf(g.normals);
+                assert.equal(ua[s * 4], bitsOf(new Float32Array([nx]))[0], `起点帽 K=${K} j=${j} 法线 x 位模式`);
+                assert.equal(ua[s * 4 + 1], bitsOf(new Float32Array([ny]))[0], `起点帽 K=${K} j=${j} 法线 y 位模式`);
+            }
+        }
+    });
+
+    test('两趟计数+直接发射 ≡ 逐笔独立 build 后手动合并（合并组逐字节一致）', () => {
+        const strokes = [
+            makeStroke(HORIZONTAL(3)),
+            { type: 'erase', eraserSize: 30, points: HORIZONTAL(4) },
+            makeStroke(HORIZONTAL(5, 40), { color: '#e74c3c' }),
+            { type: 'erase', eraserSize: 12, points: HORIZONTAL(2) },
+            // 带真实拐角的笔画（0→+x→+y 阶梯），驱动 join 扇形与帽同时出现
+            makeStroke(Array.from({ length: 6 }, (_, i) => ({
+                fromX: i % 2 === 0 ? i * 7 : i * 7, fromY: i % 2 === 0 ? 0 : 7 * Math.floor(i / 2),
+                toX: i % 2 === 0 ? i * 7 + 7 : i * 7, toY: i % 2 === 0 ? 7 * (Math.floor(i / 2) + 1) : 7 * Math.floor(i / 2),
+            })), { color: '#9b59b6' }),
+        ];
+        const opts = { lineCap: 'round', lineJoin: 'round' };
+        const merged = build_stroke_geometry(strokes, opts);
+
+        // 参考：旧结构 —— 逐笔 build（单笔即一个 group）再按相同顺序合并
+        const refDraw = [], refErase = [];
+        for (const st of strokes) {
+            const one = build_stroke_geometry([st], opts);
+            if (!one) continue;
+            if (one.draw) refDraw.push(one.draw); else refErase.push(one.erase);
+        }
+        const concat = (groups) => {
+            if (groups.length === 0) return null;
+            const samples = groups.reduce((a, g) => a + g.sampleCount, 0);
+            const idxTotal = groups.reduce((a, g) => a + g.indexCount, 0);
+            const positions = new Float32Array(samples * 4), normals = new Float32Array(samples * 4);
+            const lineWidths = new Float32Array(samples * 2), sides = new Float32Array(samples * 2);
+            const colors = new Uint32Array(samples * 2), indices = new Uint32Array(idxTotal);
+            let vOff = 0, iOff = 0;
+            for (const g of groups) {
+                positions.set(g.positions, vOff * 2);
+                normals.set(g.normals, vOff * 2);
+                lineWidths.set(g.lineWidths, vOff);
+                sides.set(g.sides, vOff);
+                colors.set(g.colors, vOff);
+                for (let i = 0; i < g.indexCount; i++) indices[iOff + i] = g.indices[i] + vOff;
+                vOff += g.vertexCount;
+                iOff += g.indexCount;
+            }
+            return {
+                positions, normals, lineWidths, sides, colors, indices,
+                sampleCount: samples, vertexCount: vOff, indexCount: iOff,
+                eraserSizes: groups.map(g => g.eraserSize),
+            };
+        };
+        const refD = concat(refDraw);
+        const refE = concat(refErase);
+
+        for (const [mine, ref, label] of [[merged.draw, refD, 'draw'], [merged.erase, refE, 'erase']]) {
+            if (!ref) { assert.equal(mine, null, `${label}: 应同为 null`); continue; }
+            assert.ok(mine, `${label}: 应有合并组`);
+            assert.equal(mine.sampleCount, ref.sampleCount, `${label}: 采样数`);
+            assert.equal(mine.vertexCount, ref.vertexCount, `${label}: 顶点数`);
+            assert.equal(mine.indexCount, ref.indexCount, `${label}: 索引数（每笔边界少 1 个 quad）`);
+            for (const k of ['positions', 'normals', 'lineWidths', 'sides', 'colors', 'indices']) {
+                assert.equal(mine[k].length, ref[k].length, `${label}.${k} 长度`);
+                assert.deepEqual(Array.from(mine[k]), Array.from(ref[k]), `${label}.${k} 应逐字节一致`);
+            }
+            if (label === 'erase') {
+                assert.deepEqual(mine.eraserSizes, ref.eraserSizes, '擦除组 eraserSizes 逐笔一致');
+                assert.equal(mine.eraserSize, Math.max(...ref.eraserSizes), 'eraserSize = 逐笔最大值');
+            }
+        }
+        // 交叉验证：逐笔边界处确实少 1 个 quad（索引恒等式）
+        assert.equal(merged.draw.indexCount,
+            (merged.draw.sampleCount - merged.draw.strokeCount) * 6, 'draw 组索引 = (采样数 - 笔数) × 6');
+        assert.equal(merged.erase.indexCount,
+            (merged.erase.sampleCount - merged.erase.strokeCount) * 6, 'erase 组索引 = (采样数 - 笔数) × 6');
+    });
+
+    test('空 / 全无效笔画：分组与 total 汇总语义不变', () => {
+        const none = build_stroke_geometry([null, { type: 'draw', points: [] }, { points: null }]);
+        assert.equal(none, null);
+        const onlyErase = build_stroke_geometry([{ type: 'erase', eraserSize: 20, points: HORIZONTAL(2) }], { lineCap: 'round' });
+        assert.equal(onlyErase.draw, null);
+        assert.equal(onlyErase.erase.strokeCount, 1);
+        assert.equal(onlyErase.total.strokes, 1);
+        assert.equal(onlyErase.total.triangles, onlyErase.erase.triangleCount);
+        assertBufferShape(onlyErase.erase);
     });
 });
