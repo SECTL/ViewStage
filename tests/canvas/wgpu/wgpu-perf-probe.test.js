@@ -634,9 +634,9 @@ describe('integration 接線採样（fake GPU）', () => {
         assert.equal(snap.counts.render_all_calls.total, 1);
         assert.equal(snap.counts.runs.total, 3, 'draw(2) / erase / draw 三个连续同类型 run');
         assert.equal(snap.counts.strokes.total, 4);
-        assert.equal(snap.counts.render_calls.total, 3, '每 run 一次 render_strokes');
-        // 接入层决策帧（含 resolve_view/split_runs phase）+ 3 个 renderer 帧
-        assert.equal(snap.frames.total, 4);
+        assert.equal(snap.counts.render_calls.total, 1, '整份历史一次 render_document');
+        // 接入层决策帧（含 resolve_view/split_runs phase）+ 1 个 renderer 帧
+        assert.equal(snap.frames.total, 2);
         const decision = snap.ring[0];
         assert.ok('integration:resolve_view' in decision.phases);
         assert.ok('integration:split_runs' in decision.phases);
@@ -660,7 +660,7 @@ describe('integration 接線採样（fake GPU）', () => {
         assert.equal(s.strokes, 2);
         assert.equal(s.drawCalls, 1);
         assert.equal(s.eraseCalls, 1);
-        assert.equal(s.compositeCalls, 2);
+        assert.equal(s.compositeCalls, 1);
         assert.ok(s.triangles > 0 && s.vertices > 0);
         assert.equal(s.failed, false);
     });

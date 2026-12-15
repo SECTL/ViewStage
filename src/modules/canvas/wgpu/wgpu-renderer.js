@@ -101,6 +101,15 @@ const BLEND_DESTINATION_OUT = {
     alpha: { srcFactor: 'zero', dstFactor: 'one-minus-src-alpha', operation: 'add' },
 };
 
+// ---- 驻留式文档管线常量（1:1 移植自 Viewstage-Rust 的驻留缓冲 + 绘制期剔除） ----
+/** 绘制区间数上限（对应 Rust `MAX_STATIC_DRAWS`）：超过则退回按类型合并的最小批（只丢剔除收益） */
+const MAX_DRAW_RANGES = 64;
+/** 驻留缓冲增长系数（与既有 ensureBuffer 的 1.5× 一致） */
+const RESIDENT_GROWTH = 1.5;
+/** 驻留缓冲初始容量（顶点 / 索引），按需 1.5× 增长 */
+const RESIDENT_MIN_VERTICES = 1024;
+const RESIDENT_MIN_INDICES = 4096;
+
 // ---- GPU 读回（导出）常量 ----
 // 规范（webgpu §11.2 GPUTexelCopyBufferInfo 验证）：copyTextureToBuffer 的
 // bytesPerRow 必须是 256 的倍数；所需 buffer 大小 =
@@ -334,6 +343,23 @@ export function create_wgpu_renderer(canvas, options = {}) {
         initPromise: null,
         initError: null,
         lastFrame: { drawCalls: 0, eraseCalls: 0, compositeCalls: 0, triangles: 0, vertices: 0 },
+        // 驻留式文档管线：笔画快照 + 逐笔区段 + CPU/GPU 驻留缓冲 + 绘制区间
+        // （1:1 移植自 Viewstage-Rust 的 stroke-incremental-upload / cull）
+        resident: {
+            strokes: [],       // 快照（对象引用，用于 LCP 前缀比较）
+            signatures: [],    // 每笔的廉价签名（长度/宽度/颜色等，原地改写可被发现）
+            sections: [],      // { stroke, kind, vertexStart, vertexCount, indexStart, indexCount, bounds }
+            cpu: null,         // { position, normal, width, side, color, index } 定长 typed array
+            cap: { vertices: 0, indices: 0 },
+            used: { vertices: 0, indices: 0 },
+            gpu: null,         // { position:{buffer,size}, ..., index:{buffer,size}, capV, capI }
+            uploaded: { vertices: 0, indices: 0 },  // GPU 已同步水位
+            ranges: [],        // 最近一次计算的绘制区间 [{ kind, indexStart, indexCount }]
+            visibleSections: 0,
+            culledSections: 0,
+            lastUploadBytes: 0,
+            lastDelta: 'none', // 'none' | 'append' | 'rebuild'
+        },
     };
 
     /** 惰性初始化（requestAdapter / requestDevice 均为异步，失败可重试） */
@@ -418,6 +444,346 @@ export function create_wgpu_renderer(canvas, options = {}) {
                 + group.sides.byteLength + group.colors.byteLength + group.indices.byteLength);
         }
         return { positions, normals, widths, sides, colors, indices, indexCount: group.indexCount };
+    }
+
+    // ==================== 驻留式文档管线（resident document pipeline） ====================
+    // 1:1 语义移植自 Viewstage-Rust：
+    //  - crates/viewgfx 静态上传（docs/stroke-incremental-upload.md）：驻留缓冲只由
+    //    笔画集合决定；追加走前缀偏移增量写，橡皮擦/撤销整表重建；
+    //  - crates/viewink-core/src/cull.rs：快照最长公共前缀 + 可见区间合并（上限
+    //    MAX_STATIC_DRAWS，超限退回单批/最小批）。
+    // 与旧实现的关键差异：render_document 的语义是「让表面显示恰好这份笔画表」，
+    // 而非「把这些笔画叠加到表面」。因此：
+    //   * 纯追加（历史只增长）→ 只镶嵌/上传新增笔画，离屏累积纹理保留既有像素；
+    //   * 非追加变化（撤销/橡皮擦以外的中段改写/尺寸变化）→ 清空离屏后全量重绘；
+    //   * 完全无变化 → 零提交（交换链保留上一帧）。
+    // 这同时修掉旧路径的二次累积缺陷：旧实现每次 render_all 都把整段历史再叠加
+    // 一遍（O(N²) 上载与 GPU 光栅化，AA 边缘二次衰减）。
+
+    /**
+     * 笔画签名：覆盖所有影响几何的廉价字段（长度 + 首尾坐标/宽度），O(1)。
+     * 任何原地改写（追加点、改末点、换宽）都会改变签名 -> 整表重建；
+     * 中段单点改写在真实使用中不存在（历史笔画一经提交即不可变，
+     * 进行中的笔画只会增长尾部）。
+     */
+    function _stroke_signature(stroke) {
+        // 廉价数值指纹（无字符串、无循环）：LCP 逐笔比较。实测 0.65µs/笔的
+        // 完整字符串哈希在 800 笔页面上就是 0.5ms/事件，这里压到 ~0.1µs。
+        const pts = Array.isArray(stroke.points) ? stroke.points : null;
+        const sw = Array.isArray(stroke.storedWidths) ? stroke.storedWidths : null;
+        const p0 = pts && pts.length ? pts[0] : null;
+        const pN = pts && pts.length ? pts[pts.length - 1] : null;
+        const color = typeof stroke.color === 'string' ? stroke.color : '';
+        let h = 2166136261;
+        h = Math.imul(h ^ (pts ? pts.length : -1), 16777619);
+        h = Math.imul(h ^ (sw ? sw.length : -1), 16777619);
+        h = Math.imul(h ^ ((stroke.lineWidth || 0) * 100), 16777619);
+        h = Math.imul(h ^ ((stroke.eraserSize || 0) * 100), 16777619);
+        if (p0) h = Math.imul(h ^ ((p0.fromX * 100) | 0), 16777619) ^ ((p0.fromY * 100) | 0);
+        if (pN) h = Math.imul(h ^ ((pN.toX * 100) | 0), 16777619) ^ ((pN.toY * 100) | 0);
+        h = Math.imul(h ^ color.length, 16777619) ^ (color.charCodeAt(0) || 0);
+        return h >>> 0;
+    }
+
+    /**
+     * 笔画包络盒（画布坐标）：点集 min/max 外扩「最大半宽 + AA 余量」。
+     * 半宽取 lineWidth / eraserSpeed 尺寸 / stored|variable widths 最大值 / 配置笔宽
+     * 的最大值（速度重算宽度不会超过基础笔宽），宁可偏大不可偏小。
+     */
+    function _stroke_bounds(stroke, opts) {
+        const pts = Array.isArray(stroke.points) ? stroke.points : [];
+        let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+        for (let i = 0; i < pts.length; i++) {
+            const p = pts[i];
+            if (!p) continue;
+            for (let k = 0; k < 2; k++) {   // 0 = from 端，1 = to 端（零分配）
+                const x = k === 0 ? p.fromX : p.toX;
+                const y = k === 0 ? p.fromY : p.toY;
+                if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
+                if (x < minX) minX = x;
+                if (x > maxX) maxX = x;
+                if (y < minY) minY = y;
+                if (y > maxY) maxY = y;
+            }
+        }
+        if (!(minX <= maxX)) return null;   // 空 / 全非有限：永不可见
+        let half = Math.max(Number(stroke.lineWidth) || 0, Number(stroke.eraserSize) || 0,
+            Number(opts && opts.penWidth) || 0, Number(opts && opts.eraserSize) || 0) / 2;
+        const widths = Array.isArray(stroke.storedWidths) ? stroke.storedWidths
+            : (Array.isArray(stroke.variableWidths) ? stroke.variableWidths : null);
+        if (widths) {
+            for (let i = 0; i < widths.length; i++) {
+                const w = widths[i];
+                if (Number.isFinite(w) && w / 2 > half) half = w / 2;
+            }
+        }
+        const pad = half + 2;   // 圆帽/圆角外扩最大为半径 + 1px AA 过渡带
+        return { minX: minX - pad, minY: minY - pad, maxX: maxX + pad, maxY: maxY + pad };
+    }
+
+    /** AABB 与矩形是否相交（未知边界一律视为可见：不剔除） */
+    function _bounds_overlap(b, rect) {
+        if (!b || !rect) return true;
+        return b.minX <= rect.maxX && b.maxX >= rect.minX && b.minY <= rect.maxY && b.maxY >= rect.minY;
+    }
+
+    /** 可见矩形（画布坐标）：离屏纹理覆盖整个画布，CSS transform 负责平移缩放 → 画布外永远不可见 */
+    function _canvas_rect() {
+        const w = state.width || (state.canvas && state.canvas.width) || 0;
+        const h = state.height || (state.canvas && state.canvas.height) || 0;
+        if (!(w > 0) || !(h > 0)) return null;
+        return { minX: 0, minY: 0, maxX: w, maxY: h };
+    }
+
+    /** CPU 驻留缓冲容量（按需 1.5× 增长；只增不减） */
+    function _ensure_resident_cpu(extraV, extraI) {
+        const r = state.resident;
+        const needV = r.used.vertices + extraV;
+        const needI = r.used.indices + extraI;
+        if (r.cpu && r.cap.vertices >= needV && r.cap.indices >= needI) return;
+        let capV = r.cap.vertices || RESIDENT_MIN_VERTICES;
+        while (capV < needV) capV = Math.ceil(capV * RESIDENT_GROWTH);
+        let capI = r.cap.indices || RESIDENT_MIN_INDICES;
+        while (capI < needI) capI = Math.ceil(capI * RESIDENT_GROWTH);
+        const grow = (Ctor, old, n) => {
+            const a = new Ctor(n);
+            if (old) a.set(old);
+            return a;
+        };
+        const old = r.cpu || {};
+        r.cpu = {
+            position: grow(Float32Array, old.position, capV * 2),
+            normal: grow(Float32Array, old.normal, capV * 2),
+            width: grow(Float32Array, old.width, capV),
+            side: grow(Float32Array, old.side, capV),
+            color: grow(Uint32Array, old.color, capV),
+            index: grow(Uint32Array, old.index, capI),
+        };
+        r.cap = { vertices: capV, indices: capI };
+    }
+
+    /** GPU 驻留缓冲与 CPU 容量对齐（重建即整表重传：uploaded 归零） */
+    function _ensure_resident_gpu() {
+        const r = state.resident;
+        const dev = state.device;
+        if (r.gpu && r.gpu.capV >= r.cap.vertices && r.gpu.capI >= r.cap.indices) return;
+        const capV = r.cap.vertices;
+        const capI = r.cap.indices;
+        if (r.gpu) {
+            for (const key of ['position', 'normal', 'width', 'side', 'color', 'index']) {
+                r.gpu[key].buffer.destroy?.();
+            }
+        }
+        const mk = (name, size, usage) => ({
+            buffer: dev.createBuffer({ size, usage, label: `wgpu-annotation-resident-${name}` }),
+            size,
+        });
+        r.gpu = {
+            position: mk('position', capV * 8, GPU_BUFFER_USAGE.VERTEX | GPU_BUFFER_USAGE.COPY_DST),
+            normal: mk('normal', capV * 8, GPU_BUFFER_USAGE.VERTEX | GPU_BUFFER_USAGE.COPY_DST),
+            width: mk('width', capV * 4, GPU_BUFFER_USAGE.VERTEX | GPU_BUFFER_USAGE.COPY_DST),
+            side: mk('side', capV * 4, GPU_BUFFER_USAGE.VERTEX | GPU_BUFFER_USAGE.COPY_DST),
+            color: mk('color', capV * 4, GPU_BUFFER_USAGE.VERTEX | GPU_BUFFER_USAGE.COPY_DST),
+            index: mk('index', capI * 4, GPU_BUFFER_USAGE.INDEX | GPU_BUFFER_USAGE.COPY_DST),
+            capV,
+            capI,
+        };
+        r.uploaded = { vertices: 0, indices: 0 };
+        if (probe_enabled()) probe_count('buffers_created', 6);
+    }
+
+    /** 把 CPU 驻留数据从已上传水位增量写进 GPU（forceAll=整表重传） */
+    function _upload_resident(forceAll) {
+        const r = state.resident;
+        if (!state.device || r.used.vertices === 0) {
+            r.lastUploadBytes = 0;
+            return;
+        }
+        _ensure_resident_gpu();
+        const fromV = forceAll ? 0 : Math.min(r.uploaded.vertices, r.used.vertices);
+        const fromI = forceAll ? 0 : Math.min(r.uploaded.indices, r.used.indices);
+        const q = state.device.queue;
+        if (r.used.vertices > fromV) {
+            const v0 = fromV, v1 = r.used.vertices;
+            q.writeBuffer(r.gpu.position.buffer, v0 * 8, r.cpu.position.subarray(v0 * 2, v1 * 2));
+            q.writeBuffer(r.gpu.normal.buffer, v0 * 8, r.cpu.normal.subarray(v0 * 2, v1 * 2));
+            q.writeBuffer(r.gpu.width.buffer, v0 * 4, r.cpu.width.subarray(v0, v1));
+            q.writeBuffer(r.gpu.side.buffer, v0 * 4, r.cpu.side.subarray(v0, v1));
+            q.writeBuffer(r.gpu.color.buffer, v0 * 4, r.cpu.color.subarray(v0, v1));
+            if (probe_enabled()) {
+                probe_count('buffer_writes', 5);
+                probe_count('bytes_uploaded', (v1 - v0) * 28);
+            }
+        }
+        if (r.used.indices > fromI) {
+            const i0 = fromI, i1 = r.used.indices;
+            q.writeBuffer(r.gpu.index.buffer, i0 * 4, r.cpu.index.subarray(i0, i1));
+            if (probe_enabled()) {
+                probe_count('buffer_writes', 1);
+                probe_count('bytes_uploaded', (i1 - i0) * 4);
+            }
+        }
+        r.lastUploadBytes = (r.used.vertices - fromV) * 28 + (r.used.indices - fromI) * 4;
+        r.uploaded = { vertices: r.used.vertices, indices: r.used.indices };
+    }
+
+    /** 追加一笔：镶嵌 → 写入 CPU 驻留缓冲 → 记账区段（不碰 GPU） */
+    function _append_stroke_resident(stroke, opts) {
+        const r = state.resident;
+        const one = [stroke];
+        const geometry = probe_measure('geometry_build', build_stroke_geometry, one, opts);
+        const v0 = r.used.vertices;
+        const i0 = r.used.indices;
+        if (!geometry) {
+            // 空几何：仍需入快照（否则 LCP 永不一致），区段零长且不断开合并
+            r.sections.push({ stroke, kind: 'draw', vertexStart: v0, vertexCount: 0, indexStart: i0, indexCount: 0, bounds: null });
+        } else {
+            const group = geometry.draw || geometry.erase;
+            const kind = geometry.draw ? 'draw' : 'erase';
+            const vCount = group.vertexCount;
+            const iCount = group.indexCount;
+            _ensure_resident_cpu(vCount, iCount);
+            r.cpu.position.set(group.positions, v0 * 2);
+            r.cpu.normal.set(group.normals, v0 * 2);
+            r.cpu.width.set(group.lineWidths, v0);
+            r.cpu.side.set(group.sides, v0);
+            r.cpu.color.set(group.colors, v0);
+            const dst = r.cpu.index;
+            const src = group.indices;
+            if (v0 === 0) dst.set(src, i0);
+            else for (let k = 0; k < iCount; k++) dst[i0 + k] = src[k] + v0;
+            r.sections.push({
+                stroke, kind, vertexStart: v0, vertexCount: vCount,
+                indexStart: i0, indexCount: iCount,
+                bounds: _stroke_bounds(stroke, opts),
+            });
+            r.used.vertices = v0 + vCount;
+            r.used.indices = i0 + iCount;
+        }
+        r.strokes.push(stroke);
+        r.signatures.push(_stroke_signature(stroke));
+    }
+
+    /** 收缩到前 n 笔：区段/快照截断、水位回退、上传水位收紧（GPU 旧字节不再被读） */
+    function _resident_truncate_to(n) {
+        const r = state.resident;
+        r.sections.length = n;
+        r.strokes.length = n;
+        r.signatures.length = n;
+        const last = r.sections[r.sections.length - 1];
+        r.used.vertices = last ? last.vertexStart + last.vertexCount : 0;
+        r.used.indices = last ? last.indexStart + last.indexCount : 0;
+        r.uploaded.vertices = Math.min(r.uploaded.vertices, r.used.vertices);
+        r.uploaded.indices = Math.min(r.uploaded.indices, r.used.indices);
+    }
+
+    /** 整表重建（中段改写）：CPU 原地从零重写，GPU 水位归零等待整表重传 */
+    function _resident_rebuild(strokes, opts) {
+        const r = state.resident;
+        r.strokes = [];
+        r.signatures = [];
+        r.sections = [];
+        r.used = { vertices: 0, indices: 0 };
+        r.uploaded = { vertices: 0, indices: 0 };
+        for (let i = 0; i < strokes.length; i++) _append_stroke_resident(strokes[i], opts);
+    }
+
+    /**
+     * 快照 LCP 同步：返回值语义
+     *  - 'none'    ：笔画表未变（视图无变化时零提交）
+     *  - 'append'  ：纯追加（前缀未动、只在尾部增长）→ 增量镶嵌/上传，保留离屏像素
+     *  - 'rebuild' ：截断/中段改写 → 离屏像素必须清空重绘（已画内容无法撤销）
+     */
+    function _resident_sync(strokes, opts) {
+        const r = state.resident;
+        const next = [];
+        if (Array.isArray(strokes)) {
+            for (const s of strokes) if (s && typeof s === 'object') next.push(s);
+        }
+        const prev = r.strokes;
+        const max = Math.min(prev.length, next.length);
+        let lcp = 0;
+        while (lcp < max && prev[lcp] === next[lcp] && r.signatures[lcp] === _stroke_signature(next[lcp])) lcp++;
+        if (lcp === next.length && next.length === prev.length) return 'none';
+        if (lcp === prev.length) {
+            for (let i = prev.length; i < next.length; i++) _append_stroke_resident(next[i], opts);
+            return 'append';
+        }
+        if (lcp === next.length) {
+            // 纯截断（undo）：丢弃尾部区段；GPU 旧字节保留（水位收紧后不会再被绘制/读取）
+            _resident_truncate_to(lcp);
+            return 'rebuild';
+        }
+        if (lcp === next.length - 1 && next.length === prev.length) {
+            // 尾笔原地改写（进行中的一笔，例如对照窗格的 preview 笔）：只丢旧尾、重镶嵌
+            // 新尾；前缀几何全部复用（旧尾像素无法撤销 -> 仍需清空重绘）。
+            _resident_truncate_to(lcp);
+            _append_stroke_resident(next[lcp], opts);
+            return 'rebuild';
+        }
+        _resident_rebuild(next, opts);
+        return 'rebuild';
+    }
+
+    /**
+     * 绘制区间：基线 = 按 draw/erase 类型合并全部区段的最小批；有可见矩形时，
+     * 不可见区段断开合并（Rust cull_visible 的「相邻可见笔画合并」）。
+     * 剔除只会减少或拆分区段；拆分后区间数超过上限则退回基线（只丢剔除收益，
+     * 不改变正确性）。
+     */
+    function _compute_draw_ranges(viewRect, fromSection = 0) {
+        const r = state.resident;
+        const sections = r.sections;
+        const base = [];
+        for (let i = fromSection; i < sections.length; i++) {
+            const s = sections[i];
+            if (s.indexCount === 0) continue;
+            const cur = base[base.length - 1];
+            if (cur && cur.kind === s.kind && cur.indexStart + cur.indexCount === s.indexStart) cur.indexCount += s.indexCount;
+            else base.push({ kind: s.kind, indexStart: s.indexStart, indexCount: s.indexCount });
+        }
+        if (!viewRect) {
+            r.visibleSections = sections.length - fromSection;
+            r.culledSections = 0;
+            return base;
+        }
+        const culled = [];
+        let cur = null;
+        let visible = 0;
+        for (let i = fromSection; i < sections.length; i++) {
+            const s = sections[i];
+            if (s.indexCount === 0) continue;   // 空笔画不断开合并（Rust 同名不变量）
+            if (!_bounds_overlap(s.bounds, viewRect)) { cur = null; continue; }
+            visible++;
+            if (cur && cur.kind === s.kind && cur.indexStart + cur.indexCount === s.indexStart) {
+                cur.indexCount += s.indexCount;
+            } else {
+                cur = { kind: s.kind, indexStart: s.indexStart, indexCount: s.indexCount };
+                culled.push(cur);
+            }
+        }
+        r.visibleSections = visible;
+        r.culledSections = (sections.length - fromSection) - visible;
+        if (culled.length === 0) return [];
+        if (culled.length > MAX_DRAW_RANGES) return base;
+        return culled;
+    }
+
+    /** 脏矩形：本次追加区段包络盒的并集（画布坐标）；整表重建时返回 null（=整屏） */
+    function _dirty_rect(fromSection, delta) {
+        if (delta !== 'append') return null;
+        const r = state.resident;
+        let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+        for (let i = fromSection; i < r.sections.length; i++) {
+            const b = r.sections[i].bounds;
+            if (!b) continue;
+            if (b.minX < minX) minX = b.minX;
+            if (b.minY < minY) minY = b.minY;
+            if (b.maxX > maxX) maxX = b.maxX;
+            if (b.maxY > maxY) maxY = b.maxY;
+        }
+        if (!(minX <= maxX)) return { empty: true };
+        return { minX, minY, maxX, maxY };
     }
 
     function canvasPixelSize() {
@@ -611,6 +977,151 @@ export function create_wgpu_renderer(canvas, options = {}) {
         state.device.queue.submit([encoder.finish()]);
         if (probe_enabled()) probe_count('submits');
         // 真机延展：timestamp-query 可用时回收 GPU pass 时延（不可用则两个布尔短路）
+        if (probe_enabled() && probe_gpu_active()) await probe_gpu_collect(state.device);
+        if (probe_enabled()) probe_frame_end();
+        state.lastFrame = frame;
+        return true;
+    }
+
+    /**
+     * 文档级渲染：让表面显示**恰好**这份笔画表（驻留缓冲 + 快照 LCP + 绘制期剔除）。
+     *
+     * 与 render_strokes（累积语义：把给定笔画叠加到表面）的分工：
+     *  - 主批注路径每次提交的都是完整历史 → render_document（本函数）；
+     *  - 实时预览是「先铺历史、再逐段追加」→ render_strokes。
+     *
+     * 幂等：同一笔画表重复调用零提交（交换链保留上一帧）；纯追加只镶嵌/上传新增
+     * 笔画；截断/中段改写清空离屏后全量重绘。
+     * @param {Array<Object>} strokes - 完整笔画历史
+     * @param {Object} [renderOptions] - 同 render_strokes（几何 + 变换）
+     * @returns {Promise<boolean>}
+     */
+    async function render_document(strokes, renderOptions = {}) {
+        if (state.destroyed) return false;
+        if (!(await init())) return false;
+        if (probe_enabled()) { probe_gpu_bind(state.device); probe_frame_begin(); }
+
+        const r = state.resident;
+        const opts = geometryOptions(renderOptions);
+        const prevCount = r.sections.length;
+        const delta = probe_measure('resident_sync', _resident_sync, strokes, opts);
+        r.lastDelta = delta;
+        const dirty = _dirty_rect(prevCount, delta);
+        // 「表面失效」三态：从未创建 / 尺寸（DPR）变化 / 上一帧已标记待清空
+        const [pw, ph] = canvasPixelSize();
+        const surfaceStale = !state.offscreen || state.offscreenW !== pw || state.offscreenH !== ph;
+        const needsFull = delta === 'rebuild' || state.offscreenFresh || surfaceStale;
+
+        // 幂等：笔画表未变且表面有效 → 不提交、不重绘
+        if (delta === 'none' && !needsFull) {
+            if (probe_enabled()) { probe_count('document_noop'); probe_frame_end(); }
+            state.lastFrame = { drawCalls: 0, eraseCalls: 0, compositeCalls: 0, triangles: 0, vertices: 0 };
+            return true;
+        }
+
+        if (probe_enabled()) probe_mark('accumulate');
+        writeUniforms(renderOptions);
+        _upload_resident(false);
+        // 增量帧只绘制本次追加的区段（离屏累积纹理已含历史，重画全部历史
+        // 既是 O(N) 顶点开销，也是半透明/擦除笔画的二次累积缺陷）；
+        // 整表帧（清空重绘）从 0 开始绘制全部可见区段。
+        const rangeFrom = (!needsFull && delta === 'append') ? prevCount : 0;
+        const ranges = _compute_draw_ranges(_canvas_rect(), rangeFrom);
+        r.ranges = ranges;
+
+        // 全部被剔除且无需整屏重绘：没有任何可见变化 → 零提交
+        if (ranges.length === 0 && !needsFull) {
+            if (probe_enabled()) { probe_count('document_fully_culled'); probe_frame_end(); }
+            state.lastFrame = { drawCalls: 0, eraseCalls: 0, compositeCalls: 0, triangles: 0, vertices: 0 };
+            return true;
+        }
+
+        const encoder = state.device.createCommandEncoder({ label: 'wgpu-annotation-document' });
+        if (probe_enabled()) probe_count('encoder_creations');
+
+        // 脏矩形 → 物理像素裁剪（仅增量帧；整表重绘或面积过大不裁剪）
+        let scissor = null;
+        if (!needsFull && dirty && !dirty.empty) {
+            const dpr = state.dpr || 1;
+            const pw = Math.max(1, state.canvas.width || 1);
+            const ph = Math.max(1, state.canvas.height || 1);
+            const x0 = Math.max(0, Math.floor(dirty.minX * dpr) - 1);
+            const y0 = Math.max(0, Math.floor(dirty.minY * dpr) - 1);
+            const x1 = Math.min(pw, Math.ceil(dirty.maxX * dpr) + 1);
+            const y1 = Math.min(ph, Math.ceil(dirty.maxY * dpr) + 1);
+            if (x1 > x0 && y1 > y0) {
+                const area = (x1 - x0) * (y1 - y0);
+                if (area < pw * ph * 0.6) scissor = { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
+            }
+        }
+
+        // ---- pass 1：离屏累积（追加帧 load 保留；整表帧 clear 后重绘） ----
+        const offscreenView = ensureOffscreenView();
+        const accumulate = encoder.beginRenderPass(with_pass_timestamps({
+            label: 'wgpu-annotation-accumulate',
+            colorAttachments: [{
+                view: offscreenView,
+                loadOp: needsFull ? 'clear' : 'load',
+                storeOp: 'store',
+                clearValue: { r: 0, g: 0, b: 0, a: 0 },
+            }],
+        }, 'accumulate'));
+        if (probe_enabled()) probe_count('render_passes');
+        if (needsFull) state.offscreenFresh = false;
+        if (scissor) accumulate.setScissorRect(scissor.x, scissor.y, scissor.w, scissor.h);
+
+        const frame = { drawCalls: 0, eraseCalls: 0, compositeCalls: 1, triangles: 0, vertices: 0 };
+        if (r.gpu && ranges.length > 0) {
+            accumulate.setVertexBuffer(0, r.gpu.position.buffer);
+            accumulate.setVertexBuffer(1, r.gpu.normal.buffer);
+            accumulate.setVertexBuffer(2, r.gpu.width.buffer);
+            accumulate.setVertexBuffer(3, r.gpu.side.buffer);
+            accumulate.setVertexBuffer(4, r.gpu.color.buffer);
+            accumulate.setIndexBuffer(r.gpu.index.buffer, 'uint32');
+            let lastKind = null;
+            for (const range of ranges) {
+                if (range.kind !== lastKind) {
+                    accumulate.setPipeline(state.pipelines[range.kind]);
+                    accumulate.setBindGroup(0, ensureUniformBind(state.pipelines, range.kind));
+                    lastKind = range.kind;
+                    if (range.kind === 'draw') frame.drawCalls++; else frame.eraseCalls++;
+                }
+                accumulate.drawIndexed(range.indexCount, 1, range.indexStart, 0, 0);
+                frame.triangles += range.indexCount / 3;
+                frame.vertices += range.indexCount / 2;
+            }
+            if (probe_enabled()) {
+                probe_count('draw_ranges', ranges.length);
+                probe_count('draw_indexed_calls', ranges.length);
+                probe_count('triangles', frame.triangles);
+                probe_count('vertices', frame.vertices);
+            }
+        }
+        accumulate.end();
+        if (probe_enabled()) probe_mark('composite');
+
+        // ---- pass 2：离屏 → 交换链合成 ----
+        // 注意：交换链图像每帧全新，必须整屏重画（不能只画脏矩形，否则区域外内容丢失）。
+        const currentTexture = state.context.getCurrentTexture();
+        const present = encoder.beginRenderPass(with_pass_timestamps({
+            label: 'wgpu-annotation-present',
+            colorAttachments: [{
+                view: currentTexture.createView(),
+                loadOp: 'clear',
+                storeOp: 'store',
+                clearValue: { r: 0, g: 0, b: 0, a: 0 },
+            }],
+        }, 'present'));
+        if (probe_enabled()) probe_count('render_passes');
+        present.setPipeline(state.pipelines.composite);
+        present.setBindGroup(0, ensureCompositeBind());
+        present.draw(3);
+        if (probe_enabled()) probe_count('composite_draw_calls');
+        present.end();
+        if (probe_enabled()) probe_mark('submit');
+
+        state.device.queue.submit([encoder.finish()]);
+        if (probe_enabled()) probe_count('submits');
         if (probe_enabled() && probe_gpu_active()) await probe_gpu_collect(state.device);
         if (probe_enabled()) probe_frame_end();
         state.lastFrame = frame;
@@ -847,12 +1358,65 @@ export function create_wgpu_renderer(canvas, options = {}) {
         }
     }
 
+    /**
+     * 复位表面内容但保留 device / 管线 / 顶点缓冲容量：
+     * 离屏累积纹理下次渲染时按首帧 clear 重建，驻留水位归零（笔画表从头同步）。
+     * 语义 = 「同一设备上换一张空白纸」，用于预览 stage 每条笔画复用核心
+     * （避免逐笔新建 device / 重新编译管线）。
+     */
+    function reset_surface() {
+        if (state.destroyed) return;
+        state.offscreen?.destroy?.();
+        state.offscreen = null;
+        state.offscreenView = null;
+        state.offscreenW = 0;
+        state.offscreenH = 0;
+        state.offscreenFresh = true;
+        state.compositeBind = null;
+        const r = state.resident;
+        r.strokes = [];
+        r.signatures = [];
+        r.sections = [];
+        r.used = { vertices: 0, indices: 0 };
+        r.uploaded = { vertices: 0, indices: 0 };
+        r.ranges = [];
+        r.lastUploadBytes = 0;
+        r.lastDelta = 'none';
+    }
+
+    /** 驻留管线统计（探针 / 开发者面板 / 测试）：容量、水位、剔除与上传字节 */
+    function document_stats() {
+        const r = state.resident;
+        return {
+            strokes: r.strokes.length,
+            sections: r.sections.length,
+            visibleSections: r.visibleSections,
+            culledSections: r.culledSections,
+            ranges: r.ranges.length,
+            vertices: r.used.vertices,
+            indices: r.used.indices,
+            capacityVertices: r.cap.vertices,
+            capacityIndices: r.cap.indices,
+            uploadedVertices: r.uploaded.vertices,
+            uploadedIndices: r.uploaded.indices,
+            lastUploadBytes: r.lastUploadBytes,
+            lastDelta: r.lastDelta,
+            residentBytes: r.cap.vertices * 28 + r.cap.indices * 4,
+        };
+    }
+
     /** 销毁：幂等 */
     function destroy() {
         if (state.destroyed) return;
         state.destroyed = true;
         for (const entry of state.buffers.values()) entry.buffer.destroy?.();
         state.buffers.clear();
+        if (state.resident.gpu) {
+            for (const key of ['position', 'normal', 'width', 'side', 'color', 'index']) {
+                state.resident.gpu[key].buffer.destroy?.();
+            }
+            state.resident.gpu = null;
+        }
         state.offscreen?.destroy?.();
         state.offscreen = null;
         state.offscreenView = null;
@@ -878,6 +1442,9 @@ export function create_wgpu_renderer(canvas, options = {}) {
         get init_error() { return state.initError; },
         init,
         render_strokes,
+        render_document,
+        reset_surface,
+        document_stats,
         readback_pixels,
         readback_png,
         resize,

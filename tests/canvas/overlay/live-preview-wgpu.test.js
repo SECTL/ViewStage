@@ -246,16 +246,15 @@ describe('预览 stage — begin（自建表面 + 历史同帧合成 + 每笔重
         assert.equal(passes[0][1], 'clear');
     });
 
-    test('begin：draw/erase 交错历史按 run 保序提交（先 draw 后 erase，组语义与全量路径一致）', async () => {
+    test('begin：draw/erase 交错历史保序提交（同 pass 内先 draw 后 erase，一次合成）', async () => {
         const stage = makeStage();
         await stage.begin([drawStroke(), eraseStroke()]);
         const pipelines = fake.log.filter((e) => e[0] === 'setPipeline').map((e) => e[1]);
-        // 每个 run 独立一帧（draw+composite，erase+composite），run 顺序即交错顺序
+        // 文档级渲染：一个累积 pass 内按区间顺序切换管线，随后一次全屏合成
         assert.deepEqual(pipelines, [
-            'wgpu-annotation-draw', 'wgpu-annotation-composite',
-            'wgpu-annotation-erase', 'wgpu-annotation-composite',
+            'wgpu-annotation-draw', 'wgpu-annotation-erase', 'wgpu-annotation-composite',
         ]);
-        assert.equal(logCount(fake.log, 'submit'), 2, '两个 run 两次提交');
+        assert.equal(logCount(fake.log, 'submit'), 1, '整份历史一次提交');
     });
 
     test('每笔 begin 重置离屏表面：第二条笔画的累积 pass 首帧 clear（不残留上一笔预览）', async () => {
@@ -428,7 +427,7 @@ describe('预览 stage — 视图语义（DPR/缩放与主路径一致）', () =
 });
 
 describe('预览 stage — end / destroy（表面销毁 / 幂等）', () => {
-    test('end：先提交末段收尾（3 段节点覆盖 [lastMid, lastTo]），再销毁预览表面', async () => {
+    test('end：先提交末段收尾（3 段节点覆盖 [lastMid, lastTo]），再复位预览表面（保留核心）', async () => {
         const stage = makeStage();
         await stage.begin([drawStroke()]);
         await stage.submit_segments([seg(0, 0, 10, 0)]);
@@ -441,9 +440,9 @@ describe('预览 stage — end / destroy（表面销毁 / 幂等）', () => {
         assert.equal(logCount(fake.log, 'submit'), submitsBefore + 1, '末段收尾应有一次提交');
         const submit = stage.last_submit;
         assert.deepEqual(submit.stroke.points.map((p) => [p.fromX, p.toX]), [[5, 5], [5, 10], [10, 10]]);
-        assert.equal(stage.active, false, '预览表面随即销毁');
-        assert.equal(stage.canvas.style.visibility, 'hidden', '销毁后隐藏（不残留预览像素）');
-        assert.equal(logCount(fake.log, 'destroyDevice'), devicesBefore + 1, '核心已销毁');
+        assert.equal(stage.active, false, '预览表面随即复位');
+        assert.equal(stage.canvas.style.visibility, 'hidden', '复位后隐藏（不残留预览像素）');
+        assert.equal(logCount(fake.log, 'destroyDevice'), devicesBefore, '核心跨笔复用（不逐笔重建 device）');
     });
 
     test('end 后不得再提交；再次 begin 重新激活（画布复用、核心重建）', async () => {
@@ -838,7 +837,9 @@ describe('源码契约 — main.js 接线与双绘防线', () => {
     test('main.js：接管判定尊重调度器状态机（回退后不再接管、未决策乐观接管）', () => {
         assert.ok(/function main_wgpu_preview_takes_over\(\)/.test(mainSrc));
         assert.ok(/backend\.initialized[\s\S]{0,120}active_backend === 'webgpu'/.test(mainSrc));
-        assert.ok(/preferred_backend\(\) === 'webgpu'/.test(mainSrc));
+        // 860dedd：preferred_backend 是只读 getter（属性访问），不得再当函数调用
+        assert.ok(/backend\.preferred_backend === 'webgpu'/.test(mainSrc));
+        assert.ok(!/backend\.preferred_backend\(\)/.test(mainSrc), '不得把 getter 当函数调用');
     });
 
     test('batch-draw：sink 活动时 overlay/瓦片绘制分支全部旁路', () => {
@@ -861,6 +862,6 @@ describe('源码契约 — main.js 接线与双绘防线', () => {
         assert.ok(/reset_layer\(\);/.test(layerSrc));
         assert.ok(/layer\.destroy\(\);/.test(bdSrc) === false, 'batch-draw 不得触达批注层');
         assert.ok(/export function create_preview_stage/.test(layerSrc));
-        assert.ok(/split_preview_runs/.test(layerSrc), '历史按 draw/erase run 保序合成');
+        assert.ok(/layer\.render_document\(list, opts\)/.test(layerSrc), '历史经文档级渲染一次铺底（顺序语义由驻留管线保持）');
     });
 });

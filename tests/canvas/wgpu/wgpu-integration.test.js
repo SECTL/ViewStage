@@ -314,23 +314,25 @@ describe('render_all — fake GPU 提交形状', () => {
 
         assert.equal(await integration.render_all(list), true);
 
-        // 每个 run 一次「累积 + 合成」帧提交，管线顺序即 draw/erase 交错顺序
+        // 驻留式文档渲染：一次累积 pass 内按区间类型切换管线（draw/erase 交错顺序
+        // 由区间顺序保持），随后一次全屏合成。
         const pipelines = fake.log.filter(e => e[0] === 'setPipeline').map(e => e[1]);
         assert.deepEqual(pipelines, [
-            'wgpu-annotation-draw', 'wgpu-annotation-composite',   // run1：draw
-            'wgpu-annotation-erase', 'wgpu-annotation-composite',  // run2：erase
-            'wgpu-annotation-draw', 'wgpu-annotation-composite',   // run3：draw
+            'wgpu-annotation-draw',    // 区间 1：draw run
+            'wgpu-annotation-erase',   // 区间 2：erase run
+            'wgpu-annotation-draw',    // 区间 3：draw run
+            'wgpu-annotation-composite',
         ]);
-        assert.equal(submitCount(fake), 3, '每个 run 一次提交');
-        assert.equal(fake.log.filter(e => e[0] === 'drawIndexed').length, 3, '每个 run 一次索引绘制');
-        assert.equal(fake.log.filter(e => e[0] === 'draw' && e[1] === 3).length, 3, '每个 run 一次全屏合成');
+        assert.equal(submitCount(fake), 1, '整份历史一次提交');
+        assert.equal(fake.log.filter(e => e[0] === 'drawIndexed').length, 3, '每个可见区间一次索引绘制');
+        assert.equal(fake.log.filter(e => e[0] === 'draw' && e[1] === 3).length, 1, '一次全屏合成');
 
         const s = integration.stats;
         assert.equal(s.runs, 3);
         assert.equal(s.strokes, 4);
         assert.equal(s.drawCalls, 2);
         assert.equal(s.eraseCalls, 1);
-        assert.equal(s.compositeCalls, 3);
+        assert.equal(s.compositeCalls, 1);
         assert.ok(s.triangles > 0 && s.vertices > 0);
         assert.equal(s.failed, false);
         assert.deepEqual(s.surface, { w: 200, h: 100, dpr: 1 });
@@ -398,7 +400,7 @@ describe('render_all — fake GPU 提交形状', () => {
             assert.equal(ok, false);
             assert.equal(integration.failed, true);
             assert.equal(integration.available, false);
-            assert.ok(integration.fail_reason.includes('run 渲染失败'), `fail_reason=${integration.fail_reason}`);
+            assert.ok(integration.fail_reason.includes('document 渲染失败'), `fail_reason=${integration.fail_reason}`);
             assert.ok(cap.warns.some(m => m.includes('wgpu-integration') && m.includes('回退')));
             assert.equal(container.children.length, 0, '失败后画布应被销毁');
 

@@ -136,6 +136,44 @@ export function create_annotation_layer(options = {}) {
             return renderViaCanvas2d(list);
         },
 
+        /**
+         * 文档级渲染（让表面显示恰好这份笔画表）：WebGPU 走驻留管线（一次 pass +
+         * 一次合成）；Canvas2D 委派既有全量渲染。供预览 stage 用一次调用铺历史
+         * （替代逐 run render_strokes 的多次全屏合成）。
+         * @param {Array<Object>} strokes
+         * @param {Object} [renderOptions]
+         * @returns {Promise<boolean>}
+         */
+        async render_document(strokes, renderOptions = {}) {
+            if (destroyed) return false;
+            const list = Array.isArray(strokes) ? strokes : [];
+            if (active === 'webgpu' && core && typeof core.render_document === 'function') {
+                try {
+                    const ok = await core.render_document(list, renderOptions);
+                    if (ok) return true;
+                    if (core.destroyed) return false;
+                    fallbackToCanvas2d(core.init_error ? core.init_error.message : 'render_document 返回失败');
+                } catch (err) {
+                    fallbackToCanvas2d(err && err.message ? err.message : String(err));
+                }
+            }
+            return renderViaCanvas2d(list);
+        },
+
+        /**
+         * 复位表面内容（保留 device / 管线 / 缓冲容量）：离屏累积纹理下次渲染
+         * 首帧 clear 重建，驻留笔画表从头同步。供预览 stage 每笔复用核心。
+         * @returns {boolean} 是否执行（Canvas2D / 已销毁返回 false）
+         */
+        reset() {
+            if (destroyed) return false;
+            if (active === 'webgpu' && core && typeof core.reset_surface === 'function') {
+                core.reset_surface();
+                return true;
+            }
+            return false;
+        },
+
         /** 调整尺寸：WebGPU 由核心管理物理像素；Canvas2D 由调用方管理（与现状一致，空操作） */
         resize(w, h, dpr = 1) {
             if (destroyed || active !== 'webgpu' || !core) return false;
@@ -177,30 +215,6 @@ function calc_preview_dpr(scale, cfg = {}) {
     let dpr = (Number.isFinite(scale) ? scale : 1) * baseDpr;
     dpr = Math.ceil(dpr / step) * step;
     return Math.max(minDpr, Math.min(maxDpr, dpr));
-}
-
-/**
- * 笔画表按「连续同类型」切分为 run，保持原始交错顺序（与
- * wgpu-integration.split_stroke_runs 同语义的本地副本，理由同 calc_preview_dpr）。
- * @param {Array<Object>} strokes
- * @returns {Array<{kind:'draw'|'erase', strokes:Array<Object>}>}
- */
-function split_preview_runs(strokes) {
-    const runs = [];
-    if (!Array.isArray(strokes)) return runs;
-    let current = null;
-    let currentKind = null;
-    for (const stroke of strokes) {
-        if (!stroke || typeof stroke !== 'object') continue;
-        const kind = stroke.type === 'erase' ? 'erase' : 'draw';
-        if (!current || kind !== currentKind) {
-            currentKind = kind;
-            current = { kind, strokes: [] };
-            runs.push(current);
-        }
-        current.strokes.push(stroke);
-    }
-    return runs;
 }
 
 /** 预览画布 className（样式由本模块内联设置，避免新增 CSS 规则影响现有样式表） */
@@ -346,8 +360,13 @@ export function create_preview_stage(options = {}) {
         return el;
     }
 
-    /** 重建批注层核心（同一画布）：离屏累积纹理随之重置，历史从零合成 */
+    /**
+     * 复位批注层核心（同一画布）：离屏累积纹理下次渲染首帧 clear 重建，历史从零合成。
+     * 已有核心时走 layer.reset()（保留 device / 已编译管线 / 缓冲容量）——逐笔重建
+     * device 会重复编译 WGSL 管线，是预览起笔延迟的大头；仅在首次或已销毁时新建。
+     */
     function reset_layer() {
+        if (layer && !layer.destroyed && layer.reset()) return layer;
         if (layer) {
             try { layer.destroy(); } catch { /* 设备可能已失效 */ }
             layer = null;
@@ -429,11 +448,13 @@ export function create_preview_stage(options = {}) {
                 el.style.width = v.w + 'px';
                 el.style.height = v.h + 'px';
                 const list = Array.isArray(strokes) ? strokes : [];
-                const runs = split_preview_runs(list);
                 const opts = render_options(v);
-                for (const run of runs) {
-                    const ok = await layer.render_strokes(run.strokes, opts);
-                    if (!ok) throw new Error(`${run.kind} run 渲染失败`);
+                // 文档级一次铺底：单 pass + 单次合成（旧路径逐 run 渲染 = 每 run 一次
+                // 全屏合成，历史里 draw/erase 交错越多越贵）；顺序语义由驻留管线保持。
+                // 空历史不提交：离屏留待增量首帧 clear（与旧行为一致）。
+                if (list.length > 0) {
+                    const ok = await layer.render_document(list, opts);
+                    if (!ok) throw new Error('document 渲染失败');
                 }
                 activeFlag = true;
                 _show();
@@ -489,8 +510,9 @@ export function create_preview_stage(options = {}) {
             }
             activeFlag = false;
             _hide();
-            try { if (layer) layer.destroy(); } catch { /* 设备可能已失效 */ }
-            layer = null;
+            // 保留核心与 device（下一笔 begin 复用；离屏内容由 reset 清空后再合成历史），
+            // 只复位表面：预览像素不残留，且不逐笔重复编译管线。
+            try { if (layer) layer.reset(); } catch { /* 设备可能已失效 */ }
             return true;
         }).catch(() => false);
         return chain;

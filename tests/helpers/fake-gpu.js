@@ -92,6 +92,7 @@ function createFakeDevice(log, options = {}) {
                         bindGroups: [],
                         vertexBuffers: [],
                         draws: [],
+                        scissors: [],
                         ended: false,
                     };
                     passes.push(rec);
@@ -101,7 +102,14 @@ function createFakeDevice(log, options = {}) {
                         setVertexBuffer(slot, buf) { rec.vertexBuffers[slot] = buf; log.push(['setVertexBuffer', slot, buf && buf.label ? buf.label : '']); },
                         setIndexBuffer(buf, fmt) { rec.indexBuffer = buf; rec.indexFormat = fmt; log.push(['setIndexBuffer', buf && buf.label ? buf.label : '', fmt]); },
                         draw(n) { rec.draws.push({ type: 'draw', count: n }); log.push(['draw', n]); },
-                        drawIndexed(n) { rec.draws.push({ type: 'drawIndexed', count: n }); log.push(['drawIndexed', n]); },
+                        drawIndexed(n, instances, firstIndex, baseVertex, firstInstance) {
+                            rec.draws.push({ type: 'drawIndexed', count: n, instances, firstIndex, baseVertex, firstInstance });
+                            log.push(['drawIndexed', n]);
+                        },
+                        setScissorRect(x, y, w, h) {
+                            rec.scissors.push({ x, y, w, h });
+                            log.push(['setScissorRect', x, y, w, h]);
+                        },
                         end() { rec.ended = true; log.push(['endPass']); },
                     };
                 },

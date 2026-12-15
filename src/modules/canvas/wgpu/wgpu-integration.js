@@ -295,17 +295,18 @@ export function create_wgpu_integration(options = {}) {
             stats.runs = runs.length;
             stats.strokes = list.length;
             if (probe_enabled()) { probe_count('runs', runs.length); probe_count('strokes', list.length); }
-            for (const run of runs) {
-                const ok = await r.render_strokes(run.strokes, opts);
-                if (probe_enabled()) probe_count('render_calls');
-                if (!ok) throw new Error(`${run.kind} run 渲染失败`);
-                const frame = r.last_frame || {};
-                stats.drawCalls += frame.drawCalls || 0;
-                stats.eraseCalls += frame.eraseCalls || 0;
-                stats.compositeCalls += frame.compositeCalls || 0;
-                stats.triangles += frame.triangles || 0;
-                stats.vertices += frame.vertices || 0;
-            }
+            // 驻留式文档渲染：一次提交覆盖整份历史（内部按快照 LCP 只镶嵌/上传增量，
+            // 并对画布外笔画做绘制期剔除；draw/erase 交错顺序由区间类型切换保持）。
+            const ok = await r.render_document(list, opts);
+            if (probe_enabled()) probe_count('render_calls');
+            if (!ok) throw new Error('document 渲染失败');
+            const frame = r.last_frame || {};
+            stats.drawCalls = frame.drawCalls || 0;
+            stats.eraseCalls = frame.eraseCalls || 0;
+            stats.compositeCalls = frame.compositeCalls || 0;
+            stats.triangles = frame.triangles || 0;
+            stats.vertices = frame.vertices || 0;
+            if (typeof r.document_stats === 'function') stats.document = r.document_stats();
             stats.lastFrameMs = _elapsed(t0);
             lastStats = stats;
             return true;

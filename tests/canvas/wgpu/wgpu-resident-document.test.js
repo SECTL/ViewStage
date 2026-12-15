@@ -1,0 +1,275 @@
+/**
+ * canvas/wgpu — 驻留式文档管线（resident document pipeline）
+ *
+ * 锁定 1:1 移植自 Viewstage-Rust 的三组不变量：
+ *  1) 增量上传（stroke-incremental-upload）：纯追加只镶嵌/上传新增笔画；缓冲驻留
+ *     不重建；快照未变时零提交；
+ *  2) 快照 LCP（cull.rs）：纯截断只收缩水位；中段改写整表重建；
+ *  3) 绘制期剔除（cull_visible）：画布外笔画不产生绘制区间；相邻可见区间合并；
+ *     draw/erase 交错顺序由区间类型切换保持。
+ *
+ * 全部基于 fake GPU（提交形状可断言），不依赖真机。
+ */
+import { test, describe } from 'node:test';
+import assert from 'node:assert/strict';
+import { installBrowserEnv, installNavigator } from '../../helpers/env.js';
+import { createFakeAnnotationCanvas, createFakeGpu } from '../../helpers/fake-gpu.js';
+import { create_wgpu_renderer } from '../../../src/modules/canvas/wgpu/wgpu-renderer.js';
+
+installBrowserEnv(); // window = globalThis
+
+// ---- fixture ----
+
+/** 水平笔画（n 段，链式 from/to） */
+const line = (n, x0 = 0, y0 = 0, step = 4, extra = {}) => ({
+    type: 'draw', color: '#3498db', lineWidth: 6,
+    points: Array.from({ length: n }, (_, i) => ({
+        fromX: x0 + i * step, fromY: y0, toX: x0 + (i + 1) * step, toY: y0,
+    })),
+    ...extra,
+});
+
+const erase = (n, x0 = 0, y0 = 20, step = 4) => ({
+    type: 'erase', eraserSize: 20,
+    points: Array.from({ length: n }, (_, i) => ({
+        fromX: x0 + i * step, fromY: y0, toX: x0 + (i + 1) * step, toY: y0,
+    })),
+});
+
+/** fake GPU + navigator + canvas */
+function setup() {
+    const fake = createFakeGpu();
+    installNavigator({ gpu: fake.gpu, devicePixelRatio: 1 });
+    const canvas = createFakeAnnotationCanvas('webgpu');
+    const renderer = create_wgpu_renderer(canvas);
+    renderer.resize(200, 100, 1);
+    return { fake, canvas, renderer };
+}
+
+/** 捕获驻留缓冲的 queue.writeBuffer 调用（label + 字节数；忽略 uniform） */
+function captureWrites(fake) {
+    const writes = [];
+    const q = fake.device.queue;
+    const orig = q.writeBuffer.bind(q);
+    q.writeBuffer = (buffer, offset, data) => {
+        if (String(buffer.label || '').includes('resident')) {
+            writes.push({ label: buffer.label, offset, bytes: data ? data.byteLength : 0 });
+        }
+        return orig(buffer, offset, data);
+    };
+    return writes;
+}
+
+/** fake 提交的 pass 记录（encoder.finish 暴露 __fakeCommands） */
+function capturePasses(fake) {
+    const records = [];
+    const orig = fake.device.createCommandEncoder.bind(fake.device);
+    fake.device.createCommandEncoder = (desc) => {
+        const enc = orig(desc);
+        const fin = enc.finish.bind(enc);
+        enc.finish = () => {
+            const cmds = fin();
+            if (cmds && Array.isArray(cmds.__fakeCommands)) records.push(...cmds.__fakeCommands);
+            return cmds;
+        };
+        return enc;
+    };
+    return records;
+}
+
+const view = { canvasX: 0, canvasY: 0, scale: 1 };
+
+describe('驻留式文档管线 — 增量上传与快照 LCP', () => {
+    test('首次渲染：clear + 全量上传 + 合成；再次相同快照：零提交（幂等）', async () => {
+        const { fake, renderer } = setup();
+        const passes = capturePasses(fake);
+        const writes = captureWrites(fake);
+        const list = [line(10), line(10, 0, 10)];
+
+        assert.equal(await renderer.render_document(list, view), true);
+        assert.equal(passes.length, 2, '累积 + 合成两个 pass');
+        assert.equal(passes[0].loadOp, 'clear', '首帧清空');
+        assert.equal(writes.length, 6, '5 个顶点属性 + 索引各一次');
+        const firstBytes = writes.reduce((a, w) => a + w.bytes, 0);
+        assert.ok(firstBytes > 0);
+        assert.equal(renderer.document_stats().lastDelta, 'append');
+
+        // 同一份笔画表再渲染：零提交、零上传
+        const submitsBefore = fake.log.filter((e) => e[0] === 'submit').length;
+        writes.length = 0;
+        assert.equal(await renderer.render_document(list, view), true);
+        assert.equal(fake.log.filter((e) => e[0] === 'submit').length, submitsBefore, '快照未变不得提交');
+        assert.equal(writes.length, 0, '快照未变不得上传');
+        assert.equal(renderer.document_stats().lastDelta, 'none');
+    });
+
+    test('纯追加：保留离屏（load）、只上传新增笔画、不重建缓冲', async () => {
+        const { fake, renderer } = setup();
+        const passes = capturePasses(fake);
+        const writes = captureWrites(fake);
+        const a = line(10), b = line(4, 0, 10);
+        await renderer.render_document([a], view);
+        const buffersAfterFirst = fake.device.buffers.length;
+        const bytesAfterFirst = writes.reduce((s, w) => s + w.bytes, 0);
+        passes.length = 0;
+        writes.length = 0;
+
+        await renderer.render_document([a, b], view);
+        assert.equal(passes[0].loadOp, 'load', '追加帧必须保留既有像素（不得重画整段历史）');
+        assert.equal(fake.device.buffers.length, buffersAfterFirst, '容量足够时不得新建 buffer');
+        const appendBytes = writes.reduce((s, w) => s + w.bytes, 0);
+        assert.ok(appendBytes > 0 && appendBytes < bytesAfterFirst,
+            `追加只应上传新笔画（${appendBytes}B < 首帧 ${bytesAfterFirst}B）`);
+        assert.equal(renderer.document_stats().lastUploadBytes, appendBytes);
+        assert.equal(renderer.document_stats().lastDelta, 'append');
+    });
+
+    test('纯追加只绘制新增区段：indexStart 指向新笔起点，不重画历史', async () => {
+        const { fake, renderer } = setup();
+        const passes = capturePasses(fake);
+        const a = line(10), b = line(10, 0, 10);
+        await renderer.render_document([a], view);
+        const firstDraws = passes[0].draws.filter((d) => d.type === 'drawIndexed');
+        assert.equal(firstDraws.length, 1);
+        const aIndices = firstDraws[0].count;
+        passes.length = 0;
+
+        await renderer.render_document([a, b], view);
+        const draws = passes[0].draws.filter((d) => d.type === 'drawIndexed');
+        assert.equal(draws.length, 1, '追加帧只画新笔（历史已在离屏纹理里）');
+        assert.equal(draws[0].firstIndex, aIndices, '新笔索引紧接历史之后');
+        assert.ok(draws[0].count > 0);
+    });
+
+    test('纯截断（undo）：清空重绘剩余笔画、不重传已驻留数据', async () => {
+        const { fake, renderer } = setup();
+        const passes = capturePasses(fake);
+        const writes = captureWrites(fake);
+        const a = line(10), b = line(10, 0, 10);
+        await renderer.render_document([a, b], view);
+        passes.length = 0;
+        writes.length = 0;
+
+        await renderer.render_document([a], view);
+        assert.equal(passes[0].loadOp, 'clear', '已绘像素无法撤销 → 必须清空重绘');
+        assert.equal(writes.length, 0, '截断不产生新上传');
+        const draws = passes[0].draws.filter((d) => d.type === 'drawIndexed');
+        assert.ok(draws.length >= 1);
+        assert.equal(renderer.document_stats().sections, 1);
+    });
+
+    test('中段改写：整表重建（clear + 全量重传）', async () => {
+        const { fake, renderer } = setup();
+        const passes = capturePasses(fake);
+        const writes = captureWrites(fake);
+        const a = line(10), b = line(10, 0, 10), c = line(10, 0, 30);
+        await renderer.render_document([a, b], view);
+        passes.length = 0;
+        writes.length = 0;
+
+        await renderer.render_document([a, c], view);   // 第 2 笔被替换
+        assert.equal(passes[0].loadOp, 'clear');
+        assert.equal(writes.length, 6, '整表重传 = 5 属性 + 索引各一次');
+        assert.ok(writes.reduce((s, w) => s + w.bytes, 0) > 0);
+        assert.equal(renderer.document_stats().lastDelta, 'rebuild');
+    });
+
+    test('尾笔原地改写：只重镶嵌/上传尾笔，前缀复用（仍清空重绘）', async () => {
+        const { fake, renderer } = setup();
+        const passes = capturePasses(fake);
+        const writes = captureWrites(fake);
+        const a = line(10), tail = line(6, 0, 10);
+        await renderer.render_document([a, tail], view);
+        passes.length = 0;
+        writes.length = 0;
+
+        tail.points = line(8, 0, 10).points;   // 同一对象、点列增长
+        await renderer.render_document([a, tail], view);
+        assert.equal(passes[0].loadOp, 'clear', '旧尾像素无法撤销 → 必须清空重绘');
+        const tailBytes = writes.reduce((s, w) => s + w.bytes, 0);
+        assert.ok(tailBytes > 0);
+        assert.equal(renderer.document_stats().lastDelta, 'rebuild');
+
+        // 对照：同样两份内容一次性全量渲染的上传字节（远大于尾笔增量）
+        const { fake: fake2, renderer: renderer2 } = setup();
+        const writes2 = captureWrites(fake2);
+        await renderer2.render_document([a, tail], view);
+        const fullBytes = writes2.reduce((s, w) => s + w.bytes, 0);
+        assert.ok(tailBytes < fullBytes, `尾笔增量 ${tailBytes}B 应小于全量 ${fullBytes}B`);
+    });
+
+    test('原地改写被签名发现：同对象 points 变长 → 整表重建', async () => {
+        const { fake, renderer } = setup();
+        const passes = capturePasses(fake);
+        const a = line(10);
+        await renderer.render_document([a], view);
+        passes.length = 0;
+        a.points = line(12).points;   // 原地改写
+        await renderer.render_document([a], view);
+        assert.equal(passes[0].loadOp, 'clear', '签名不一致必须重建');
+    });
+});
+
+describe('驻留式文档管线 — 绘制期剔除与区间合并', () => {
+    test('画布外笔画被剔除；可见笔画合并为连续区间', async () => {
+        const { fake, renderer } = setup();
+        const passes = capturePasses(fake);
+        const inside1 = line(10, 0, 0);
+        const outside = line(10, 5000, 5000);
+        const inside2 = line(10, 0, 10);
+        await renderer.render_document([inside1, outside, inside2], view);
+        const drawCalls = passes[0].draws.filter((d) => d.type === 'drawIndexed');
+        assert.equal(drawCalls.length, 2, '不可见笔画断开合并：两个可见 run → 2 次 draw');
+        const st = renderer.document_stats();
+        assert.equal(st.culledSections, 1);
+        assert.equal(st.visibleSections, 2);
+        assert.equal(st.lastUploadBytes > 0, true, '不可见笔画仍驻留（剔除只影响绘制，不影响上传）');
+    });
+
+    test('全部在画布外：不产生绘制区间（首帧仍需 clear + 合成）', async () => {
+        const { fake, renderer } = setup();
+        const passes = capturePasses(fake);
+        await renderer.render_document([line(10, 9000, 9000)], view);
+        assert.equal(passes.length, 2, '首帧：清空离屏 + 合成');
+        assert.equal(passes[0].draws.length, 0, '无可见区间不绘制');
+        const st = renderer.document_stats();
+        assert.equal(st.visibleSections, 0);
+        assert.equal(st.culledSections, 1);
+    });
+
+    test('draw/erase 交错：同一 pass 内按区间顺序切换管线', async () => {
+        const { fake, renderer } = setup();
+        const passes = capturePasses(fake);
+        await renderer.render_document([line(10), erase(10), line(10, 0, 30)], view);
+        const pipelines = passes[0].pipelines.map((p) => p && p.label);
+        assert.deepEqual(pipelines, ['wgpu-annotation-draw', 'wgpu-annotation-erase', 'wgpu-annotation-draw'],
+            '交错顺序必须保留（同 pass 内切换）');
+        assert.equal(passes.length, 2, '整份历史只有一个累积 pass + 一个合成 pass');
+    });
+
+    test('相邻可见同类型笔画合并为一次 draw（不是每笔一次）', async () => {
+        const { fake, renderer } = setup();
+        const passes = capturePasses(fake);
+        const list = Array.from({ length: 20 }, (_, k) => line(6, 0, k * 3));
+        await renderer.render_document(list, view);
+        const drawCalls = passes[0].draws.filter((d) => d.type === 'drawIndexed');
+        assert.equal(drawCalls.length, 1, '20 笔连续可见 → 1 次 draw');
+        assert.equal(renderer.document_stats().ranges, 1);
+    });
+
+    test('区间数超过上限：退回按类型合并的最小批（只丢剔除收益）', async () => {
+        const { fake, renderer } = setup();
+        const passes = capturePasses(fake);
+        // 80 组「可见 + 不可见」交错 → 剔除后 > MAX_DRAW_RANGES(64)
+        const list = [];
+        for (let k = 0; k < 80; k++) {
+            list.push(line(2, 0, 1));
+            list.push(line(2, 9000, 1));
+        }
+        await renderer.render_document(list, view);
+        const st = renderer.document_stats();
+        assert.equal(st.ranges, 1, '退化后按类型合并为单区间');
+        const drawCalls = passes[0].draws.filter((d) => d.type === 'drawIndexed');
+        assert.equal(drawCalls.length, 1);
+    });
+});
