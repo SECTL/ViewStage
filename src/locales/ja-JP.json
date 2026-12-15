@@ -47,6 +47,16 @@
     "image": "画像",
     "close": "閉じる"
   },
+  "compare": {
+    "enterTitle": "比較",
+    "label": "比較",
+    "openLeft": "クリックで左の画像を再度開く",
+    "openRight": "クリックで右の画像を開く",
+    "activePane": "アクティブペイン",
+    "dividerHint": "ドラッグで比較比率を調整、ダブルクリックでリセット",
+    "exitTitle": "比較を終了",
+    "unsavedNotice": "もう一方のペインに未保存の注釈があります。終了すると失われます。終了しますか？"
+  },
   "settings": {
     "title": "設定",
     "appSettings": "アプリ",

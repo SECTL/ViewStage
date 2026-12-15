@@ -27,6 +27,7 @@ import { renderStrokesToContext, getPenEffectMode } from './modules/canvas/strok
 import { create_render_backend_scheduler } from './modules/canvas/render-backend/index.js'; // 渲染后端调度（Canvas2D / WebGPU 隔离层）
 import { create_webgpu_backend } from './modules/canvas/render-backend/webgpu-backend.js'; // 导出 GPU 读回注入（包一层工厂加 readbackPng）
 import { createHistoryCompactor } from './modules/canvas/history-compactor.js';
+import { create_compare_manager } from './modules/compare/index.js'; // 双图对照（Compare）：模式进入/退出 + 窗格隔离
 import { create_auto_update_controller } from './modules/update/auto-update.js';
 
 // === 全局变量 ===
@@ -1611,6 +1612,7 @@ function main_fetch_visible_rect() {
 function main_setup_all_events() {
     main_setup_mode_events();
     main_setup_tool_events();
+    main_setup_compare_events();
     main_setup_pen_control_events();
     main_setup_gesture_system();
     main_setup_settings_events();
@@ -3229,6 +3231,8 @@ window.main_render_strokes_to_context = main_render_strokes_to_context;
 function main_init_compact() { historyCompactor.initCompaction(); }
 
 async function main_handle_undo() {
+    // 双图对照模式：撤銷路由到活動窗格（單圖歷史零影響）
+    if (main_compare_handle_undo()) return;
     historyCompactor.cancelCompaction();
     state.baseImageLoadId++;
     state.compactSnapshotId = (state.compactSnapshotId || 0) + 1;
@@ -3495,6 +3499,11 @@ function main_compose_tiles_to_context(ctx) {
 
 // 拍照/切换回摄像头/保存画布截图
 function main_save_photo() {
+    // 双图对照模式：拍照对活动窗格单独保存（复用离屏池 + 窗格调度器读取）
+    if (main_compare_active()) {
+        main_compare_handle_photo();
+        return;
+    }
     if (state.isCameraOpen) {
         main_save_camera_image();
         return;
@@ -4464,3 +4473,212 @@ window.sync_all_overlay_dpr = function () {
         bb.overlay_canvas.style.height = bb.screen_h + 'px';
     }
 };
+
+// ===== 雙圖對照（Compare） =====
+// 入口：toolbar-right 的 btnCompare（與 btnExpand 並排）；視圖：index.html 的
+// #compareView（初始隱藏）。進入後：
+//   - 左窗格 = 當前單圖圖片；右窗格經文件選擇器打開第二張圖；
+//   - 兩窗格各自調度器 / 預覽 stage / 2D 回退表面 / 筆跡歷史 / 輸入手勢；
+//   - 畫筆參數（顏色/粗細）仍走全局面板（DRAW_CONFIG 共享，無需複製）；
+//   - 活動窗格承擔畫筆/橡皮/撤銷/重做/拍照路由。
+// 單圖路徑零影響：本區塊不觸達 dom.canvasWrapper / state / 瓦片 / overlay /
+// 主手勢實例——對照視圖只是疊加遮蓋（旁路不拆除），退出時原樣恢復。
+
+let compareManager = null;   // 對照管理器（惰性創建）
+
+/**
+ * 惰性創建對照管理器（主窗口全部依賴在此注入）。
+ * @returns {Object} 管理器句柄
+ */
+function main_get_compare_manager() {
+    if (!compareManager) {
+        compareManager = create_compare_manager({
+            container: dom.canvasContainer,
+            getConfig: () => DRAW_CONFIG,
+            getState: () => state,
+            getDrawMode: () => state.drawMode,
+            t: (key, params) => window.i18n?.format_translate(key, params) || key,
+            // 每窗格各自一個調度器實例（webgpu 優先，不可用 sticky 回退 canvas2d）
+            schedulerFactory: (opts) => create_render_backend_scheduler(opts),
+            // 實時預覽 stage：主窗口動態 import（canvas2d 路徑零 wgpu 模塊加載）
+            previewStageFactory: (opts) => import('./modules/canvas/wgpu/wgpu-annotation-layer.js')
+                .then((mod) => mod.create_preview_stage(opts)),
+            // 每窗格各自一套輸入/手勢（只讀復用 gesture 模塊）
+            inputSourceFactory: (element) => new InputSource(element),
+            createDragSource: (input) => new DragTapSource(input, { toleranceSet: TOLERANCE.DRAG }),
+            createPinchSource: (input) => (DRAW_CONFIG.pinchZoomV2 ? new PinchZoomSourceV2(input) : new PinchZoomSource(input)),
+            // Canvas2D 回退/拍照回退：舊算法全量復用
+            rasterizeStrokes: (ctx, strokes, opts) => renderStrokesToContext(ctx, strokes, opts || {}),
+            // 拍照合成：離屏池與主路徑同一池（尺寸固定 canvasW×canvasH）
+            fetchOffscreen: () => main_fetch_offscreen_canvas(),
+            releaseOffscreen: (entry) => main_release_offscreen_canvas(entry),
+            loadImage: (dataUrl) => new Promise((resolve, reject) => {
+                const img = new Image();
+                img.onload = () => resolve(img);
+                img.onerror = () => reject(new Error('图片加载失败'));
+                img.src = dataUrl;
+            }),
+            openImage: (paneId) => main_compare_open_image(paneId),
+            downloadPhoto: (dataUrl, filename) => main_compare_download(dataUrl, filename),
+            confirmExit: (paneId) => main_compare_confirm_exit(paneId),
+            onExit: (snapshot) => main_compare_restore_single(snapshot),
+            onActiveChange: () => main_compare_update_button_state(),
+        });
+    }
+    return compareManager;
+}
+
+/** 對照模式是否進行中（單圖路徑守衛用） */
+function main_compare_active() {
+    return !!(compareManager && compareManager.is_active);
+}
+
+/** 單圖路徑守衛：撤銷/重做/拍照在對照模式下交給活動窗格 */
+function main_compare_handle_undo() {
+    return main_compare_active() ? compareManager.handle_undo() : false;
+}
+
+function main_compare_handle_redo() {
+    return main_compare_active() ? compareManager.handle_redo() : false;
+}
+
+function main_compare_handle_photo() {
+    if (!main_compare_active()) return false;
+    compareManager.handle_photo().catch((err) => console.error('對照拍照失敗:', err));
+    return true;
+}
+
+/**
+ * 對照窗格打開圖片（右側窗格文件選擇器 / 左側重新打開）。
+ * 獨立的臨時 input：不寫入側邊欄圖片列表（對照窗格是瞬態會話）。
+ * @param {'left'|'right'} paneId
+ * @returns {Promise<string|null>} blob URL；取消/失敗時 null
+ */
+function main_compare_open_image(paneId) {
+    return new Promise((resolve) => {
+        const input = document.createElement('input');
+        input.type = 'file';
+        input.accept = 'image/*';
+        input.onchange = () => {
+            const file = input.files && input.files[0];
+            if (!file) { resolve(null); return; }
+            resolve(URL.createObjectURL(file));
+        };
+        input.oncancel = () => resolve(null);
+        input.click();
+    });
+}
+
+/** 下載窗格照片（與主路徑拍照導出一致的 a[download] 形態） */
+function main_compare_download(dataUrl, filename) {
+    const link = document.createElement('a');
+    link.download = filename || `compare_${Date.now()}.png`;
+    link.href = dataUrl;
+    link.click();
+}
+
+/**
+ * 退出對照時的單圖恢復：保留活動窗格的圖片與批注。
+ *  - 圖片：與進入時不同則經主路徑 main_load_base_image 載入（單圖路徑自身邏輯）；
+ *  - 批注：活動窗格筆跡追加進單圖 strokeHistory 後全量重繪一次。
+ * 非活動窗格的調度器/表面/狀態已在管理器 exit() 中銷燬丟棄，此處不觸達。
+ * @param {Object} snapshot
+ */
+async function main_compare_restore_single(snapshot) {
+    if (!snapshot) return;
+    try {
+        const src = snapshot.imageSrc || null;
+        if (src && src !== state.baseImageURL) {
+            await main_load_base_image(src);
+        }
+        const strokes = Array.isArray(snapshot.strokes) ? snapshot.strokes : [];
+        if (strokes.length > 0) {
+            state.strokeHistory.push(...strokes);
+            await main_render_all_strokes();
+            main_update_history_button_status();
+        }
+    } catch (err) {
+        console.error('對照退出後恢復單圖失敗:', err);
+    }
+}
+
+/**
+ * 退出確認：僅在非活動窗格有未保存筆跡時彈出（產品認可的 UX 建議）。
+ * @param {'left'|'right'} paneId 有未保存筆跡的非活動窗格
+ * @returns {Promise<boolean>} true=允許退出
+ */
+function main_compare_confirm_exit(paneId) {
+    const message = window.i18n?.format_translate('compare.unsavedNotice')
+        || '另一窗格有未保存的批注，退出后将丢失。确定退出吗？';
+    if (typeof window.confirm === 'function') {
+        return Promise.resolve(window.confirm(message));
+    }
+    return Promise.resolve(true);
+}
+
+/** 工具欄按鈕 / 退出控件文案隨模式刷新（進入=高亮+退出語，退出=原語） */
+function main_compare_update_button_state() {
+    const btn = document.getElementById('btnCompare') || dom.btnCompare;
+    if (!btn) return;
+    const inCompare = main_compare_active();
+    btn.classList.toggle('active', inCompare);
+    const titleKey = inCompare ? 'compare.exitTitle' : 'compare.enterTitle';
+    const title = window.i18n?.format_translate(titleKey) || (inCompare ? '退出對照' : '對照');
+    btn.title = title;
+    btn.setAttribute('data-i18n-title', titleKey);
+    const exitBtn = document.getElementById('compareExitBtn');
+    if (exitBtn) exitBtn.title = window.i18n?.format_translate('compare.exitTitle') || '退出對照';
+}
+
+/**
+ * 綁定對照相關事件（btnCompare 開關 + 退出控件 + 空窗格提示）。
+ * 分隔線拖動由管理器內部的 split controller 自行掛載。
+ */
+function main_setup_compare_events() {
+    // btnCompare 不经 init.js 的 dom 缓存（init.js 本次不改动），直接按 id 取用
+    const btnCompare = document.getElementById('btnCompare') || dom.btnCompare;
+    btnCompare?.addEventListener('click', () => {
+        main_toggle_compare();
+    });
+
+    document.getElementById('compareExitBtn')?.addEventListener('click', () => {
+        if (main_compare_active()) {
+            compareManager.exit().catch((err) => console.error('退出對照失敗:', err));
+        }
+    });
+
+    // 空窗格提示：點擊打開對應圖片（右側窗格主入口 / 左側重新打開）
+    const bindHint = (paneId, key) => {
+        const hint = document.getElementById(key);
+        hint?.addEventListener('click', () => {
+            if (!main_compare_active()) return;
+            compareManager.load_pane_image(paneId, null)
+                .catch((err) => console.error(`打開${paneId}窗格圖片失敗:`, err));
+        });
+    };
+    bindHint('left', 'comparePaneLeftHint');
+    bindHint('right', 'comparePaneRightHint');
+
+    main_compare_update_button_state();
+}
+
+/** 切換對照模式（toolbar btnCompare / 退出控件共用） */
+async function main_toggle_compare() {
+    const manager = main_get_compare_manager();
+    if (manager.is_active) {
+        const result = await manager.exit();
+        if (result.exited) {
+            console.log('退出雙圖對照，回到單圖模式（活動窗格圖片與批注已保留）');
+        }
+        return;
+    }
+    const result = await manager.enter({ leftSrc: state.baseImageURL || null });
+    if (result.entered) {
+        console.log('進入雙圖對照：左=當前圖片，右=待打開；左窗格為活動窗格');
+    }
+    main_compare_update_button_state();
+}
+
+window.main_toggle_compare = main_toggle_compare;
+window.main_compare_active = main_compare_active;
+window.main_get_compare_manager = main_get_compare_manager;

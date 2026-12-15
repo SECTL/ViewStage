@@ -48,6 +48,16 @@
     "image": "图片",
     "close": "关闭"
   },
+  "compare": {
+    "enterTitle": "对照",
+    "label": "对照",
+    "openLeft": "点击重新打开左侧图片",
+    "openRight": "点击打开右侧图片",
+    "activePane": "活动窗格",
+    "dividerHint": "拖动调整对照比例，双击复位",
+    "exitTitle": "退出对照",
+    "unsavedNotice": "另一窗格有未保存的批注，退出后将丢失。确定退出吗？"
+  },
   "settings": {
     "title": "设置",
     "appSettings": "应用设置",

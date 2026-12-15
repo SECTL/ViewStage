@@ -48,6 +48,16 @@
     "image": "Image",
     "close": "Close"
   },
+  "compare": {
+    "enterTitle": "Compare",
+    "label": "Compare",
+    "openLeft": "Click to reopen the left image",
+    "openRight": "Click to open the right image",
+    "activePane": "Active pane",
+    "dividerHint": "Drag to adjust the compare ratio, double-click to reset",
+    "exitTitle": "Exit compare",
+    "unsavedNotice": "The other pane has unsaved annotations. They will be lost when you exit. Exit anyway?"
+  },
   "settings": {
     "title": "Settings",
     "appSettings": "App",

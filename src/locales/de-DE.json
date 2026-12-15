@@ -47,6 +47,16 @@
     "image": "Bild",
     "close": "Schließen"
   },
+  "compare": {
+    "enterTitle": "Vergleich",
+    "label": "Vergleich",
+    "openLeft": "Klicken, um das linke Bild erneut zu öffnen",
+    "openRight": "Klicken, um das rechte Bild zu öffnen",
+    "activePane": "Aktive Ansicht",
+    "dividerHint": "Ziehen passt das Vergleichsverhältnis an, Doppelklick setzt es zurück",
+    "exitTitle": "Vergleich beenden",
+    "unsavedNotice": "Die andere Ansicht hat ungespeicherte Anmerkungen. Sie werden beim Beenden verworfen. Trotzdem beenden?"
+  },
   "settings": {
     "title": "Einstellungen",
     "appSettings": "App",

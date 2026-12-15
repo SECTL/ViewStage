@@ -48,6 +48,25 @@
                     <img id="imageElement" class="image-element" alt="">
                     <video id="cameraVideo" class="camera-video" autoplay playsinline muted></video>
                 </div>
+                <!-- 双图对照视图（初始隐藏；由 main.js 对照管理器接管） -->
+                <div class="compare-view compare-hidden" id="compareView" hidden>
+                    <div class="compare-pane compare-pane-left" id="comparePaneLeft">
+                        <div class="compare-pane-wrapper" id="comparePaneLeftWrapper">
+                            <img class="compare-pane-image" id="comparePaneLeftImage" alt="">
+                        </div>
+                        <div class="compare-pane-hint" id="comparePaneLeftHint" data-i18n="compare.openLeft"></div>
+                    </div>
+                    <div class="compare-divider" id="compareDivider" role="separator" aria-orientation="vertical" tabindex="0" data-i18n-title="compare.dividerHint">
+                        <div class="compare-divider-grip"></div>
+                    </div>
+                    <div class="compare-pane compare-pane-right" id="comparePaneRight">
+                        <div class="compare-pane-wrapper" id="comparePaneRightWrapper">
+                            <img class="compare-pane-image" id="comparePaneRightImage" alt="">
+                        </div>
+                        <div class="compare-pane-hint" id="comparePaneRightHint" data-i18n="compare.openRight"></div>
+                    </div>
+                    <button class="compare-exit-btn" id="compareExitBtn" type="button" data-i18n-title="compare.exitTitle">✕</button>
+                </div>
                 <div class="eraser-hint" id="eraserHint"></div>
                 <div class="palm-eraser-hint" id="palmEraserHint"></div>
             </div>
@@ -227,6 +246,10 @@
                 </div>
                 
                 <div class="toolbar-right">
+                    <button class="toolbar-btn" id="btnCompare" data-i18n-title="compare.enterTitle">
+                        <img data-icon="file-earmark-break" width="16" height="16" alt="对照">
+                        <span data-i18n="compare.label">对照</span>
+                    </button>
                     <button class="toolbar-btn" id="btnExpand">
                         <img data-icon="image" width="16" height="16" alt="图片">
                         <span data-i18n="toolbar.image">图片</span>

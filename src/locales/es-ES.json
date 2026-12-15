@@ -47,6 +47,16 @@
     "image": "Imagen",
     "close": "Cerrar"
   },
+  "compare": {
+    "enterTitle": "Comparar",
+    "label": "Comparar",
+    "openLeft": "Haz clic para volver a abrir la imagen izquierda",
+    "openRight": "Haz clic para abrir la imagen derecha",
+    "activePane": "Panel activo",
+    "dividerHint": "Arrastra para ajustar la proporción, doble clic para restablecer",
+    "exitTitle": "Salir de la comparación",
+    "unsavedNotice": "El otro panel tiene anotaciones sin guardar. Se perderán al salir. ¿Salir de todos modos?"
+  },
   "settings": {
     "title": "Ajustes",
     "appSettings": "App",

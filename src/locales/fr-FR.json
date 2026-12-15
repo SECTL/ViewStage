@@ -47,6 +47,16 @@
     "image": "Image",
     "close": "Fermer"
   },
+  "compare": {
+    "enterTitle": "Comparer",
+    "label": "Comparer",
+    "openLeft": "Cliquez pour rouvrir l'image de gauche",
+    "openRight": "Cliquez pour ouvrir l'image de droite",
+    "activePane": "Volet actif",
+    "dividerHint": "Glissez pour ajuster le ratio, double-cliquez pour réinitialiser",
+    "exitTitle": "Quitter la comparaison",
+    "unsavedNotice": "L'autre volet contient des annotations non enregistrées. Elles seront perdues à la fermeture. Quitter quand même ?"
+  },
   "settings": {
     "title": "Paramètres",
     "appSettings": "Application",
