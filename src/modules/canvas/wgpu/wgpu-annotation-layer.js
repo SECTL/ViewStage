@@ -161,6 +161,17 @@ export function create_annotation_layer(options = {}) {
         },
 
         /**
+         * 呈现子矩形（物理像素，相对离屏表面）：交换链只覆盖该区域，合成 uv
+         * 窗口随之收缩。null = 整屏。离屏表面与笔画坐标空间不变。
+         * @param {{x:number,y:number,w:number,h:number}|null} rect
+         * @returns {{x:number,y:number,w:number,h:number}|null} 归一化后的矩形
+         */
+        set_present_rect(rect) {
+            if (destroyed || active !== 'webgpu' || !core || typeof core.set_present_rect !== 'function') return null;
+            return core.set_present_rect(rect);
+        },
+
+        /**
          * 复位表面内容（保留 device / 管线 / 缓冲容量）：离屏累积纹理下次渲染
          * 首帧 clear 重建，驻留笔画表从头同步。供预览 stage 每笔复用核心。
          * @returns {boolean} 是否执行（Canvas2D / 已销毁返回 false）
@@ -288,7 +299,10 @@ export function create_preview_stage(options = {}) {
     let destroyed = false;
     let view = null;        // begin 时解析的视图（整笔固定：与主表面同基准）
     let lastSubmit = null;  // 最近一次提交的段表（诊断/测试）
-    const stats = { begins: 0, submits: 0, strokes: 0, segments: 0, failures: 0, submitsOk: 0 };
+    // 本笔包络盒（画布坐标 CSS px，向 4px 网格外扩）：画布元素与交换链只覆盖它，
+    // 合成面积随笔画而不是整屏增长（离屏表面仍是整幅画布）。
+    let strokeRect = null;
+    const stats = { begins: 0, submits: 0, strokes: 0, segments: 0, failures: 0, submitsOk: 0, presentsShrunk: 0 };
 
     function _log(level, message, extra) {
         const fn = logger && typeof logger[level] === 'function'
@@ -401,6 +415,83 @@ export function create_preview_stage(options = {}) {
         }
     }
 
+    /** 段表包络（画布坐标）：点集 min/max 外扩最大半宽 + 2px AA 余量；无有效点返回 null */
+    function _segments_rect(items) {
+        let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity, half = 0;
+        for (const it of items) {
+            for (let k = 0; k < 2; k++) {
+                const x = k === 0 ? it.fromX : it.toX;
+                const y = k === 0 ? it.fromY : it.toY;
+                if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
+                if (x < minX) minX = x;
+                if (x > maxX) maxX = x;
+                if (y < minY) minY = y;
+                if (y > maxY) maxY = y;
+            }
+            const hw = (Number(it.lineWidth) || 0) / 2;
+            if (hw > half) half = hw;
+        }
+        if (!(minX <= maxX)) return null;
+        const pad = half + 2;
+        return { x: minX - pad, y: minY - pad, x2: maxX + pad, y2: maxY + pad };
+    }
+
+    /**
+     * 合并包络盒并向外对齐到 4px 网格（dpr 是 0.25 的倍数 → 物理像素恒为整数，
+     * 子矩形合成与整幅表面共用同一像素网格）。超出当前盒时额外留 25% 余量，
+     * 减少同一笔内的反复扩盒（每次扩盒都会重建交换链）。
+     */
+    function _merge_rect(cur, add) {
+        if (!add) return cur;
+        const ax = Math.floor(add.x / 4) * 4;
+        const ay = Math.floor(add.y / 4) * 4;
+        const ax2 = Math.ceil(add.x2 / 4) * 4;
+        const ay2 = Math.ceil(add.y2 / 4) * 4;
+        if (!cur) return { x: ax, y: ay, x2: ax2, y2: ay2 };
+        let { x, y, x2, y2 } = cur;
+        if (ax < x || ay < y || ax2 > x2 || ay2 > y2) {
+            const padX = Math.max(16, Math.round((x2 - x) * 0.25));
+            const padY = Math.max(16, Math.round((y2 - y) * 0.25));
+            x = Math.min(x, ax) - padX;
+            y = Math.min(y, ay) - padY;
+            x2 = Math.max(x2, ax2) + padX;
+            y2 = Math.max(y2, ay2) + padY;
+        }
+        return { x, y, x2, y2 };
+    }
+
+    /** 把当前包络盒应用到画布元素定位与交换链子矩形（裁剪到画布范围） */
+    function _apply_present_rect() {
+        if (!strokeRect || !view || !layer) return;
+        const w = view.w, h = view.h;
+        const x = Math.max(0, Math.min(w - 1, strokeRect.x));
+        const y = Math.max(0, Math.min(h - 1, strokeRect.y));
+        const x2 = Math.max(x + 1, Math.min(w, strokeRect.x2));
+        const y2 = Math.max(y + 1, Math.min(h, strokeRect.y2));
+        const dpr = view.dpr;
+        canvas.style.left = x + 'px';
+        canvas.style.top = y + 'px';
+        canvas.style.width = (x2 - x) + 'px';
+        canvas.style.height = (y2 - y) + 'px';
+        const applied = layer.set_present_rect({
+            x: Math.round(x * dpr),
+            y: Math.round(y * dpr),
+            w: Math.round((x2 - x) * dpr),
+            h: Math.round((y2 - y) * dpr),
+        });
+        if (applied) stats.presentsShrunk += 1;
+    }
+
+    /** 追加段后更新包络盒；变化时应用（无变化零开销） */
+    function _track_rect(items) {
+        const merged = _merge_rect(strokeRect, _segments_rect(items));
+        if (!merged) return;
+        if (strokeRect && merged.x === strokeRect.x && merged.y === strokeRect.y
+            && merged.x2 === strokeRect.x2 && merged.y2 === strokeRect.y2) return;
+        strokeRect = merged;
+        _apply_present_rect();
+    }
+
     /** 段表 → 一条普通 stroke（storedWidths 逐段宽度与实时预览一致，提交后复用同一份真值） */
     function build_stroke(items) {
         const first = items[0];
@@ -441,10 +532,15 @@ export function create_preview_stage(options = {}) {
         chain = chain.then(async () => {
             try {
                 const el = ensure_canvas();
+                // 新一笔从整幅表面开始（上一笔的子矩形作废；resize 会按它重设交换链）
+                if (layer && typeof layer.set_present_rect === 'function') layer.set_present_rect(null);
                 reset_layer();
                 const v = resolve_view();
                 view = v;
+                strokeRect = null;
                 layer.resize(v.w, v.h, v.dpr);
+                el.style.left = '0px';
+                el.style.top = '0px';
                 el.style.width = v.w + 'px';
                 el.style.height = v.h + 'px';
                 const list = Array.isArray(strokes) ? strokes : [];
@@ -481,6 +577,7 @@ export function create_preview_stage(options = {}) {
         chain = chain.then(async () => {
             if (destroyed || unavailable || !activeFlag || !layer) return false;
             try {
+                _track_rect(list);   // 交换链收缩到本笔包络盒（合成面积 ∝ 笔画，不是整屏）
                 const ok = await submit_now(list);
                 if (ok) stats.submitsOk += 1;
                 return ok;
@@ -504,7 +601,10 @@ export function create_preview_stage(options = {}) {
         chain = chain.then(async () => {
             if (destroyed || unavailable || !activeFlag || !layer) return false;
             try {
-                if (tailItems.length > 0) await submit_now(tailItems);
+                if (tailItems.length > 0) {
+                    _track_rect(tailItems);
+                    await submit_now(tailItems);
+                }
             } catch (err) {
                 _log('warn', '[preview-stage] 末段收尾失败：', err);
             }

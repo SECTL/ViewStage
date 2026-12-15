@@ -381,8 +381,13 @@ describe('预览 stage — 视图语义（DPR/缩放与主路径一致）', () =
         assert.equal(last[4], 7, 'offsetX = canvasX');
         assert.equal(last[5], 9, 'offsetY = canvasY');
         const c = stage.canvas;
-        assert.equal(c.width, 200 * 3);
-        assert.equal(c.height, 100 * 3);
+        // 首段提交后交换链收缩到笔画包络盒（合成面积 ∝ 笔画而不是整屏）；
+        // 离屏表面仍是整幅画布，笔画 uniform 的分辨率/视图不受影响。
+        assert.ok(c.width > 0 && c.width < 200 * 3, '交换链收缩为子矩形');
+        assert.ok(c.height > 0 && c.height < 100 * 3, '交换链收缩为子矩形');
+        assert.equal(c.width, Math.round(parseFloat(c.style.width) * 3), '物理尺寸 = CSS 盒 × dpr');
+        assert.equal(c.height, Math.round(parseFloat(c.style.height) * 3));
+        assert.ok(parseFloat(c.style.left) >= 0 && parseFloat(c.style.top) >= 0, '画布定位在包络盒原点');
     });
 
     test('预览表面与主批注表面同几何：CSS 盒、设备像素、DPR 完全一致', async () => {
@@ -422,7 +427,10 @@ describe('预览 stage — 视图语义（DPR/缩放与主路径一致）', () =
         await stage.submit_segments([seg(0, 0, 10, 0)]);
         assert.equal(stage.view.scale, scaleAtBegin, '视图在 begin 时冻结');
         assert.equal(uniforms[uniforms.length - 1][3], scaleAtBegin, '增量提交仍用 begin 时视图');
-        assert.equal(stage.canvas.width, 400, '表面尺寸不随中途缩放变动');
+        // 交换链尺寸由笔画包络盒 × 冻结的 dpr 决定，不随中途缩放变动
+        const c = stage.canvas;
+        assert.equal(c.width, Math.round(parseFloat(c.style.width) * stage.view.dpr));
+        assert.equal(c.height, Math.round(parseFloat(c.style.height) * stage.view.dpr));
     });
 });
 

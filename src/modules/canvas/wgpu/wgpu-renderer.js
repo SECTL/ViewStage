@@ -338,6 +338,14 @@ export function create_wgpu_renderer(canvas, options = {}) {
         offscreenH: 0,
         offscreenFresh: false,
         compositeBind: null,
+        // 呈现子矩形（物理像素，相对离屏表面）：交换链只覆盖这一块，
+        // 合成 uv 窗口随之上移。null = 整屏（默认，行为与旧路径逐字一致）。
+        presentRect: null,
+        presentW: 0,
+        presentH: 0,
+        compositeUniform: null,   // 合成 uv 窗口（vec4：offset.xy + scale.zw）
+        compositeUvData: null,
+        compositeUvWritten: null,
         destroyed: false,
         readyFlag: false,
         initPromise: null,
@@ -359,6 +367,7 @@ export function create_wgpu_renderer(canvas, options = {}) {
             culledSections: 0,
             lastUploadBytes: 0,
             lastDelta: 'none', // 'none' | 'append' | 'rebuild'
+            diverged: false,   // render_strokes 叠加过像素 -> 下一次 render_document 必须整表重建
         },
     };
 
@@ -700,6 +709,12 @@ export function create_wgpu_renderer(canvas, options = {}) {
         if (Array.isArray(strokes)) {
             for (const s of strokes) if (s && typeof s === 'object') next.push(s);
         }
+        if (r.diverged) {
+            // 表面被 render_strokes 叠加过：快照不再代表表面内容 → 整表重建
+            r.diverged = false;
+            _resident_rebuild(next, opts);
+            return 'rebuild';
+        }
         const prev = r.strokes;
         const max = Math.min(prev.length, next.length);
         let lcp = 0;
@@ -786,16 +801,27 @@ export function create_wgpu_renderer(canvas, options = {}) {
         return { minX, minY, maxX, maxY };
     }
 
-    function canvasPixelSize() {
-        const cssW = state.canvas.width || 0;
-        const cssH = state.canvas.height || 0;
-        const w = Math.max(1, cssW || Math.ceil((state.width || 1) * state.dpr));
-        const h = Math.max(1, cssH || Math.ceil((state.height || 1) * state.dpr));
+    /**
+     * 「表面」物理尺寸 = 逻辑画布尺寸 × dpr：离屏累积纹理 / 笔画坐标空间的大小。
+     * 注意与交换链尺寸（canvas.width/height）区分：呈现子矩形（presentRect）只
+     * 缩小交换链与合成面积，不改变离屏表面与坐标空间。
+     */
+    function surfacePixelSize() {
+        const w = Math.max(1, Math.ceil((state.width || 1) * state.dpr));
+        const h = Math.max(1, Math.ceil((state.height || 1) * state.dpr));
         return [w, h];
     }
 
+    /** 交换链物理尺寸（= canvas.width/height；呈现子矩形时小于表面尺寸） */
+    function canvasPixelSize() {
+        const cssW = state.canvas.width || 0;
+        const cssH = state.canvas.height || 0;
+        if (cssW > 0 && cssH > 0) return [cssW, cssH];
+        return surfacePixelSize();
+    }
+
     function ensureOffscreenView() {
-        const [w, h] = canvasPixelSize();
+        const [w, h] = surfacePixelSize();
         if (state.offscreen && state.offscreenW === w && state.offscreenH === h) {
             return state.offscreenView;
         }
@@ -849,12 +875,22 @@ export function create_wgpu_renderer(canvas, options = {}) {
         if (!state.sampler) {
             state.sampler = state.device.createSampler({ magFilter: 'linear', minFilter: 'linear' });
         }
+        if (!state.compositeUniform) {
+            state.compositeUniform = state.device.createBuffer({
+                size: 16,
+                usage: GPU_BUFFER_USAGE.UNIFORM | GPU_BUFFER_USAGE.COPY_DST,
+                label: 'wgpu-annotation-composite-uv',
+            });
+            state.compositeUvData = new Float32Array([0, 0, 1, 1]);
+            state.compositeUvWritten = null;
+        }
         const layout = state.pipelines.composite.getBindGroupLayout(0);
         state.compositeBind = state.device.createBindGroup({
             layout,
             entries: [
                 { binding: 0, resource: state.offscreenView },
                 { binding: 1, resource: state.sampler },
+                { binding: 2, resource: { buffer: state.compositeUniform } },
             ],
         });
         // PERF-PROBE: 合成 bind group 创建（离屏纹理重建后才会重新创建）
@@ -862,8 +898,60 @@ export function create_wgpu_renderer(canvas, options = {}) {
         return state.compositeBind;
     }
 
+    /**
+     * 设置呈现子矩形（物理像素，相对离屏表面）：交换链只保留这一块，
+     * 合成时把 0..1 的屏幕 uv 映射回离屏纹理的对应子区间。
+     *
+     * 语义：null / 非法 / 覆盖整屏 → 整屏呈现（旧行为）。交换链尺寸随之调整，
+     * 离屏表面与笔画坐标空间**不变**（surfacePixelSize 由逻辑尺寸 × dpr 决定）。
+     * 调用方负责设置画布元素的 CSS 尺寸/定位（画布显示多大由调用方决定）。
+     * @param {{x:number,y:number,w:number,h:number}|null} rect
+     * @returns {{x:number,y:number,w:number,h:number}|null} 归一化后的矩形
+     */
+    function set_present_rect(rect) {
+        const [sw, sh] = surfacePixelSize();
+        let next = null;
+        if (rect && [rect.x, rect.y, rect.w, rect.h].every((v) => Number.isFinite(v))
+            && rect.w > 0 && rect.h > 0) {
+            const x = Math.max(0, Math.min(sw - 1, Math.round(rect.x)));
+            const y = Math.max(0, Math.min(sh - 1, Math.round(rect.y)));
+            const w = Math.max(1, Math.min(sw - x, Math.round(rect.w)));
+            const h = Math.max(1, Math.min(sh - y, Math.round(rect.h)));
+            next = (x === 0 && y === 0 && w === sw && h === sh) ? null : { x, y, w, h };
+        }
+        state.presentRect = next;
+        const pw = next ? next.w : sw;
+        const ph = next ? next.h : sh;
+        if (state.canvas) {
+            if (state.canvas.width !== pw) state.canvas.width = pw;
+            if (state.canvas.height !== ph) state.canvas.height = ph;
+        }
+        state.presentW = pw;
+        state.presentH = ph;
+        state.compositeUvWritten = null;   // 强制下一次呈现重写 uv uniform
+        return next;
+    }
+
+    /** 写合成 uv 窗口（有变化才写；整屏时为 (0,0,1,1)） */
+    function writeCompositeUv() {
+        if (!state.compositeUniform) return;
+        const [sw, sh] = surfacePixelSize();
+        const rect = state.presentRect;
+        const uv = state.compositeUvData;
+        const nx = rect ? rect.x / sw : 0;
+        const ny = rect ? rect.y / sh : 0;
+        const nw = rect ? rect.w / sw : 1;
+        const nh = rect ? rect.h / sh : 1;
+        const last = state.compositeUvWritten;
+        if (last && last[0] === nx && last[1] === ny && last[2] === nw && last[3] === nh) return;
+        uv[0] = nx; uv[1] = ny; uv[2] = nw; uv[3] = nh;
+        state.device.queue.writeBuffer(state.compositeUniform, 0, uv);
+        state.compositeUvWritten = [nx, ny, nw, nh];
+        if (probe_enabled()) probe_count('uniform_writes');
+    }
+
     function writeUniforms(renderOptions, pwOverride, phOverride) {
-        const [pw0, ph0] = canvasPixelSize();
+        const [pw0, ph0] = surfacePixelSize();
         const pw = Number.isFinite(pwOverride) ? pwOverride : pw0;
         const ph = Number.isFinite(phOverride) ? phOverride : ph0;
         const scale = Number.isFinite(renderOptions.scale) ? renderOptions.scale : 1;
@@ -894,6 +982,9 @@ export function create_wgpu_renderer(canvas, options = {}) {
     async function render_strokes(strokes, renderOptions = {}) {
         if (state.destroyed) return false;
         if (!(await init())) return false;
+        // 累积语义与驻留文档语义不可混用：叠加过像素后，下一次 render_document
+        // 必须以整表重建收口（否则会误以为表面 == 快照而漏画/重画）。
+        state.resident.diverged = true;
 
         // ---- PERF-PROBE（wgpu-perf-probe.js）：帧圈定 + GPU 计时绑定（禁用态零开销） ----
         if (probe_enabled()) { probe_gpu_bind(state.device); probe_frame_begin(); }
@@ -954,8 +1045,9 @@ export function create_wgpu_renderer(canvas, options = {}) {
         // PERF-PROBE: accumulate phase = uniform 写入 + encoder + pass1 编码 + 上传
         if (probe_enabled()) probe_mark('composite');
 
-        // ---- pass 2：离屏 → 交换链合成 ----
+        // ---- pass 2：离屏 → 交换链合成（可只呈现子矩形） ----
         const currentTexture = state.context.getCurrentTexture();
+        writeCompositeUv();
         const present = encoder.beginRenderPass(with_pass_timestamps({
             label: 'wgpu-annotation-present',
             colorAttachments: [{
@@ -1008,7 +1100,7 @@ export function create_wgpu_renderer(canvas, options = {}) {
         r.lastDelta = delta;
         const dirty = _dirty_rect(prevCount, delta);
         // 「表面失效」三态：从未创建 / 尺寸（DPR）变化 / 上一帧已标记待清空
-        const [pw, ph] = canvasPixelSize();
+        const [pw, ph] = surfacePixelSize();
         const surfaceStale = !state.offscreen || state.offscreenW !== pw || state.offscreenH !== ph;
         const needsFull = delta === 'rebuild' || state.offscreenFresh || surfaceStale;
 
@@ -1101,8 +1193,11 @@ export function create_wgpu_renderer(canvas, options = {}) {
         if (probe_enabled()) probe_mark('composite');
 
         // ---- pass 2：离屏 → 交换链合成 ----
-        // 注意：交换链图像每帧全新，必须整屏重画（不能只画脏矩形，否则区域外内容丢失）。
+        // 注意：交换链图像每帧全新，必须在交换链覆盖的范围内完整重画（不能只画
+        // 脏矩形，否则区域外内容丢失）。呈现子矩形（presentRect）把交换链本身
+        // 缩小到脏区，因此这里仍是「整个交换链」的完整合成，只是面积更小。
         const currentTexture = state.context.getCurrentTexture();
+        writeCompositeUv();
         const present = encoder.beginRenderPass(with_pass_timestamps({
             label: 'wgpu-annotation-present',
             colorAttachments: [{
@@ -1136,7 +1231,7 @@ export function create_wgpu_renderer(canvas, options = {}) {
         if (Number.isFinite(w) && w >= 1 && Number.isFinite(h) && h >= 1) {
             return [Math.floor(w), Math.floor(h)];
         }
-        return canvasPixelSize();
+        return surfacePixelSize();
     }
 
     /** 读回纹理格式：opts.format（受支持）优先，否则当前画布格式 */
@@ -1322,7 +1417,7 @@ export function create_wgpu_renderer(canvas, options = {}) {
         }
         // 累积纹理读回：确保表面存在（从未渲染过 → 新建的空纹理 = 全透明）
         ensureOffscreenView();
-        const [w, h] = canvasPixelSize();
+        const [w, h] = surfacePixelSize();
         if (probe_enabled()) probe_mark('readback_copy');
         const readbackResult = await copyTextureToPixels(state.offscreen, w, h, state.format, raw, 'accumulate');
         if (probe_enabled()) probe_frame_end();
@@ -1352,10 +1447,9 @@ export function create_wgpu_renderer(canvas, options = {}) {
         state.width = nw;
         state.height = nh;
         state.dpr = nd;
-        if (state.canvas) {
-            state.canvas.width = Math.max(1, Math.ceil(nw * nd));
-            state.canvas.height = Math.max(1, Math.ceil(nh * nd));
-        }
+        // 交换链尺寸 = 呈现子矩形（按新表面尺寸重新夹取）或整屏；
+        // 离屏表面始终是逻辑尺寸 × dpr（surfacePixelSize）。
+        set_present_rect(state.presentRect);
     }
 
     /**
@@ -1382,6 +1476,7 @@ export function create_wgpu_renderer(canvas, options = {}) {
         r.ranges = [];
         r.lastUploadBytes = 0;
         r.lastDelta = 'none';
+        r.diverged = false;
     }
 
     /** 驻留管线统计（探针 / 开发者面板 / 测试）：容量、水位、剔除与上传字节 */
@@ -1423,6 +1518,8 @@ export function create_wgpu_renderer(canvas, options = {}) {
         state.sampler?.destroy?.();
         state.sampler = null;
         state.compositeBind = null;
+        state.compositeUniform?.destroy?.();
+        state.compositeUniform = null;
         state.uniform?.destroy?.();
         state.uniform = null;
         try { state.context?.unconfigure?.(); } catch { /* 上下文可能已失效 */ }
@@ -1444,6 +1541,7 @@ export function create_wgpu_renderer(canvas, options = {}) {
         render_strokes,
         render_document,
         reset_surface,
+        set_present_rect,
         document_stats,
         readback_pixels,
         readback_png,

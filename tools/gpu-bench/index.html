@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <title>ViewStage GPU benchmark</title>
+    <style>
+        html, body { margin: 0; padding: 0; background: #101318; color: #d8dee9; font: 12px/1.5 Consolas, Menlo, monospace; }
+        #stage { display: block; width: 1280px; height: 720px; background: #000; }
+        #status { position: fixed; left: 8px; top: 8px; white-space: pre; pointer-events: none; color: #8fa1b3; }
+    </style>
+</head>
+<body>
+    <canvas id="stage"></canvas>
+    <div id="status">starting…</div>
+    <script type="module" src="./bench-page.mjs"></script>
+</body>
+</html>

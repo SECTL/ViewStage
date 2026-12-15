@@ -15,6 +15,7 @@
  */
 
 import { calc_annotation_dpr, create_wgpu_integration } from '/src/modules/canvas/wgpu/wgpu-integration.js';
+import { create_preview_stage } from '/src/modules/canvas/wgpu/wgpu-annotation-layer.js';
 import {
     probe_enabled,
     probe_reset,
@@ -103,6 +104,80 @@ function phaseSum(snapshot, name) {
     let sum = 0;
     for (const frame of snapshot.ring || []) sum += (frame.phases && frame.phases[name]) || 0;
     return sum;
+}
+
+/** 一条合成手写笔画（链式点段） */
+function synthetic_stroke(x0, y0, n, phase, color = '#3498db', width = 5) {
+    const points = [];
+    let x = x0, y = y0;
+    for (let i = 0; i < n; i++) {
+        const nx = x + 12;
+        const ny = y + Math.sin((i + phase) * 0.6) * 9;
+        points.push({ fromX: x, fromY: y, toX: nx, toY: ny });
+        x = nx; y = ny;
+    }
+    return { type: 'draw', color, lineWidth: width, points };
+}
+
+/**
+ * 实时预览 stage 的真机探针：50 笔历史铺底 + 20 次增量提交 + 收尾。
+ * 重点验证子矩形呈现（画布收缩到笔画包络盒）在真机无校验错误、尺寸正确，
+ * 并给出每次提交的 GPU 近似读数（timestamp 可能不可靠，见文件头说明）。
+ */
+export async function run_preview_probe() {
+    await install_timestamp_query();
+    probe_set_enabled(true);
+    const cfg = {
+        annotationBackend: 'webgpu', canvasW: 1280, canvasH: 720,
+        penColor: '#3498db', penWidth: 5, eraserSize: 20, penEffectMode: 'off',
+        baseDpr: 1, dprMin: 1, dprMax: 4, dprStep: 0.25,
+    };
+    const state = { scale: 1, canvasX: 0, canvasY: 0 };
+    const history = Array.from({ length: 50 }, (_, k) => synthetic_stroke(80 + (k % 5) * 200, 80 + Math.floor(k / 5) * 60, 12, k));
+    const host = document.createElement('div');
+    host.style.cssText = 'position:fixed;left:0;top:0;width:1280px;height:720px;overflow:hidden;opacity:0;pointer-events:none;';
+    document.body.appendChild(host);
+    const stage = create_preview_stage({
+        container: host, getConfig: () => cfg, getState: () => state,
+        getStrokes: () => history, space: 'canvas',
+    });
+    const frames = [];
+    let ok = await stage.begin(history);
+    const beginOk = ok;
+    for (let i = 0; i < 20; i++) {
+        const items = [{
+            type: 'draw', color: '#ff0000', lineWidth: 6,
+            fromX: 200 + i * 14, fromY: 300, toX: 214 + i * 14, toY: 300 + (i % 2 ? 8 : -8),
+        }];
+        probe_reset();
+        const t0 = performance.now();
+        ok = await stage.submit_segments(items);
+        const cpuMs = performance.now() - t0;
+        const snap = probe_snapshot();
+        frames.push({
+            ok, cpuMs, gpuMs: gpuMsOf(snap),
+            canvas: stage.canvas ? {
+                w: parseFloat(stage.canvas.style.width),
+                h: parseFloat(stage.canvas.style.height),
+                left: parseFloat(stage.canvas.style.left),
+                top: parseFloat(stage.canvas.style.top),
+                backingW: stage.canvas.width,
+                backingH: stage.canvas.height,
+            } : null,
+        });
+    }
+    await stage.end([]);
+    stage.destroy();
+    host.remove();
+    const last = frames[frames.length - 1];
+    return {
+        beginOk,
+        allOk: frames.every((f) => f.ok),
+        frames,
+        surface: last ? last.canvas : null,
+        fullSurface: { w: cfg.canvasW, h: cfg.canvasH },
+        presentShrunk: !!last && last.canvas.w < cfg.canvasW && last.canvas.h < cfg.canvasH,
+    };
 }
 
 /**

@@ -130,14 +130,31 @@ fn vs_main(@builtin(vertex_index) vi : u32) -> CompositeOut {
 }
 `;
 
-/** 合成片元：直接采样离屏纹理（替换式呈现，无混合） */
+/**
+ * 合成片元：采样离屏纹理（替换式呈现，无混合）。
+ *
+ * uv 窗口（present 子矩形）：canvas 元素可以只覆盖离屏表面的一个子矩形
+ * （实时预览按笔画包络盒定位），此时把 0..1 的屏幕 uv 映射回离屏纹理的
+ * 对应子区间。`comp_uv = (offsetX, offsetY, scaleX, scaleY)`，默认 (0,0,1,1)
+ * 与整屏呈现逐字节等价。
+ */
 export const WGSL_COMPOSITE_FRAG = /* wgsl */ `
+// 顶点/片元交界结构必须各模块自含声明（与 WGSL_STROKE_IO_STRUCT 同一约定）：
+// 片元模块单独编译，引用顶点模块里的声明在真机上就是编译错误
+// （fake GPU 不校验着色器，故此缺陷只在真机暴露）。
+struct CompositeOut {
+    @builtin(position) position : vec4<f32>,
+    @location(0) uv : vec2<f32>,
+};
+
 @group(0) @binding(0) var comp_tex : texture_2d<f32>;
 @group(0) @binding(1) var comp_samp : sampler;
+@group(0) @binding(2) var<uniform> comp_uv : vec4<f32>;
 
 @fragment
 fn fs_main(in : CompositeOut) -> @location(0) vec4<f32> {
-    return textureSample(comp_tex, comp_samp, in.uv);
+    let uv = comp_uv.xy + in.uv * comp_uv.zw;
+    return textureSample(comp_tex, comp_samp, uv);
 }
 `;
 

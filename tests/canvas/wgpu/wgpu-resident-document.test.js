@@ -46,6 +46,18 @@ function setup() {
     return { fake, canvas, renderer };
 }
 
+/** 捕获合成 uv uniform 的写入值（vec4） */
+function captureCompositeUv(fake) {
+    const writes = [];
+    const q = fake.device.queue;
+    const orig = q.writeBuffer.bind(q);
+    q.writeBuffer = (buffer, offset, data) => {
+        if (buffer.label === 'wgpu-annotation-composite-uv') writes.push(Array.from(data));
+        return orig(buffer, offset, data);
+    };
+    return writes;
+}
+
 /** 捕获驻留缓冲的 queue.writeBuffer 调用（label + 字节数；忽略 uniform） */
 function captureWrites(fake) {
     const writes = [];
@@ -207,6 +219,53 @@ describe('驻留式文档管线 — 增量上传与快照 LCP', () => {
         a.points = line(12).points;   // 原地改写
         await renderer.render_document([a], view);
         assert.equal(passes[0].loadOp, 'clear', '签名不一致必须重建');
+    });
+});
+
+describe('呈现子矩形（present rect）', () => {
+    test('交换链收缩到子矩形、uv 窗口按表面尺寸归一化；离屏表面尺寸不变', async () => {
+        const { fake, canvas, renderer } = setup();
+        const uvWrites = captureCompositeUv(fake);
+        await renderer.render_document([line(10)], view);
+
+        const applied = renderer.set_present_rect({ x: 50, y: 20, w: 100, h: 40 });
+        assert.deepEqual(applied, { x: 50, y: 20, w: 100, h: 40 });
+        assert.equal(canvas.width, 100, '交换链 = 子矩形宽');
+        assert.equal(canvas.height, 40);
+
+        // 呈现时写入 uv 窗口：offset = rect/origin，scale = rect/surface
+        await renderer.render_document([line(10), line(4, 0, 10)], view);
+        const uv = uvWrites[uvWrites.length - 1];
+        const expected = [50 / 200, 20 / 100, 100 / 200, 40 / 100];
+        for (let i = 0; i < 4; i++) assert.ok(Math.abs(uv[i] - expected[i]) < 1e-6, `uv[${i}]`);
+
+        // 离屏表面仍为整幅：纹理尺寸不随呈现子矩形变化（只影响交换链与合成面积）
+        const offscreens = fake.device.textures.filter((t) => t.label === 'wgpu-annotation-offscreen');
+        assert.equal(offscreens.length, 1);
+        assert.deepEqual(Array.from(offscreens[0].size), [200, 100]);
+    });
+
+    test('set_present_rect(null) 恢复正常整屏：画布回到表面尺寸、uv 回到 (0,0,1,1)', async () => {
+        const { fake, canvas, renderer } = setup();
+        const uvWrites = captureCompositeUv(fake);
+        await renderer.render_document([line(10)], view);
+        renderer.set_present_rect({ x: 10, y: 10, w: 50, h: 50 });
+        assert.equal(canvas.width, 50);
+        renderer.set_present_rect(null);
+        assert.equal(canvas.width, 200, '恢复整屏');
+        assert.equal(canvas.height, 100);
+        await renderer.render_document([line(10), line(4, 0, 10)], view);
+        const uv = uvWrites[uvWrites.length - 1];
+        assert.deepEqual(uv, [0, 0, 1, 1]);
+    });
+
+    test('子矩形越界自动夹取；整屏矩形归一化为 null', async () => {
+        const { canvas, renderer } = setup();
+        const applied = renderer.set_present_rect({ x: 150, y: 80, w: 500, h: 500 });
+        assert.deepEqual(applied, { x: 150, y: 80, w: 50, h: 20 });
+        assert.equal(canvas.width, 50);
+        assert.equal(canvas.height, 20);
+        assert.equal(renderer.set_present_rect({ x: 0, y: 0, w: 200, h: 100 }), null, '整屏 = null（旧行为）');
     });
 });
 

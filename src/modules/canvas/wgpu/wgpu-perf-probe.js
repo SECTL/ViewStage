@@ -412,6 +412,12 @@ export function probe_gpu_collect(device) {
 
 async function _gpuCollect(device) {
     try {
+        // Intel/D3D12 + Dawn（真机实测）：紧接帧提交的 resolve 可能读到时间戳写入
+        // 之前的查询堆（整帧读数为 0 或上一次的陈旧值）。先等待本帧提交完成再
+        // resolve；fake GPU 无该 API 时跳过（测试不受影响）。
+        if (device.queue && typeof device.queue.onSubmittedWorkDone === 'function') {
+            await device.queue.onSubmittedWorkDone();
+        }
         const encoder = device.createCommandEncoder({ label: 'viewstage-perf-probe-resolve' });
         encoder.resolveQuerySet(gpu.querySet, 0, gpu.slotCount, gpu.resolve, 0);
         encoder.copyBufferToBuffer(gpu.resolve, 0, gpu.readback, 0, gpu.slotCount * 8);

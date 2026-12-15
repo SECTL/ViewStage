@@ -103,11 +103,19 @@ describe('合成（离屏 → 交换链）着色器', () => {
         assert.ok(WGSL_COMPOSITE_VERT.includes('uv'));
     });
 
-    test('合成片元：texture 绑定 0 / sampler 绑定 1 + textureSample', () => {
+    test('合成片元自含 CompositeOut 声明（模块独立编译，不得引用顶点模块的声明）', () => {
+        assert.ok(WGSL_COMPOSITE_FRAG.includes('struct CompositeOut'),
+            '片元模块必须自带结构声明（真机编译要求；fake GPU 不校验）');
+        assert.ok(!/struct\s+CompositeOut[\s\S]*struct\s+CompositeOut/.test(WGSL_COMPOSITE_FRAG), '不得重复声明');
+    });
+
+    test('合成片元：texture 绑定 0 / sampler 绑定 1 / uv 窗口 uniform 绑定 2 + textureSample', () => {
         assert.match(WGSL_COMPOSITE_FRAG, /@group\(0\)\s*@binding\(0\)\s*var\s+comp_tex\s*:\s*texture_2d<f32>/);
         assert.match(WGSL_COMPOSITE_FRAG, /@group\(0\)\s*@binding\(1\)\s*var\s+comp_samp\s*:\s*sampler/);
+        assert.match(WGSL_COMPOSITE_FRAG, /@group\(0\)\s*@binding\(2\)\s*var<uniform>\s+comp_uv\s*:\s*vec4<f32>/);
         assert.match(WGSL_COMPOSITE_FRAG, /@fragment\s+fn\s+fs_main/);
-        assert.ok(WGSL_COMPOSITE_FRAG.includes('textureSample(comp_tex, comp_samp, in.uv)'));
+        assert.ok(WGSL_COMPOSITE_FRAG.includes('comp_uv.xy + in.uv * comp_uv.zw'), 'uv 窗口映射（呈现子矩形）');
+        assert.ok(WGSL_COMPOSITE_FRAG.includes('textureSample(comp_tex, comp_samp, uv)'));
     });
 
     test('合成片元为替换式呈现（无混合状态关键词残留）', () => {

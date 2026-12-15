@@ -379,6 +379,8 @@ describe('view 約定 — 預覽 stage（create_preview_stage）', () => {
     test('VIEW_SPACE_CANVAS：begin + submit 的 uniform 恆等、DPR 按 scale、CSS 盒 = 画布邏輯尺寸', async () => {
         const stage = makeStage({ scale: 1.5, canvasX: -240, canvasY: 130 }, { space: VIEW_SPACE_CANVAS });
         assert.equal(await stage.begin([drawStroke()]), true);
+        assert.equal(stage.canvas.style.width, '200px', 'begin 时预览表面 CSS 盒 = 画布邏輯尺寸');
+        assert.equal(stage.canvas.width, 600);
         assert.equal(await stage.submit_segments([seg()]), true);
 
         const u = uniforms[uniforms.length - 1];
@@ -386,8 +388,11 @@ describe('view 約定 — 預覽 stage（create_preview_stage）', () => {
         assert.equal(u[4], 0);
         assert.equal(u[5], 0);
         assert.equal(u[2], 3, 'DPR 按 scale 推導（与主批注表面同公式）');
-        assert.equal(stage.canvas.style.width, '200px', '预览表面 CSS 盒 = 画布邏輯尺寸');
-        assert.equal(stage.canvas.width, 600);
+        // 首段提交后交换链收缩到笔画包络盒（合成面积 ∝ 笔画），物理像素 = CSS 盒 × DPR
+        const c = stage.canvas;
+        assert.ok(parseFloat(c.style.width) > 0 && parseFloat(c.style.width) < 200, '收缩为子矩形');
+        assert.ok(parseFloat(c.style.height) > 0 && parseFloat(c.style.height) < 100, '收缩为子矩形');
+        assert.equal(c.width, Math.round(parseFloat(c.style.width) * 3));
         assert.equal(stage.view.scale, 1, 'stage.view 暴露正規化後的視圖');
         assert.equal(stage.view.offsetX, 0);
         assert.equal(stage.view.space, VIEW_SPACE_CANVAS);
@@ -404,7 +409,8 @@ describe('view 約定 — 預覽 stage（create_preview_stage）', () => {
         const u1 = uniforms[uniforms.length - 1];
         assert.equal(stage.view.scale, 1, '視圖在 begin 時凍結');
         assert.deepEqual(u1.slice(2, 6), [u0[2], 1, 0, 0], '增量提交仍用 begin 時的正規化視圖');
-        assert.equal(stage.canvas.width, 400, '表面尺寸不随中途缩放變动');
+        // 交换链尺寸 = 包絡盒 CSS 盒 × 凍結的 DPR，不随中途缩放變動
+        assert.equal(stage.canvas.width, Math.round(parseFloat(stage.canvas.style.width) * stage.view.dpr));
         // 已畫像素的合成映射不随中途手势改變（冻结視圖 + 恒等着色器）
         const frozenView = { scale: 1, canvasX: 0, canvasY: 0 };
         assertNear(composedScreen({ x: 60, y: 30 }, u1, frozenView),

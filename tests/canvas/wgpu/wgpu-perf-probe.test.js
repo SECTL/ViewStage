@@ -526,7 +526,8 @@ describe('renderer 接線採样（fake GPU）', () => {
         assert.ok(snap.counts.buffers_created.total >= 13, 'uniform + draw/erase 两组顶点/索引 buffer');
         assert.ok(snap.counts.pipelines_created.total >= 3, 'draw/erase/composite 各一');
         assert.ok(snap.counts.pipeline_cache_misses.total === 1, '首帧 miss，后续命中');
-        assert.equal(snap.counts.uniform_writes.total, 3);
+        // 每帧 1 次笔画 uniform（32B）+ 合成 uv 窗口（16B，整屏时值不变 → 只在首帧写一次）
+        assert.equal(snap.counts.uniform_writes.total, 4);
         assert.ok(snap.counts.draw_indexed_calls.total >= 3);
         assert.equal(snap.counts.composite_draw_calls.total, 3, '每帧一次全屏合成');
         assert.equal(snap.counts.submits.total, 3);
