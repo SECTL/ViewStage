@@ -714,7 +714,14 @@ const WORKLOADS = {
         filter: params.get('filter') || null,
         repeat: Number(params.get('repeat') || 1),
     }),
-    preview: async () => (await import('/tests/canvas/wgpu/bench/gpu-workload.mjs')).run_preview_probe(),
+    preview: async () => (await import('/tests/canvas/wgpu/bench/gpu-workload.mjs')).run_preview_probe({
+        canvasW: Number(params.get('w') || 1280),
+        canvasH: Number(params.get('h') || 720),
+        dpr: Number(params.get('dpr') || 1),
+        historyCount: Number(params.get('history') || 50),
+        segments: Number(params.get('segments') || 20),
+        segmentType: params.get('kind') === 'erase' ? 'erase' : 'draw',
+    }),
 };
 
 // ---------------- main ----------------

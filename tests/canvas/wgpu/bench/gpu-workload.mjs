@@ -106,6 +106,20 @@ function phaseSum(snapshot, name) {
     return sum;
 }
 
+/** 探针快照 → 各 GPU pass 名下的时长之和（{accumulate, present}；无读数返回 null） */
+function passesOf(snapshot) {
+    const out = {};
+    let seen = false;
+    for (const frame of snapshot.ring || []) {
+        if (!frame.gpuMs || !frame.gpuMs.passes) continue;
+        for (const [name, ms] of Object.entries(frame.gpuMs.passes)) {
+            out[name] = (out[name] || 0) + ms;
+            seen = true;
+        }
+    }
+    return seen ? out : null;
+}
+
 /** 一条合成手写笔画（链式点段） */
 function synthetic_stroke(x0, y0, n, phase, color = '#3498db', width = 5) {
     const points = [];
@@ -120,63 +134,137 @@ function synthetic_stroke(x0, y0, n, phase, color = '#3498db', width = 5) {
 }
 
 /**
- * 实时预览 stage 的真机探针：50 笔历史铺底 + 20 次增量提交 + 收尾。
- * 重点验证子矩形呈现（画布收缩到笔画包络盒）在真机无校验错误、尺寸正确，
- * 并给出每次提交的 GPU 近似读数（timestamp 可能不可靠，见文件头说明）。
+ * 实时预览 stage 的真机探针：历史铺底（begin）+ N 次增量提交 + 收尾（end）。
+ * 三个阶段分别测量（GPU 读数来自探针 timestamp-query）。本机时间戳偶有陈旧值，
+ * 读数重复性与可靠性判断见 tests/canvas/wgpu/bench/4k-baseline.md；同口径的
+ * **前后对比**用于证明优化收益。
+ *
+ * @param {Object} [options]
+ * @param {number} [options.canvasW] @param {number} [options.canvasH]
+ * @param {number} [options.dpr] - 通过 cfg.baseDpr 注入（scale=1）
+ * @param {number} [options.historyCount] - 历史笔画数
+ * @param {number} [options.segments] - 增量提交次数
+ * @param {'draw'|'erase'} [options.segmentType]
  */
-export async function run_preview_probe() {
+export async function run_preview_probe(options = {}) {
+    const {
+        canvasW = 1280, canvasH = 720, dpr = 1, historyCount = 50,
+        segments = 20, segmentType = 'draw',
+    } = options;
     await install_timestamp_query();
     probe_set_enabled(true);
     const cfg = {
-        annotationBackend: 'webgpu', canvasW: 1280, canvasH: 720,
+        annotationBackend: 'webgpu', canvasW, canvasH,
         penColor: '#3498db', penWidth: 5, eraserSize: 20, penEffectMode: 'off',
-        baseDpr: 1, dprMin: 1, dprMax: 4, dprStep: 0.25,
+        baseDpr: dpr, dprMin: 1, dprMax: 4, dprStep: 0.25,
     };
     const state = { scale: 1, canvasX: 0, canvasY: 0 };
-    const history = Array.from({ length: 50 }, (_, k) => synthetic_stroke(80 + (k % 5) * 200, 80 + Math.floor(k / 5) * 60, 12, k));
+    // 历史铺满整个画布（4K 下 ~均匀分布），避免「全部落在角落」失真
+    const cols = Math.max(1, Math.round(Math.sqrt(historyCount * canvasW / canvasH)));
+    const rows = Math.max(1, Math.ceil(historyCount / cols));
+    const history = Array.from({ length: historyCount }, (_, k) => synthetic_stroke(
+        60 + (k % cols) * ((canvasW - 120) / cols),
+        60 + Math.floor(k / cols) * ((canvasH - 120) / rows),
+        12, k,
+    ));
     const host = document.createElement('div');
-    host.style.cssText = 'position:fixed;left:0;top:0;width:1280px;height:720px;overflow:hidden;opacity:0;pointer-events:none;';
+    host.style.cssText = `position:fixed;left:0;top:0;width:${canvasW}px;height:${canvasH}px;overflow:hidden;opacity:0;pointer-events:none;`;
     document.body.appendChild(host);
     const stage = create_preview_stage({
         container: host, getConfig: () => cfg, getState: () => state,
         getStrokes: () => history, space: 'canvas',
     });
+
+    // ---- begin ----
+    probe_reset();
+    let t0 = performance.now();
+    const beginOk = await stage.begin(history);
+    const beginWall = performance.now() - t0;
+    const beginSnap = probe_snapshot();
+    const beginGpu = gpuMsOf(beginSnap);
+
+    // ---- 增量提交 ----
     const frames = [];
-    let ok = await stage.begin(history);
-    const beginOk = ok;
-    for (let i = 0; i < 20; i++) {
+    const framePassSums = {};
+    const cx = canvasW / 2 - segments * 7;
+    const cy = canvasH / 2;
+    for (let i = 0; i < segments; i++) {
+        const isErase = segmentType === 'erase';
         const items = [{
-            type: 'draw', color: '#ff0000', lineWidth: 6,
-            fromX: 200 + i * 14, fromY: 300, toX: 214 + i * 14, toY: 300 + (i % 2 ? 8 : -8),
+            type: isErase ? 'erase' : 'draw',
+            color: isErase ? '#000000' : '#ff0000',
+            lineWidth: isErase ? 20 : 6,
+            fromX: cx + i * 14, fromY: cy, toX: cx + 14 + i * 14, toY: cy + (i % 2 ? 8 : -8),
         }];
         probe_reset();
-        const t0 = performance.now();
-        ok = await stage.submit_segments(items);
+        t0 = performance.now();
+        const ok = await stage.submit_segments(items);
         const cpuMs = performance.now() - t0;
         const snap = probe_snapshot();
+        const passes = passesOf(snap);
+        for (const [name, ms] of Object.entries(passes || {})) framePassSums[name] = (framePassSums[name] || 0) + ms;
         frames.push({
             ok, cpuMs, gpuMs: gpuMsOf(snap),
             canvas: stage.canvas ? {
                 w: parseFloat(stage.canvas.style.width),
                 h: parseFloat(stage.canvas.style.height),
-                left: parseFloat(stage.canvas.style.left),
-                top: parseFloat(stage.canvas.style.top),
                 backingW: stage.canvas.width,
                 backingH: stage.canvas.height,
             } : null,
         });
     }
-    await stage.end([]);
+
+    // ---- end ----
+    // 与真实调用一致（main.js / compare-pane.js 都向 end 传末段收尾），否则 end
+    // 不提交任何 GPU 工作，gpuMs 永远为 null。segments=0 时无末段可收，保持空表。
+    const isErase = segmentType === 'erase';
+    const tail = segments > 0 ? [{
+        type: isErase ? 'erase' : 'draw',
+        color: isErase ? '#000000' : '#ff0000',
+        lineWidth: isErase ? 20 : 6,
+        fromX: cx + segments * 14, fromY: cy,
+        toX: cx + 14 + segments * 14, toY: cy + (segments % 2 ? 8 : -8),
+    }] : [];
+    probe_reset();
+    t0 = performance.now();
+    const endOk = await stage.end(tail);
+    const endWall = performance.now() - t0;
+    const endSnap = probe_snapshot();
+    const endGpu = gpuMsOf(endSnap);
+
     stage.destroy();
     host.remove();
     const last = frames[frames.length - 1];
+    const sum = (arr) => arr.reduce((a, b) => a + (Number.isFinite(b) ? b : 0), 0);
+    const frameGpu = frames.map((f) => f.gpuMs);
+    // 稳健统计：单帧偶发陈旧值/调度尖峰会把 gpuSum 拉高一倍，p50 与
+    // 「去掉一个最大值后的和」用于对照（不改原始数组）。
+    const sortedFrameGpu = frameGpu.filter((v) => Number.isFinite(v)).sort((a, b) => a - b);
+    const frameMax = sortedFrameGpu.length ? sortedFrameGpu[sortedFrameGpu.length - 1] : null;
     return {
-        beginOk,
-        allOk: frames.every((f) => f.ok),
-        frames,
+        params: { canvasW, canvasH, dpr, historyCount, segments, segmentType },
+        begin: { ok: beginOk, wallMs: beginWall, gpuMs: beginGpu, passes: passesOf(beginSnap) },
+        frames: {
+            count: frames.length,
+            gpuMs: frameGpu,
+            gpuSum: sum(frameGpu),
+            gpuSumExMax: sum(frameGpu) - (frameMax || 0),
+            gpuP50: sortedFrameGpu.length ? sortedFrameGpu[Math.floor(sortedFrameGpu.length / 2)] : null,
+            gpuMax: frameMax,
+            wallSum: sum(frames.map((f) => f.cpuMs)),
+            passesSum: Object.keys(framePassSums).length ? framePassSums : null,
+        },
+        end: { ok: endOk, wallMs: endWall, gpuMs: endGpu, tailSegments: tail.length, passes: passesOf(endSnap) },
+        // 一「笔」的总成本（begin + 全部增量 + end）：
+        strokeTotal: {
+            gpuMs: sum([beginGpu, ...frameGpu, endGpu]),
+            wallMs: beginWall + sum(frames.map((f) => f.cpuMs)) + endWall,
+        },
+        allOk: beginOk && frames.every((f) => f.ok) && endOk,
         surface: last ? last.canvas : null,
-        fullSurface: { w: cfg.canvasW, h: cfg.canvasH },
-        presentShrunk: !!last && last.canvas.w < cfg.canvasW && last.canvas.h < cfg.canvasH,
+        fullSurface: { w: canvasW, h: canvasH },
+        fullBacking: { w: Math.round(canvasW * dpr), h: Math.round(canvasH * dpr) },
+        presentShrunk: !!last && !!last.canvas && last.canvas.w < canvasW && last.canvas.h < canvasH,
     };
 }
 

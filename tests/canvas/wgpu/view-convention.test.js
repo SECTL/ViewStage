@@ -376,19 +376,19 @@ describe('view 約定 — 預覽 stage（create_preview_stage）', () => {
         });
     }
 
-    test('VIEW_SPACE_CANVAS：begin + submit 的 uniform 恆等、DPR 按 scale、CSS 盒 = 画布邏輯尺寸', async () => {
+    test('VIEW_SPACE_CANVAS：begin 不建表面，首段提交的 uniform 恆等、DPR 按 scale、呈現子矩形', async () => {
         const stage = makeStage({ scale: 1.5, canvasX: -240, canvasY: 130 }, { space: VIEW_SPACE_CANVAS });
         assert.equal(await stage.begin([drawStroke()]), true);
-        assert.equal(stage.canvas.style.width, '200px', 'begin 时预览表面 CSS 盒 = 画布邏輯尺寸');
-        assert.equal(stage.canvas.width, 600);
-        assert.equal(await stage.submit_segments([seg()]), true);
+        assert.equal(stage.canvas, null, 'begin 懒化：不建画布、不触达 GPU');
+        assert.equal(stage.view.dpr, 3, '视图在 begin 解析并冻结');
 
+        assert.equal(await stage.submit_segments([seg()]), true);
         const u = uniforms[uniforms.length - 1];
         assert.equal(u[3], 1, '预览笔同样按画布坐标系着色');
         assert.equal(u[4], 0);
         assert.equal(u[5], 0);
         assert.equal(u[2], 3, 'DPR 按 scale 推導（与主批注表面同公式）');
-        // 首段提交后交换链收缩到笔画包络盒（合成面积 ∝ 笔画），物理像素 = CSS 盒 × DPR
+        // 首段提交即收缩到笔画包络盒（合成面积 ∝ 笔画），物理像素 = CSS 盒 × DPR
         const c = stage.canvas;
         assert.ok(parseFloat(c.style.width) > 0 && parseFloat(c.style.width) < 200, '收缩为子矩形');
         assert.ok(parseFloat(c.style.height) > 0 && parseFloat(c.style.height) < 100, '收缩为子矩形');
@@ -401,11 +401,12 @@ describe('view 約定 — 預覽 stage（create_preview_stage）', () => {
     test('VIEW_SPACE_CANVAS：視圖整筆凍結——筆畫中途平移/缩放不改已畫像素的合成映射', async () => {
         const stage = makeStage({ scale: 1, canvasX: 0, canvasY: 0 }, { space: VIEW_SPACE_CANVAS });
         await stage.begin([drawStroke()]);
+        assert.equal(await stage.submit_segments([seg()]), true);
         const u0 = uniforms[uniforms.length - 1];
 
         // 進行中的一筆：用户平移/缩放（表面尺寸与 uniform 都不该变）
         globalThis.window.state = { scale: 3, canvasX: -400, canvasY: 250 };
-        assert.equal(await stage.submit_segments([seg()]), true);
+        assert.equal(await stage.submit_segments([seg(40, 25, 60, 35)]), true);
         const u1 = uniforms[uniforms.length - 1];
         assert.equal(stage.view.scale, 1, '視圖在 begin 時凍結');
         assert.deepEqual(u1.slice(2, 6), [u0[2], 1, 0, 0], '增量提交仍用 begin 時的正規化視圖');
@@ -427,7 +428,7 @@ describe('view 約定 — 預覽 stage（create_preview_stage）', () => {
         assert.equal(u[5], 9, 'offsetY 透传');
     });
 
-    test('預覽與主批注表面同幾何（canvas 空間：CSS 盒/設備像素/DPR 一致 → 預覽與提交筆跡同基準）', async () => {
+    test('預覽與主批注表面同幾何（canvas 空間：邏輯尺寸/DPR 一致，呈現為子矩形）', async () => {
         const state = { scale: 1.5, canvasX: -240, canvasY: 130 };
         globalThis.window.state = { ...state };
         const integration = makeIntegration(state);
@@ -436,13 +437,17 @@ describe('view 約定 — 預覽 stage（create_preview_stage）', () => {
 
         const stage = makeStage({ ...state }, { space: VIEW_SPACE_CANVAS });
         await stage.begin([drawStroke()]);
+        assert.equal(await stage.submit_segments([seg()]), true);
         const previewCanvas = stage.canvas;
 
         assert.notEqual(previewCanvas, mainCanvas, '两表面物理隔離');
-        assert.equal(previewCanvas.style.width, mainCanvas.style.width, 'CSS 盒同基準');
-        assert.equal(previewCanvas.style.height, mainCanvas.style.height);
-        assert.equal(previewCanvas.width, mainCanvas.width, '設備像素一致（同 DPR）');
-        assert.equal(previewCanvas.height, mainCanvas.height);
+        // 離屏表面（坐標空間）= 畫布邏輯尺寸 × 同一 DPR：與主表面同基準
+        assert.deepEqual(stage.stats.surface, { w: 200, h: 100, dpr: 3 });
+        assert.equal(mainCanvas.width, 600, '主表面 backing = 200×3');
+        assert.equal(previewCanvas.width, Math.round(parseFloat(previewCanvas.style.width) * 3),
+            '預覽交換鏈 = 子矩形 CSS × 同一 DPR');
+        assert.equal(previewCanvas.height, Math.round(parseFloat(previewCanvas.style.height) * 3));
+        assert.ok(parseFloat(previewCanvas.style.width) < 200, '呈現只覆蓋筆畫包絡盒');
     });
 });
 

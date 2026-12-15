@@ -337,6 +337,9 @@ export function create_wgpu_renderer(canvas, options = {}) {
         offscreenW: 0,
         offscreenH: 0,
         offscreenFresh: false,
+        // 复位（reset_surface）复用了旧纹理但尚未重绘：纹理内容在语义上已作废，
+        // 读回前必须先用 clear 清空（旧行为是 destroy 后新建的零初始化纹理）。
+        offscreenStale: false,
         compositeBind: null,
         // 呈现子矩形（物理像素，相对离屏表面）：交换链只覆盖这一块，
         // 合成 uv 窗口随之上移。null = 整屏（默认，行为与旧路径逐字一致）。
@@ -362,7 +365,11 @@ export function create_wgpu_renderer(canvas, options = {}) {
             used: { vertices: 0, indices: 0 },
             gpu: null,         // { position:{buffer,size}, ..., index:{buffer,size}, capV, capI }
             uploaded: { vertices: 0, indices: 0 },  // GPU 已同步水位
-            ranges: [],        // 最近一次计算的绘制区间 [{ kind, indexStart, indexCount }]
+            ranges: [],        // 最近一次计算的绘制区间（指向 rangesPrimary / rangesFallback）
+            rangesPrimary: [], // 复用数组：剔除后的区间（每帧原地重填，不分配）
+            rangesFallback: [],// 复用数组：区间数超限时退回的最小批
+            rangePool: [],     // 区间对象池（只增不减：稳态零分配）
+            syncScratch: [],   // 快照 LCP 的过滤暂存（复用，避免每事件一条 O(N) 数组分配）
             visibleSections: 0,
             culledSections: 0,
             lastUploadBytes: 0,
@@ -633,7 +640,9 @@ export function create_wgpu_renderer(canvas, options = {}) {
             }
         }
         r.lastUploadBytes = (r.used.vertices - fromV) * 28 + (r.used.indices - fromI) * 4;
-        r.uploaded = { vertices: r.used.vertices, indices: r.used.indices };
+        // 原地写水位（每上传帧一个 {vertices,indices} 小对象也是分配，改为复用）
+        r.uploaded.vertices = r.used.vertices;
+        r.uploaded.indices = r.used.indices;
     }
 
     /** 追加一笔：镶嵌 → 写入 CPU 驻留缓冲 → 记账区段（不碰 GPU） */
@@ -689,11 +698,16 @@ export function create_wgpu_renderer(canvas, options = {}) {
     /** 整表重建（中段改写）：CPU 原地从零重写，GPU 水位归零等待整表重传 */
     function _resident_rebuild(strokes, opts) {
         const r = state.resident;
-        r.strokes = [];
-        r.signatures = [];
-        r.sections = [];
-        r.used = { vertices: 0, indices: 0 };
-        r.uploaded = { vertices: 0, indices: 0 };
+        // 原地清空（保留容量）：整表重建在撤销/橡皮擦/预览每笔都会发生，换新数组
+        // 等于每事件重新增长一遍 O(N) 的底层存储。外部不持有这三个数组的引用。
+        r.strokes.length = 0;
+        r.signatures.length = 0;
+        r.sections.length = 0;
+        // 水位原地归零（对象复用；r.uploaded 被 _upload_resident 原地写）
+        r.used.vertices = 0;
+        r.used.indices = 0;
+        r.uploaded.vertices = 0;
+        r.uploaded.indices = 0;
         for (let i = 0; i < strokes.length; i++) _append_stroke_resident(strokes[i], opts);
     }
 
@@ -705,7 +719,10 @@ export function create_wgpu_renderer(canvas, options = {}) {
      */
     function _resident_sync(strokes, opts) {
         const r = state.resident;
-        const next = [];
+        // 复用暂存：大文档下每事件一条 O(N) 数组分配（800 笔 ≈ 6.4KB）被摊掉；
+        // 语义不变（只按顺序收有效笔画），reset 时清空以释放旧笔画引用。
+        const next = r.syncScratch;
+        next.length = 0;
         if (Array.isArray(strokes)) {
             for (const s of strokes) if (s && typeof s === 'object') next.push(s);
         }
@@ -741,47 +758,71 @@ export function create_wgpu_renderer(canvas, options = {}) {
     }
 
     /**
-     * 绘制区间：基线 = 按 draw/erase 类型合并全部区段的最小批；有可见矩形时，
-     * 不可见区段断开合并（Rust cull_visible 的「相邻可见笔画合并」）。
-     * 剔除只会减少或拆分区段；拆分后区间数超过上限则退回基线（只丢剔除收益，
-     * 不改变正确性）。
+     * 合并区间（原地填充 out）：相邻同类型且索引连续 → 合并；空区段跳过且不断开
+     * 合并（Rust 同名不变量）。viewRect 非空时不可见区段断开合并
+     * （Rust cull_visible 的「相邻可见笔画合并」）。
+     *
+     * 区间对象取自复用池 r.rangePool（只增不减）：稳态（文档规模稳定后）零分配。
+     * 池被 primary / fallback 两个数组共用——同一时刻只有一个数组会被返回并读取。
+     * @returns {number} 参与合并的可见区段数
      */
-    function _compute_draw_ranges(viewRect, fromSection = 0) {
+    function _merge_ranges(out, viewRect, fromSection) {
         const r = state.resident;
         const sections = r.sections;
-        const base = [];
+        const pool = r.rangePool;
+        out.length = 0;
+        let poolIndex = 0;
+        let visible = 0;
+        let cur = null;
         for (let i = fromSection; i < sections.length; i++) {
             const s = sections[i];
             if (s.indexCount === 0) continue;
-            const cur = base[base.length - 1];
-            if (cur && cur.kind === s.kind && cur.indexStart + cur.indexCount === s.indexStart) cur.indexCount += s.indexCount;
-            else base.push({ kind: s.kind, indexStart: s.indexStart, indexCount: s.indexCount });
-        }
-        if (!viewRect) {
-            r.visibleSections = sections.length - fromSection;
-            r.culledSections = 0;
-            return base;
-        }
-        const culled = [];
-        let cur = null;
-        let visible = 0;
-        for (let i = fromSection; i < sections.length; i++) {
-            const s = sections[i];
-            if (s.indexCount === 0) continue;   // 空笔画不断开合并（Rust 同名不变量）
-            if (!_bounds_overlap(s.bounds, viewRect)) { cur = null; continue; }
+            if (viewRect && !_bounds_overlap(s.bounds, viewRect)) { cur = null; continue; }
             visible++;
             if (cur && cur.kind === s.kind && cur.indexStart + cur.indexCount === s.indexStart) {
                 cur.indexCount += s.indexCount;
             } else {
-                cur = { kind: s.kind, indexStart: s.indexStart, indexCount: s.indexCount };
-                culled.push(cur);
+                let o = pool[poolIndex];
+                if (!o) o = pool[poolIndex] = { kind: '', indexStart: 0, indexCount: 0 };
+                poolIndex++;
+                o.kind = s.kind;
+                o.indexStart = s.indexStart;
+                o.indexCount = s.indexCount;
+                out.push(o);
+                cur = o;
             }
         }
+        return visible;
+    }
+
+    /**
+     * 绘制区间：基线 = 按 draw/erase 类型合并全部区段的最小批；有可见矩形时，
+     * 不可见区段断开合并。剔除只会减少或拆分区段；拆分后区间数超过上限则退回
+     * 基线（只丢剔除收益，不改变正确性）。
+     *
+     * 返回的数组是驻留复用的（rangesPrimary / rangesFallback）：调用方只在本次
+     * 绘制中读取（r.ranges 仅 document_stats 读 length），不得跨帧保留引用。
+     */
+    function _compute_draw_ranges(viewRect, fromSection = 0) {
+        const r = state.resident;
+        const total = r.sections.length - fromSection;
+        const primary = r.rangesPrimary;
+        const visible = _merge_ranges(primary, viewRect || null, fromSection);
+        if (!viewRect) {
+            // 无可见矩形：基线即结果（可见区段数沿用原语义：含空区段）
+            r.visibleSections = total;
+            r.culledSections = 0;
+            return primary;
+        }
         r.visibleSections = visible;
-        r.culledSections = (sections.length - fromSection) - visible;
-        if (culled.length === 0) return [];
-        if (culled.length > MAX_DRAW_RANGES) return base;
-        return culled;
+        r.culledSections = total - visible;
+        if (primary.length === 0) return primary;
+        if (primary.length > MAX_DRAW_RANGES) {
+            // 超限：退回最小批。primary 不再被返回，池从头覆盖是安全的。
+            _merge_ranges(r.rangesFallback, null, fromSection);
+            return r.rangesFallback;
+        }
+        return primary;
     }
 
     /** 脏矩形：本次追加区段包络盒的并集（画布坐标）；整表重建时返回 null（=整屏） */
@@ -799,6 +840,27 @@ export function create_wgpu_renderer(canvas, options = {}) {
         }
         if (!(minX <= maxX)) return { empty: true };
         return { minX, minY, maxX, maxY };
+    }
+
+    /**
+     * 物理像素裁剪矩形归一化（相对离屏表面）：
+     *  - 缺失 / 非对象 / 任一字段非有限 → null（忽略）；
+     *  - 夹取到表面范围 [0,w]×[0,h]（向外取整到整像素）；
+     *  - 夹取后退化（宽或高 ≤ 0）→ null（忽略，不设置零面积 scissor）。
+     * @param {{x:number,y:number,w:number,h:number}|null|undefined} rect
+     * @param {number} w @param {number} h - 表面物理尺寸
+     * @returns {{x:number,y:number,w:number,h:number}|null}
+     */
+    function clamp_scissor(rect, w, h) {
+        if (!rect || typeof rect !== 'object') return null;
+        const { x, y, w: rw, h: rh } = rect;
+        if (![x, y, rw, rh].every(Number.isFinite)) return null;
+        const x0 = Math.max(0, Math.floor(x));
+        const y0 = Math.max(0, Math.floor(y));
+        const x1 = Math.min(w, Math.ceil(x + rw));
+        const y1 = Math.min(h, Math.ceil(y + rh));
+        if (!(x1 > x0) || !(y1 > y0)) return null;
+        return { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
     }
 
     /**
@@ -842,6 +904,7 @@ export function create_wgpu_renderer(canvas, options = {}) {
         state.offscreenH = h;
         state.offscreenView = state.offscreen.createView();
         state.offscreenFresh = true;
+        state.offscreenStale = false;   // 新纹理按规范零初始化：内容即「空白」
         // PERF-PROBE: 离屏累积纹理创建次数（尺寸变化才应重建）
         if (probe_enabled()) probe_count('textures_created');
         state.compositeBind = null;
@@ -1016,6 +1079,7 @@ export function create_wgpu_renderer(canvas, options = {}) {
         }, 'accumulate'));
         if (probe_enabled()) probe_count('render_passes');
         state.offscreenFresh = false;
+        state.offscreenStale = false;   // clear 后内容已定义（整幅清空）
 
         const frame = { drawCalls: 0, eraseCalls: 0, compositeCalls: 1, triangles: 0, vertices: 0 };
         const groups = [['draw', geometry.draw], ['erase', geometry.erase]];
@@ -1147,6 +1211,12 @@ export function create_wgpu_renderer(canvas, options = {}) {
             }
         }
 
+        // 显式裁剪（renderOptions.scissor，物理像素，相对离屏表面）：整表帧也生效
+        // （预览层「历史只铺到笔画包络盒」）。越界夹取到表面范围；退化则忽略。
+        // 显式约束优先于上面的脏矩形优化：两者作用于同一 pass 的同一个 scissor。
+        const explicitScissor = clamp_scissor(renderOptions.scissor, pw, ph);
+        if (explicitScissor) scissor = explicitScissor;
+
         // ---- pass 1：离屏累积（追加帧 load 保留；整表帧 clear 后重绘） ----
         const offscreenView = ensureOffscreenView();
         const accumulate = encoder.beginRenderPass(with_pass_timestamps({
@@ -1159,7 +1229,10 @@ export function create_wgpu_renderer(canvas, options = {}) {
             }],
         }, 'accumulate'));
         if (probe_enabled()) probe_count('render_passes');
-        if (needsFull) state.offscreenFresh = false;
+        if (needsFull) {
+            state.offscreenFresh = false;
+            state.offscreenStale = false;   // clear 不受 scissor 影响：整幅内容已定义
+        }
         if (scissor) accumulate.setScissorRect(scissor.x, scissor.y, scissor.w, scissor.h);
 
         const frame = { drawCalls: 0, eraseCalls: 0, compositeCalls: 1, triangles: 0, vertices: 0 };
@@ -1198,6 +1271,10 @@ export function create_wgpu_renderer(canvas, options = {}) {
         // 缩小到脏区，因此这里仍是「整个交换链」的完整合成，只是面积更小。
         const currentTexture = state.context.getCurrentTexture();
         writeCompositeUv();
+        // loadOp 'clear' 保留（不是正确性需要：合成三角形覆盖整个交换链且无混合）。
+        // clear 在 TBDR 上通常比 load 便宜（load 要把旧内容读进 tile 内存）；
+        // 本机 present-cost 实测（5120×2880 ≈ 3.36ms/pass）只覆盖 clear 变体，
+        // 无 A/B 数据证明 load 更快 → 不盲改。
         const present = encoder.beginRenderPass(with_pass_timestamps({
             label: 'wgpu-annotation-present',
             colorAttachments: [{
@@ -1375,6 +1452,33 @@ export function create_wgpu_renderer(canvas, options = {}) {
     }
 
     /**
+     * 清空离屏累积纹理：reset_surface 复用旧纹理后、再次渲染前的读回前置。
+     * 旧行为是复位即 destroy → 读回时新建零初始化纹理；复用后必须显式 clear
+     * 才能保持读回结果一致（全透明）。
+     */
+    function clearOffscreen() {
+        const encoder = state.device.createCommandEncoder({ label: 'wgpu-annotation-offscreen-clear' });
+        const pass = encoder.beginRenderPass({
+            label: 'wgpu-annotation-offscreen-clear',
+            colorAttachments: [{
+                view: state.offscreenView,
+                loadOp: 'clear',
+                storeOp: 'store',
+                clearValue: { r: 0, g: 0, b: 0, a: 0 },
+            }],
+        });
+        pass.end();
+        state.device.queue.submit([encoder.finish()]);
+        state.offscreenFresh = false;
+        state.offscreenStale = false;
+        if (probe_enabled()) {
+            probe_count('encoder_creations');
+            probe_count('render_passes');
+            probe_count('submits');
+        }
+    }
+
+    /**
      * GPU 读回：把渲染结果复制到 buffer 并 map 回 CPU（copyTextureToBuffer →
      * mapAsync → 逐行提取 → 归一化）。两条路径：
      *  - opts.strokes 为数组：一次性离屏渲染该组笔画（clear 透明底起画），
@@ -1417,6 +1521,8 @@ export function create_wgpu_renderer(canvas, options = {}) {
         }
         // 累积纹理读回：确保表面存在（从未渲染过 → 新建的空纹理 = 全透明）
         ensureOffscreenView();
+        // 复位复用后尚未渲染：语义上表面为空，但纹理里仍是旧像素 → 先清空
+        if (state.offscreenStale) clearOffscreen();
         const [w, h] = surfacePixelSize();
         if (probe_enabled()) probe_mark('readback_copy');
         const readbackResult = await copyTextureToPixels(state.offscreen, w, h, state.format, raw, 'accumulate');
@@ -1454,26 +1560,49 @@ export function create_wgpu_renderer(canvas, options = {}) {
 
     /**
      * 复位表面内容但保留 device / 管线 / 顶点缓冲容量：
-     * 离屏累积纹理下次渲染时按首帧 clear 重建，驻留水位归零（笔画表从头同步）。
+     * 驻留水位归零（笔画表从头同步），离屏累积纹理下次渲染以首帧 clear 复用。
      * 语义 = 「同一设备上换一张空白纸」，用于预览 stage 每条笔画复用核心
      * （避免逐笔新建 device / 重新编译管线）。
+     *
+     * 4K 关键点：离屏纹理 = 表面物理像素（3840×2160 @dpr2 = 7680×4320 ≈ 132MB）。
+     * 尺寸不变时不销毁纹理、也不丢弃合成 bind group（它引用该纹理视图）：
+     * 只置 offscreenFresh，下次渲染 loadOp 'clear'。此前每笔一次 destroy +
+     * createTexture + createBindGroup 是 4K 下每笔一次的固定开销。
+     * 尺寸已变化时丢弃旧表面，由 ensureOffscreenView 按新尺寸重建。
      */
     function reset_surface() {
         if (state.destroyed) return;
-        state.offscreen?.destroy?.();
-        state.offscreen = null;
-        state.offscreenView = null;
-        state.offscreenW = 0;
-        state.offscreenH = 0;
-        state.offscreenFresh = true;
-        state.compositeBind = null;
+        const [pw, ph] = surfacePixelSize();
+        if (state.offscreen && state.offscreenW === pw && state.offscreenH === ph) {
+            // 同尺寸：保留纹理与 compositeBind；内容由下一次渲染的 clear 清空。
+            // 在渲染前读回则先走 clear（见 readback_pixels 的 offscreenStale 分支）。
+            state.offscreenFresh = true;
+            state.offscreenStale = true;
+        } else {
+            // 尺寸已变化（或从未创建）：丢弃旧表面，交给 ensureOffscreenView 重建。
+            state.offscreen?.destroy?.();
+            state.offscreen = null;
+            state.offscreenView = null;
+            state.offscreenW = 0;
+            state.offscreenH = 0;
+            state.offscreenFresh = true;
+            state.offscreenStale = false;
+            state.compositeBind = null;
+        }
         const r = state.resident;
-        r.strokes = [];
-        r.signatures = [];
-        r.sections = [];
-        r.used = { vertices: 0, indices: 0 };
-        r.uploaded = { vertices: 0, indices: 0 };
-        r.ranges = [];
+        // 原地清空（保留容量）：预览每笔复位，换新数组 = 每笔重新增长一遍
+        r.strokes.length = 0;
+        r.signatures.length = 0;
+        r.sections.length = 0;
+        // 水位原地归零（对象复用），区间池 / 暂存数组保留容量
+        r.used.vertices = 0;
+        r.used.indices = 0;
+        r.uploaded.vertices = 0;
+        r.uploaded.indices = 0;
+        r.ranges = r.rangesPrimary;
+        r.rangesPrimary.length = 0;
+        r.rangesFallback.length = 0;
+        r.syncScratch.length = 0;   // 释放旧笔画引用（容量由引擎保留）
         r.lastUploadBytes = 0;
         r.lastDelta = 'none';
         r.diverged = false;
@@ -1488,6 +1617,8 @@ export function create_wgpu_renderer(canvas, options = {}) {
             visibleSections: r.visibleSections,
             culledSections: r.culledSections,
             ranges: r.ranges.length,
+            rangePool: r.rangePool.length,     // 区间对象池（稳态不随帧增长 = 无每帧分配）
+            syncScratch: r.syncScratch.length,  // 快照过滤暂存（= 最近同步的笔画数，不累积）
             vertices: r.used.vertices,
             indices: r.used.indices,
             capacityVertices: r.cap.vertices,

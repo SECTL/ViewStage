@@ -250,17 +250,42 @@ export const VIEW_SPACE_SCREEN = 'screen';
 const PREVIEW_Z_INDEX = '4';
 
 /**
+ * 包络盒外扩余量（px）。成本模型（4K 实测见 4k-baseline.md）：
+ *  - present 成本 ∝ 呈现面积（≈0.7ns/px）→ 呈现盒保持紧凑，增长只是改交换链尺寸；
+ *  - erase 的包络盒增长要整表重建历史（h200 累积 ≈2–5ms）→ 重放时把历史铺进一个
+ *    更大的「历史矩形」（见 ERASE_HISTORY_PAD_*），后续增长落在其中就零重建。
+ */
+const DRAW_PAD_MIN = 16;
+const DRAW_PAD_RATIO = 0.25;
+/**
+ * erase 重放时历史矩形的外扩：一次重建 ≈ 数百 px 见方的呈现成本，故一次铺大。
+ * 呈现窗口仍只覆盖笔画包络盒（历史矩形只影响离屏绘制范围与重建判定）。
+ */
+const ERASE_HISTORY_PAD_MIN = 512;
+const ERASE_HISTORY_PAD_RATIO = 0.5;
+
+
+/**
  * 创建实时预览 stage（WebGPU 接管时「进行中的一笔」的增量预览表面）。
  *
  * 语义（与 Canvas2D overlay 预览一一对应）：
- *  - begin(strokes)：一条笔画开始时调用。自建画布并**重建批注层核心**——
- *    离屏累积纹理随之重置（首帧 clear），把当前历史全量合成进去；于是
- *    「历史 + 预览笔同帧合成」，擦除预览的 destination-out 也有历史像素可擦。
+ *  - begin(strokes)：一条笔画开始时调用。**只做状态记录**（历史、视图解析、
+ *    复位标记）——不建画布、不建/复位核心、不渲染、不提交，画布保持隐藏。
+ *    首段到达（或 end 的末段）才真正建立/使用表面：4K 下 begin 曾是整屏
+ *    present（≈5.6ms）+ 历史累积的大头，懒化后这些成本只在需要时支付。
  *  - submit_segments(items)：一次 flush 的增量段（已含笔效宽度）作为一条
  *    普通 stroke 追加提交（draw/erase 分组与全量路径一致），离屏 load 保留
  *    既有内容——与 overlay 逐段累积同一模型，绝不重绘已画部分。
+ *    首个增量段同时完成表面建立并把呈现子矩形收缩到笔画包络盒。
+ *  - draw 笔画不铺历史：source-over 可结合，浏览器把「透明画布上的笔画」合成
+ *    到主表面上与「先铺历史再画笔画」逐像素等价（预乘语义 S over H ==
+ *    (S over ∅) over H）。预览表面只画自己，省掉一次历史累积。
+ *  - erase 笔画需要历史像素做 destination-out：首个增量段先按包络盒铺历史
+ *    （scissor = 呈现子矩形），再提交该段；包络盒后续增长时整表复位 →
+ *    重建「历史 + 已提交段」→ 新包络盒（同一 pass，像素序列与原分段提交
+ *    等价；EWG 无「只补画新露出的历史带」的接口，重建是唯一正确路径）。
  *  - end(tail)：一条笔画结束。先补末段收尾（与 overlay tail 同构的 3 段
- *    节点），再销毁预览表面；该笔此后只由主路径全量渲染——**预览表面与
+ *    节点），再复位预览表面；该笔此后只由主路径全量渲染——**预览表面与
  *    主批注表面物理隔离，结构上不存在双绘**。
  *  - 核心创建/初始化/渲染失败：本会话 sticky 置为不可用并回调 onInactive
  *    （调用方回退 Canvas2D overlay 并回放已提交段），绝不与 overlay 同绘。
@@ -291,10 +316,10 @@ export function create_preview_stage(options = {}) {
     } = options;
     const canvasSpace = space === VIEW_SPACE_CANVAS;
 
-    let canvas = null;      // 预览画布（整条会话复用；核心按笔画重建）
-    let layer = null;       // 当前批注层（每条笔画 begin 时重建 → 离屏表面重置）
+    let canvas = null;      // 预览画布（整条会话复用；核心跨笔复用）
+    let layer = null;       // 当前批注层（首次真正渲染时创建；跨笔复用核心）
     let chain = Promise.resolve();  // 串行化异步提交，保证次序
-    let activeFlag = false; // 表面已就绪且正在承载预览
+    let activeFlag = false; // 本条笔画会话进行中（begin 置真、end 置假）
     let unavailable = false; // 本会话不再尝试（sticky：WebGPU 预览不可用）
     let destroyed = false;
     let view = null;        // begin 时解析的视图（整笔固定：与主表面同基准）
@@ -302,7 +327,13 @@ export function create_preview_stage(options = {}) {
     // 本笔包络盒（画布坐标 CSS px，向 4px 网格外扩）：画布元素与交换链只覆盖它，
     // 合成面积随笔画而不是整屏增长（离屏表面仍是整幅画布）。
     let strokeRect = null;
-    const stats = { begins: 0, submits: 0, strokes: 0, segments: 0, failures: 0, submitsOk: 0, presentsShrunk: 0 };
+    // ---- 延迟建立的表面状态（begin 只记录，首段/末段才触达 GPU） ----
+    let surfaceReady = false;    // 本笔是否已建立/使用过表面（复位标记）
+    let strokeKind = null;       // 本笔类型（'draw' | 'erase'），由首段决定
+    let pendingHistory = [];     // begin 记录的已提交历史（erase 铺底/增长重放用）
+    let replayStrokes = [];      // erase：已提交的段笔画（包络盒增长时整表重放）
+    let historyPx = null;        // erase：历史已铺过的物理矩形（增长落在其内 → 零重建）
+    const stats = { begins: 0, submits: 0, strokes: 0, segments: 0, failures: 0, submitsOk: 0, presentsShrunk: 0, replays: 0 };
 
     function _log(level, message, extra) {
         const fn = logger && typeof logger[level] === 'function'
@@ -438,10 +469,14 @@ export function create_preview_stage(options = {}) {
 
     /**
      * 合并包络盒并向外对齐到 4px 网格（dpr 是 0.25 的倍数 → 物理像素恒为整数，
-     * 子矩形合成与整幅表面共用同一像素网格）。超出当前盒时额外留 25% 余量，
-     * 减少同一笔内的反复扩盒（每次扩盒都会重建交换链）。
+     * 子矩形合成与整幅表面共用同一像素网格）。超出当前盒时按调用方给的余量
+     * 外扩，减少同一笔内的反复扩盒（每次扩盒都会重设交换链）。
+     * @param {{x,y,x2,y2}|null} cur
+     * @param {{x,y,x2,y2}|null} add
+     * @param {number} [padMin] - 最小外扩（px）
+     * @param {number} [padRatio] - 按当前盒尺寸的外扩比例
      */
-    function _merge_rect(cur, add) {
+    function _merge_rect(cur, add, padMin = 16, padRatio = 0.25) {
         if (!add) return cur;
         const ax = Math.floor(add.x / 4) * 4;
         const ay = Math.floor(add.y / 4) * 4;
@@ -450,8 +485,8 @@ export function create_preview_stage(options = {}) {
         if (!cur) return { x: ax, y: ay, x2: ax2, y2: ay2 };
         let { x, y, x2, y2 } = cur;
         if (ax < x || ay < y || ax2 > x2 || ay2 > y2) {
-            const padX = Math.max(16, Math.round((x2 - x) * 0.25));
-            const padY = Math.max(16, Math.round((y2 - y) * 0.25));
+            const padX = Math.max(padMin, Math.round((x2 - x) * padRatio));
+            const padY = Math.max(padMin, Math.round((y2 - y) * padRatio));
             x = Math.min(x, ax) - padX;
             y = Math.min(y, ay) - padY;
             x2 = Math.max(x2, ax2) + padX;
@@ -460,36 +495,88 @@ export function create_preview_stage(options = {}) {
         return { x, y, x2, y2 };
     }
 
-    /** 把当前包络盒应用到画布元素定位与交换链子矩形（裁剪到画布范围） */
-    function _apply_present_rect() {
-        if (!strokeRect || !view || !layer) return;
+    /**
+     * 包络盒的归一化几何：CSS 盒（画布坐标，裁剪到画布范围）与交换链用的物理
+     * 像素矩形（相对离屏表面）。首次铺底的 scissor 即此矩形；增长重放时历史
+     * 矩形会在此基础上外扩（呈现窗口始终是这里返回的紧凑矩形）。
+     * @returns {{css:{x,y,w,h}, px:{x,y,w,h}}|null}
+     */
+    function _present_geometry() {
+        if (!strokeRect || !view) return null;
         const w = view.w, h = view.h;
         const x = Math.max(0, Math.min(w - 1, strokeRect.x));
         const y = Math.max(0, Math.min(h - 1, strokeRect.y));
         const x2 = Math.max(x + 1, Math.min(w, strokeRect.x2));
         const y2 = Math.max(y + 1, Math.min(h, strokeRect.y2));
         const dpr = view.dpr;
-        canvas.style.left = x + 'px';
-        canvas.style.top = y + 'px';
-        canvas.style.width = (x2 - x) + 'px';
-        canvas.style.height = (y2 - y) + 'px';
-        const applied = layer.set_present_rect({
-            x: Math.round(x * dpr),
-            y: Math.round(y * dpr),
-            w: Math.round((x2 - x) * dpr),
-            h: Math.round((y2 - y) * dpr),
-        });
-        if (applied) stats.presentsShrunk += 1;
+        return {
+            css: { x, y, w: x2 - x, h: y2 - y },
+            px: {
+                x: Math.round(x * dpr),
+                y: Math.round(y * dpr),
+                w: Math.round((x2 - x) * dpr),
+                h: Math.round((y2 - y) * dpr),
+            },
+        };
     }
 
-    /** 追加段后更新包络盒；变化时应用（无变化零开销） */
+    /** 把当前包络盒应用到画布元素定位与交换链子矩形（裁剪到画布范围） */
+    function _apply_present_rect() {
+        if (!layer) return null;
+        const g = _present_geometry();
+        if (!g) return null;
+        canvas.style.left = g.css.x + 'px';
+        canvas.style.top = g.css.y + 'px';
+        canvas.style.width = g.css.w + 'px';
+        canvas.style.height = g.css.h + 'px';
+        const applied = layer.set_present_rect(g.px);
+        if (applied) stats.presentsShrunk += 1;
+        return g.px;
+    }
+
+    /**
+     * 追加段后更新包络盒（不触达 GPU）。
+     * @returns {boolean} 包络盒是否变化（变化时调用方负责应用/重建）
+     */
     function _track_rect(items) {
-        const merged = _merge_rect(strokeRect, _segments_rect(items));
-        if (!merged) return;
+        const merged = _merge_rect(strokeRect, _segments_rect(items), DRAW_PAD_MIN, DRAW_PAD_RATIO);
+        if (!merged) return false;
         if (strokeRect && merged.x === strokeRect.x && merged.y === strokeRect.y
-            && merged.x2 === strokeRect.x2 && merged.y2 === strokeRect.y2) return;
+            && merged.x2 === strokeRect.x2 && merged.y2 === strokeRect.y2) return false;
         strokeRect = merged;
-        _apply_present_rect();
+        return true;
+    }
+
+    /** 交换链/离屏表面的物理像素尺寸（与渲染器 surfacePixelSize 同口径） */
+    function _surface_px() {
+        const dpr = (view && view.dpr) || 1;
+        return [
+            Math.max(1, Math.ceil(((view && view.w) || 1) * dpr)),
+            Math.max(1, Math.ceil(((view && view.h) || 1) * dpr)),
+        ];
+    }
+
+    /** 整幅表面的物理矩形（呈现矩形归一化为 null = 整屏时使用） */
+    function _full_rect() {
+        const [sw, sh] = _surface_px();
+        return { x: 0, y: 0, w: sw, h: sh };
+    }
+
+    /** 物理矩形 a 是否完整包含 b（null 一律不包含） */
+    function _contains(a, b) {
+        if (!a || !b) return false;
+        return b.x >= a.x && b.y >= a.y
+            && b.x + b.w <= a.x + a.w && b.y + b.h <= a.y + a.h;
+    }
+
+    /** 向外扩 pad 并夹取到表面范围（erase 历史矩形的摊销外扩） */
+    function _pad_rect(rect, pad) {
+        const [sw, sh] = _surface_px();
+        const x = Math.max(0, rect.x - pad);
+        const y = Math.max(0, rect.y - pad);
+        const x2 = Math.min(sw, rect.x + rect.w + pad);
+        const y2 = Math.min(sh, rect.y + rect.h + pad);
+        return { x, y, w: x2 - x, h: y2 - y };
     }
 
     /** 段表 → 一条普通 stroke（storedWidths 逐段宽度与实时预览一致，提交后复用同一份真值） */
@@ -518,71 +605,125 @@ export function create_preview_stage(options = {}) {
             return false;
         }
         stats.strokes += 1;
+        if (strokeKind === 'erase') replayStrokes.push(stroke);
         return true;
     }
 
     /**
-     * 一条笔画开始：自建表面（必要时）并重置核心，把当前历史全量合成进去。
+     * 首次真正渲染前建立表面（懒化：begin 不再支付这笔成本）：
+     * 画布入容器 → 复用核心（复位离屏/驻留表，保留 device/管线/缓冲容量）→
+     * 按冻结视图设尺寸 → **先**应用呈现子矩形（首帧即子矩形，不再整屏 present）。
+     * erase 笔画在此按包络盒铺历史（scissor = 呈现子矩形），draw 不铺历史。
+     */
+    async function _ensure_surface() {
+        ensure_canvas();
+        reset_layer();
+        layer.resize(view.w, view.h, view.dpr);
+        surfaceReady = true;
+        const px = _apply_present_rect();
+        if (strokeKind === 'erase' && pendingHistory.length > 0) {
+            const ok = await layer.render_document(pendingHistory, {
+                ...render_options(view),
+                // 历史只铺进包络盒（物理像素、相对离屏表面）：盒外内容永远不会被呈现
+                scissor: px,
+            });
+            if (!ok) throw new Error('document 渲染失败');
+            historyPx = px || _full_rect();
+        }
+    }
+
+    /**
+     * erase 的包络盒增长：整表重建「历史 + 已提交段」到给定 scissor。
+     * 已提交段并入同一次 render_document（一次 pass + 一次呈现）：与逐段重放
+     * 的像素序列等价（同一混合公式、同一绘制次序），但省掉 N 次 present。
+     * 历史为空时无可见对象可擦，直接跳过（下一次提交在新盒内仍是空表面）。
+     * @param {{x,y,w,h}} scissor - 历史矩形（物理像素，通常比呈现盒大一圈以摊销重建）
+     */
+    async function _replay_erase(scissor) {
+        if (pendingHistory.length === 0) return;
+        const table = replayStrokes.length > 0 ? pendingHistory.concat(replayStrokes) : pendingHistory;
+        const ok = await layer.render_document(table, {
+            ...render_options(view),
+            scissor,
+        });
+        if (!ok) throw new Error('document 重放失败');
+        stats.replays += 1;
+    }
+
+    /**
+     * 提交一批增量段（在链尾执行）：
+     *  - 首批：建表面（首帧即子矩形）+ erase 铺历史，再提交；
+     *  - 后续：包络盒增长时扩展呈现矩形。draw 到此为止；erase 若超出「历史已铺
+     *    矩形」才整表重建（重放时把历史矩形按 ERASE_HISTORY_PAD_* 外扩摊销后续
+     *    增长，呈现窗口仍收回紧凑包络盒）。
+     */
+    async function _submit_batch(list) {
+        if (!surfaceReady) {
+            strokeKind = list[0] && list[0].type === 'erase' ? 'erase' : 'draw';
+            _track_rect(list);          // 首帧包络盒（应用在第一次渲染之前）
+            await _ensure_surface();
+        } else if (_track_rect(list)) {
+            const px = _apply_present_rect();   // 交换链扩展到新包络盒
+            if (strokeKind === 'erase' && !_contains(historyPx, px)) {
+                const base = px || _full_rect();
+                const pad = Math.max(ERASE_HISTORY_PAD_MIN,
+                    Math.round(Math.max(base.w, base.h) * ERASE_HISTORY_PAD_RATIO));
+                historyPx = _pad_rect(base, pad);
+                await _replay_erase(historyPx);
+            }
+        }
+        const ok = await submit_now(list);
+        if (ok) _show();
+        return ok;
+    }
+
+    /**
+     * 一条笔画开始：**只记录状态**（历史 / 视图解析 / 复位标记）并置会话进行中。
+     * 不建画布、不建/复位核心、不渲染、不提交；画布保持隐藏，首段或末段才
+     * 真正建立/使用表面（4K 下 begin 的整屏 present 与历史累积由此消失）。
      * @param {Array<Object>} [strokes] - 历史笔画（committed 提交序列）
-     * @returns {Promise<boolean>} true=预览表面就绪
+     * @returns {Promise<boolean>} true=已记录（表面尚未建立）
      */
     async function begin(strokes = []) {
         if (destroyed || unavailable) return false;
         stats.begins += 1;
         chain = chain.then(async () => {
-            try {
-                const el = ensure_canvas();
-                // 新一笔从整幅表面开始（上一笔的子矩形作废；resize 会按它重设交换链）
-                if (layer && typeof layer.set_present_rect === 'function') layer.set_present_rect(null);
-                reset_layer();
-                const v = resolve_view();
-                view = v;
-                strokeRect = null;
-                layer.resize(v.w, v.h, v.dpr);
-                el.style.left = '0px';
-                el.style.top = '0px';
-                el.style.width = v.w + 'px';
-                el.style.height = v.h + 'px';
-                const list = Array.isArray(strokes) ? strokes : [];
-                const opts = render_options(v);
-                // 文档级一次铺底：单 pass + 单次合成（旧路径逐 run 渲染 = 每 run 一次
-                // 全屏合成，历史里 draw/erase 交错越多越贵）；顺序语义由驻留管线保持。
-                // 空历史不提交：离屏留待增量首帧 clear（与旧行为一致）。
-                if (list.length > 0) {
-                    const ok = await layer.render_document(list, opts);
-                    if (!ok) throw new Error('document 渲染失败');
-                }
-                activeFlag = true;
-                _show();
-                return true;
-            } catch (err) {
-                deactivate(err && err.message ? err.message : String(err));
-                return false;
-            }
+            if (destroyed || unavailable) return false;
+            pendingHistory = Array.isArray(strokes) ? strokes.slice() : [];
+            view = resolve_view();      // 视图整笔冻结（后续提交一律用它）
+            strokeRect = null;
+            strokeKind = null;
+            surfaceReady = false;       // 复位标记：首批提交时 reset_layer()
+            replayStrokes.length = 0;
+            historyPx = null;
+            lastSubmit = null;
+            activeFlag = true;
+            _hide();                    // 首次真正呈现之前画布保持隐藏
+            return true;
         }).catch(() => false);
         return chain;
     }
 
     /**
      * 追加一次 flush 的增量段（一条普通 stroke；draw/erase 分组与全量路径一致）。
+     * 首个增量段才建立/使用表面并把呈现子矩形收缩到笔画包络盒。
      * @param {Array<{type:string,fromX:number,fromY:number,toX:number,toY:number,color:string,lineWidth:number}>} items
      * @returns {Promise<boolean>} true=已提交；false=未激活/已失败（已触发回退）
      */
     async function submit_segments(items = []) {
-        if (destroyed || unavailable || !activeFlag || !layer) return false;
+        if (destroyed || unavailable || !activeFlag) return false;
         const list = Array.isArray(items) ? items : [];
         if (list.length === 0) return true;
         stats.submits += 1;
         stats.segments += list.length;
         chain = chain.then(async () => {
-            if (destroyed || unavailable || !activeFlag || !layer) return false;
+            if (destroyed || unavailable || !activeFlag) return false;
             try {
-                _track_rect(list);   // 交换链收缩到本笔包络盒（合成面积 ∝ 笔画，不是整屏）
-                const ok = await submit_now(list);
+                const ok = await _submit_batch(list);
                 if (ok) stats.submitsOk += 1;
                 return ok;
             } catch (err) {
-                deactivate(err && err.message ? err.message : String(err));
+                if (!unavailable) deactivate(err && err.message ? err.message : String(err));
                 return false;
             }
         }).catch(() => false);
@@ -590,8 +731,9 @@ export function create_preview_stage(options = {}) {
     }
 
     /**
-     * 一条笔画结束：补末段收尾（与 overlay tail 同构的 3 段节点），随后销毁
+     * 一条笔画结束：补末段收尾（与 overlay tail 同构的 3 段节点），随后复位
      * 预览表面。销毁后本会话不残留预览像素——提交后的全量渲染只在主表面进行。
+     * 若本笔从未有过增量段，末段是首次真正渲染（同样建表面、首帧即子矩形）。
      * @param {Array<Object>} [tail] - 末段收尾段表（空 = 无收尾）
      * @returns {Promise<boolean>}
      */
@@ -599,20 +741,21 @@ export function create_preview_stage(options = {}) {
         if (destroyed) return false;
         const tailItems = Array.isArray(tail) ? tail : [];
         chain = chain.then(async () => {
-            if (destroyed || unavailable || !activeFlag || !layer) return false;
+            if (destroyed || unavailable || !activeFlag) return false;
             try {
-                if (tailItems.length > 0) {
-                    _track_rect(tailItems);
-                    await submit_now(tailItems);
-                }
+                if (tailItems.length > 0) await _submit_batch(tailItems);
             } catch (err) {
                 _log('warn', '[preview-stage] 末段收尾失败：', err);
+                if (!unavailable) deactivate(err && err.message ? err.message : String(err));
             }
             activeFlag = false;
             _hide();
-            // 保留核心与 device（下一笔 begin 复用；离屏内容由 reset 清空后再合成历史），
+            // 保留核心与 device（下一笔 begin 复用；离屏内容由 reset 清空后再铺底），
             // 只复位表面：预览像素不残留，且不逐笔重复编译管线。
             try { if (layer) layer.reset(); } catch { /* 设备可能已失效 */ }
+            pendingHistory = [];
+            replayStrokes.length = 0;
+            historyPx = null;
             return true;
         }).catch(() => false);
         return chain;
@@ -646,7 +789,7 @@ export function create_preview_stage(options = {}) {
         backend: 'preview-stage',
         /** 无副作用探测（不创建资源） */
         get available() { return is_available(); },
-        /** 表面是否正在承载预览 */
+        /** 本笔预览会话是否进行中（begin 置真、end 置假；表面可能尚未建立） */
         get active() { return activeFlag && !destroyed; },
         /** 是否已 sticky 不可用（本会话不再尝试） */
         get unavailable() { return unavailable; },

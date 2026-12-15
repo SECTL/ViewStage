@@ -89,6 +89,37 @@ function capturePasses(fake) {
     return records;
 }
 
+/** fake 日志中某类事件的次数（可选按 label 过滤，例如 createTexture 的纹理名） */
+function countLog(fake, kind, label) {
+    return fake.log.filter((e) => e[0] === kind && (label === undefined || e[1] === label)).length;
+}
+
+/** 离屏纹理的当前实例（按 label 过滤） */
+function offscreenTextures(fake) {
+    return fake.device.textures.filter((t) => t.label === 'wgpu-annotation-offscreen');
+}
+
+/** fake 读回增强：copyTextureToBuffer + MAP_READ buffer 的 map 三件套 */
+function installReadbackSupport(fake) {
+    const originalCreateBuffer = fake.device.createBuffer.bind(fake.device);
+    fake.device.createBuffer = (desc) => {
+        const buf = originalCreateBuffer(desc);
+        if (desc.usage & 1) { // GPUBufferUsage.MAP_READ
+            buf.__readbackData = new Uint8Array(desc.size);
+            buf.mapAsync = async () => {};
+            buf.getMappedRange = () => buf.__readbackData.buffer;
+            buf.unmap = () => { buf.__readbackData = null; };
+        }
+        return buf;
+    };
+    const originalEncoder = fake.device.createCommandEncoder.bind(fake.device);
+    fake.device.createCommandEncoder = (desc) => {
+        const enc = originalEncoder(desc);
+        enc.copyTextureToBuffer = () => {};
+        return enc;
+    };
+}
+
 const view = { canvasX: 0, canvasY: 0, scale: 1 };
 
 describe('驻留式文档管线 — 增量上传与快照 LCP', () => {
@@ -330,5 +361,150 @@ describe('驻留式文档管线 — 绘制期剔除与区间合并', () => {
         assert.equal(st.ranges, 1, '退化后按类型合并为单区间');
         const drawCalls = passes[0].draws.filter((d) => d.type === 'drawIndexed');
         assert.equal(drawCalls.length, 1);
+    });
+});
+
+describe('表面复位（reset_surface）— 跨复位复用离屏纹理与合成 bind group', () => {
+    test('同尺寸复位：不销毁/不重建纹理与 bind group，再次渲染首帧 clear', async () => {
+        const { fake, renderer } = setup();
+        const passes = capturePasses(fake);
+        await renderer.render_document([line(10)], view);
+        const textures = countLog(fake, 'createTexture', 'wgpu-annotation-offscreen');
+        const binds = countLog(fake, 'createBindGroup');
+        const destroys = countLog(fake, 'destroyTexture');
+        assert.equal(textures, 1);
+
+        renderer.reset_surface();
+        assert.equal(countLog(fake, 'destroyTexture'), destroys, '复位不得销毁离屏纹理');
+        assert.equal(offscreenTextures(fake).length, 1);
+
+        passes.length = 0;
+        await renderer.render_document([line(10)], view);
+        assert.equal(countLog(fake, 'createTexture', 'wgpu-annotation-offscreen'), textures,
+            '同尺寸复位后不得重新分配离屏纹理');
+        assert.equal(countLog(fake, 'createBindGroup'), binds, '合成 bind group 不得重建');
+        assert.equal(passes[0].loadOp, 'clear', '复用纹理的首帧必须 clear 清空');
+    });
+
+    test('尺寸变化才重建：resize 后下一次渲染新建离屏纹理（旧纹理销毁）', async () => {
+        const { fake, renderer } = setup();
+        const passes = capturePasses(fake);
+        await renderer.render_document([line(10)], view);
+        const destroys = countLog(fake, 'destroyTexture');
+
+        renderer.resize(400, 200, 1);
+        passes.length = 0;
+        await renderer.render_document([line(10)], view);
+        assert.equal(countLog(fake, 'createTexture', 'wgpu-annotation-offscreen'), 2, '按新尺寸重建');
+        assert.equal(countLog(fake, 'destroyTexture'), destroys + 1, '旧纹理被销毁');
+        const offscreens = offscreenTextures(fake);
+        assert.deepEqual(Array.from(offscreens[1].size), [400, 200]);
+        assert.equal(passes[0].loadOp, 'clear');
+    });
+
+    test('尺寸已变化时复位：立即丢弃旧表面，下次渲染按新尺寸重建', async () => {
+        const { fake, renderer } = setup();
+        await renderer.render_document([line(10)], view);
+        renderer.resize(400, 200, 1);
+        const destroys = countLog(fake, 'destroyTexture');
+        renderer.reset_surface();
+        assert.equal(countLog(fake, 'destroyTexture'), destroys + 1, '尺寸不匹配 → 复位丢弃旧纹理');
+        await renderer.render_document([line(10)], view);
+        const offscreens = offscreenTextures(fake);
+        assert.equal(offscreens.length, 2);
+        assert.deepEqual(Array.from(offscreens[1].size), [400, 200]);
+    });
+
+    test('复位后未渲染即读回：先 clear 复用纹理（不得读回上一笔的像素）', async () => {
+        const { fake, renderer } = setup();
+        installReadbackSupport(fake);
+        await renderer.render_document([line(10)], view);
+        renderer.reset_surface();
+        const passes = capturePasses(fake);
+        const result = await renderer.readback_pixels();
+        assert.ok(result, '读回成功');
+        assert.equal(passes[0].loadOp, 'clear', '先清空');
+        assert.equal(passes[0].draws.length, 0, '清空 pass 不画任何内容');
+    });
+});
+
+describe('整表帧显式裁剪（renderOptions.scissor，物理像素）', () => {
+    test('首帧与整表重建帧都应用 scissor；合成 pass 不裁剪', async () => {
+        const { fake, renderer } = setup();
+        const passes = capturePasses(fake);
+        const scissor = { x: 10, y: 5, w: 50, h: 40 };
+
+        await renderer.render_document([line(10)], { ...view, scissor });
+        assert.deepEqual(passes[0].scissors, [scissor], '首帧（整表）应用');
+        assert.deepEqual(passes[1].scissors, [], '只裁剪累积 pass');
+
+        passes.length = 0;
+        await renderer.render_document([line(12)], { ...view, scissor });   // 整表重建
+        assert.equal(passes[0].loadOp, 'clear');
+        assert.deepEqual(passes[0].scissors, [scissor], '整表重建帧同样应用');
+    });
+
+    test('越界矩形夹取到表面范围（200×100）', async () => {
+        const { fake, renderer } = setup();
+        const passes = capturePasses(fake);
+        await renderer.render_document([line(10)], { ...view, scissor: { x: 150, y: 80, w: 500, h: 500 } });
+        assert.deepEqual(passes[0].scissors, [{ x: 150, y: 80, w: 50, h: 20 }]);
+    });
+
+    test('负坐标夹取到 0、小数向外取整到整像素', async () => {
+        const { fake, renderer } = setup();
+        const passes = capturePasses(fake);
+        await renderer.render_document([line(10)], { ...view, scissor: { x: -10.5, y: -3, w: 40.2, h: 20.7 } });
+        // x0=0, y0=0；x1=ceil(-10.5+40.2)=ceil(29.7)=30；y1=ceil(-3+20.7)=ceil(17.7)=18
+        assert.deepEqual(passes[0].scissors, [{ x: 0, y: 0, w: 30, h: 18 }]);
+    });
+
+    test('退化矩形不生效：越界 / 零面积 / 非有限 / 缺失', async () => {
+        const cases = [
+            { x: 300, y: 300, w: 10, h: 10 },   // 完全在表面外
+            { x: 10, y: 10, w: 0, h: 10 },      // 零宽
+            { x: 10, y: 10, w: 10, h: -5 },     // 负高
+            { x: NaN, y: 10, w: 10, h: 10 },    // 非有限
+            null,
+            undefined,
+        ];
+        for (const scissor of cases) {
+            const { fake, renderer } = setup();
+            const passes = capturePasses(fake);
+            await renderer.render_document([line(10)], { ...view, scissor });
+            assert.deepEqual(passes[0].scissors, [], `不应设置 scissor: ${JSON.stringify(scissor)}`);
+        }
+    });
+});
+
+describe('区间 / 暂存复用 — 不随历史增长的每帧分配', () => {
+    /** draw/erase 交错（y 控制在画布内）→ 区间不合并（池峰值 = 文档规模） */
+    const mixed = (n) => Array.from({ length: n }, (_, k) => (k % 2 ? erase(4, 0, k * 2) : line(6, 0, k * 2)));
+
+    test('反复整表重建：区间对象池只增到峰值，不随帧数增长', async () => {
+        const { renderer } = setup();
+        await renderer.render_document(mixed(8), view);
+        const pool = renderer.document_stats().rangePool;
+        assert.equal(pool, 8, '8 个交错区间 → 8 个池对象');
+        for (let i = 0; i < 5; i++) {
+            await renderer.render_document(mixed(8), view);   // 同规模整表重建
+            assert.equal(renderer.document_stats().rangePool, pool, `第 ${i + 1} 帧不得新增池对象`);
+        }
+        await renderer.render_document(mixed(40), view);
+        const big = renderer.document_stats().rangePool;
+        assert.equal(big, 40, '更大文档 → 池增长到新峰值');
+        await renderer.render_document(mixed(40), view);
+        assert.equal(renderer.document_stats().rangePool, big, '峰值之后不再增长');
+    });
+
+    test('快照暂存不累积：长度 = 最近一次同步的笔画数', async () => {
+        const { renderer } = setup();
+        const build = (n) => Array.from({ length: n }, (_, k) => line(4, 0, k));
+        await renderer.render_document(build(12), view);
+        assert.equal(renderer.document_stats().syncScratch, 12);
+        await renderer.render_document(build(12), view);   // 幂等帧：先清空再填
+        assert.equal(renderer.document_stats().syncScratch, 12, '不得累积为 24');
+        await renderer.render_document(build(5), view);    // 截断
+        assert.equal(renderer.document_stats().syncScratch, 5, '缩回最新长度');
     });
 });
