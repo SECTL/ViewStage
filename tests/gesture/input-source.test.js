@@ -219,6 +219,70 @@ describe('InputSource — 位置 API', () => {
     });
 });
 
+describe('InputSource — activeVersion 指针集合版本号（供 pinch 指针过滤缓存失效）', () => {
+    test('增删指针时版本号递增，位置更新不算', () => {
+        const el = createFakeElement();
+        const input = new InputSource(el);
+        input.attach();
+        assert.equal(input.activeVersion, 0);
+        el.fire('pointerdown', pointerEvent({ pointerId: 1, clientX: 0, clientY: 0 }));
+        const v1 = input.activeVersion;
+        assert.ok(v1 > 0, 'down 后版本递增');
+        el.fire('pointermove', pointerEvent({ pointerId: 1, clientX: 30, clientY: 40 }));
+        assert.equal(input.activeVersion, v1, 'move（仅位置变化）不递增');
+        el.fire('pointerdown', pointerEvent({ pointerId: 2, clientX: 100, clientY: 0 }));
+        assert.equal(input.activeVersion, v1 + 1, '第二指 down 递增');
+        el.fire('pointerup', pointerEvent({ pointerId: 1 }));
+        assert.equal(input.activeVersion, v1 + 2, 'up 递增');
+        el.fire('pointercancel', pointerEvent({ pointerId: 2 }));
+        assert.equal(input.activeVersion, v1 + 3, 'cancel 递增');
+    });
+
+    test('activeEvents 版本不变时复用同一缓存数组', () => {
+        const el = createFakeElement();
+        const input = new InputSource(el);
+        input.attach();
+        el.fire('pointerdown', pointerEvent({ pointerId: 1, clientX: 10, clientY: 20 }));
+        el.fire('pointerdown', pointerEvent({ pointerId: 2, clientX: 30, clientY: 40 }));
+        const a = input.activeEvents;
+        assert.equal(input.activeEvents, a, '版本不变：同一数组引用');
+        assert.deepEqual(a.map(e => e.id), [1, 2]);
+        // 位置更新后缓存内容仍是最新（事件对象被就地改写）
+        el.fire('pointermove', pointerEvent({ pointerId: 1, clientX: 11, clientY: 21 }));
+        assert.equal(input.activeEvents, a);
+        assert.deepEqual(a[0].position, { x: 11, y: 21 });
+        // 增删后才重建
+        el.fire('pointerup', pointerEvent({ pointerId: 1 }));
+        assert.deepEqual(input.activeEvents.map(e => e.id), [2]);
+    });
+
+    test('detach 清空后版本号递增且 activeEvents 为空', () => {
+        const el = createFakeElement();
+        const input = new InputSource(el);
+        input.attach();
+        el.fire('pointerdown', pointerEvent({ pointerId: 1 }));
+        el.fire('pointerdown', pointerEvent({ pointerId: 2 }));
+        const v = input.activeVersion;
+        input.detach();
+        assert.equal(input.activeVersion, v + 1);
+        assert.deepEqual(input.activeEvents, []);
+    });
+
+    test('getActivePositionsRelative 复用预分配缓存数组', () => {
+        const el = createFakeElement();
+        const input = new InputSource(el);
+        input.attach();
+        el.fire('pointerdown', pointerEvent({ pointerId: 1, clientX: 150, clientY: 100 }));
+        const a = input.getActivePositionsRelative(el);
+        el.fire('pointerdown', pointerEvent({ pointerId: 2, clientX: 250, clientY: 150 }));
+        const b = input.getActivePositionsRelative(el);
+        assert.equal(a, b, '同一缓存数组实例');
+        assert.deepEqual(b, [{ x: 50, y: 50 }, { x: 150, y: 100 }]);
+        el.fire('pointerup', pointerEvent({ pointerId: 1 }));
+        assert.deepEqual(input.getActivePositionsRelative(el), [{ x: 150, y: 100 }]);
+    });
+});
+
 describe('InputSource — 按钮分类', () => {
     const cases = [
         [{ button: 0, buttons: 1 }, DeviceButton.Left],

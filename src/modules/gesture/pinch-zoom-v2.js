@@ -26,11 +26,30 @@ export class PinchZoomSourceV2 {
      * @param {object} [options]
      * @param {object} [options.toleranceSet] - 容差配置，默认 TOLERANCE.PINCH
      * @note V2 不在模块内钳制缩放边界（由 ZoomWallDamper 在消费侧统一处理），
-     *       minScale/maxScale 入参仅作占位、不再存储（原字段为死代码，已移除）
+     *       minScale/maxScale 入参仅作占位、不再存储（原字段为死代码，已移除；
+     *       与 ViewPDF 同期版本保持一致：该处字段在 PDF 侧也从未被读取）
      */
     constructor(inputSource, options = {}) {
         this._input = inputSource;
         this._toleranceSet = options.toleranceSet || TOLERANCE.PINCH;
+        // 发射死区可配：批注模式放大，防止手指轻微移动/扶屏误触发缩放
+        this._emitDeadBandRatio = EMIT_DEAD_BAND_RATIO;
+        this._emitDeadBandMidSq = EMIT_DEAD_BAND_MID_SQ;
+
+        // 缩放启动距离（px）：批注模式下间距变化未达该值前只发射平移。
+        // _scaleArmed 一旦置真在本轮 pinch 内保持，避免在阈值附近来回抖。
+        this._scaleArmDistance = 0;
+        this._scaleArmed = false;
+
+        // 多指过滤 / 起手拦截（由消费者注入）：
+        // - _pointerFilter(id)：返回 false 的指针不参与 pinch 配对（被忽略的误触手指）
+        // - blockStart()：返回 true 时不启动 pinch（批注进行中超过 100ms 的误触）
+        this._pointerFilter = null;
+        this.blockStart = null;
+        this._eligibleCache = [];
+        // 过滤结果的缓存版本：与 InputSource.activeVersion 对齐，只有指针集合
+        // 增删（或过滤器本身变化）才重算，而不是每个 move 都全表过滤一遍
+        this._eligibleVersion = -1;
 
         this._isPinching = false;
         this._pinchIds = [];
@@ -70,6 +89,8 @@ export class PinchZoomSourceV2 {
         this._onInputDown = this._onInputDown.bind(this);
         this._onInputMove = this._onInputMove.bind(this);
         this._onInputUp = this._onInputUp.bind(this);
+        // rAF 回调只绑定一次：此前每帧新建箭头函数
+        this._boundEmitPinchFrame = this._emit_pinch_frame.bind(this);
 
         inputSource.on('inputDown', this._onInputDown);
         inputSource.on('inputMove', this._onInputMove);
@@ -93,6 +114,66 @@ export class PinchZoomSourceV2 {
         this._startDelayMs = Math.max(0, v);
     }
 
+    /** 切换容差集（批注模式用更大 touch 阈值；传 null 恢复默认 PINCH） */
+    setToleranceSet(set) {
+        this._toleranceSet = set || TOLERANCE.PINCH;
+    }
+
+    /**
+     * 设置发射死区（批注模式放大）：单帧距离比偏离 1 低于 ratio、
+     * 且中点位移低于 midPx 时视为触控噪声，不发射缩放 delta。
+     */
+    setDeadBand(ratio, midPx) {
+        this._emitDeadBandRatio = Math.max(0, ratio);
+        const m = Math.max(0, midPx);
+        this._emitDeadBandMidSq = m * m;
+    }
+
+    /** 恢复默认死区（移动模式：一移动手指就缩放） */
+    resetDeadBand() {
+        this._emitDeadBandRatio = EMIT_DEAD_BAND_RATIO;
+        this._emitDeadBandMidSq = EMIT_DEAD_BAND_MID_SQ;
+    }
+
+    /**
+     * 缩放启动距离（px）：两指间距相对初始值的变化未达该值前，缩小/放大比恒为 1，
+     * 只按中点平移；达到后从当前间距平滑开始缩放。0 表示不启用（移动模式）。
+     */
+    get scaleArmDistance() {
+        return this._scaleArmDistance;
+    }
+    set scaleArmDistance(v) {
+        this._scaleArmDistance = Math.max(0, v || 0);
+    }
+
+    /**
+     * 过滤参与 pinch 的指针：返回 false 的指针（被忽略的误触手指）不参与配对。
+     * 传 null 恢复「全部参与」。
+     */
+    setPointerFilter(fn) {
+        this._pointerFilter = typeof fn === 'function' ? fn : null;
+        this._eligibleVersion = -1;
+    }
+
+    /** 当前可参与 pinch 的活跃指针（无过滤时直接复用 InputSource 的缓存数组） */
+    _eligibleEvents() {
+        const events = this._input.activeEvents;
+        if (!this._pointerFilter) return events;
+        // 指针集合未变且过滤器未换：直接复用上次过滤结果
+        const version = this._input.activeVersion;
+        if (version !== undefined && version === this._eligibleVersion) {
+            return this._eligibleCache;
+        }
+        const out = this._eligibleCache;
+        let n = 0;
+        for (let i = 0; i < events.length; i++) {
+            if (this._pointerFilter(events[i].id)) out[n++] = events[i];
+        }
+        out.length = n;
+        this._eligibleVersion = version;
+        return out;
+    }
+
     destroy() {
         this._input.off('inputDown', this._onInputDown);
         this._input.off('inputMove', this._onInputMove);
@@ -101,6 +182,8 @@ export class PinchZoomSourceV2 {
         this._isPinching = false;
         this._isPending = false;
         this._pendingPinchIds = [];
+        this._pointerFilter = null;
+        this.blockStart = null;
     }
 
     _onInputDown(ev) {
@@ -115,7 +198,11 @@ export class PinchZoomSourceV2 {
 
         if (count < 2) return;
 
-        const events = this._input.activeEvents;
+        // 消费者可以整体拦下这次多指：批注进行中超过 100ms 后落下的手指一律
+        // 视为误触（掌托），既不缩放也不打断笔画。
+        if (this.blockStart && this.blockStart()) return;
+
+        const events = this._eligibleEvents();
         if (events.length < 2) return;
 
         if (this._startDelayMs > 0) {
@@ -145,6 +232,7 @@ export class PinchZoomSourceV2 {
         this._lastEmitMidX = this._startMidX;
         this._lastEmitMidY = this._startMidY;
         this._beyondTolerance = false;
+        this._scaleArmed = false;
 
         const tol = getTolerance(this._toleranceSet, DeviceType.Touch);
         this._toleranceSq = tol * tol;
@@ -166,7 +254,13 @@ export class PinchZoomSourceV2 {
 
     _onInputMove(ev) {
         if (this._isPending) {
-            const events = this._input.activeEvents;
+            // 等待期间笔画已超过 100ms：误触手指不再有机会升级成 pinch
+            if (this.blockStart && this.blockStart()) {
+                this._isPending = false;
+                this._pendingPinchIds = [];
+                return;
+            }
+            const events = this._eligibleEvents();
             let f0 = null, f1 = null;
             for (let i = 0; i < events.length; i++) {
                 const e = events[i];
@@ -201,6 +295,21 @@ export class PinchZoomSourceV2 {
             return;
         }
 
+        // 每个 move 都记下两指的最新位置：抬起手指时 inputUp 会先把指针从
+        // activeEvents 删掉，而这一帧的 rAF 可能还没跑。_finishPinch 补射时
+        // 只能靠这里存下的位置还原最后一帧的增量。
+        const moves = this._input.activeEvents;
+        for (let i = 0; i < moves.length; i++) {
+            const e = moves[i];
+            if (e.id === this._pinchIds[0]) {
+                this._finger0.x = e.position.x;
+                this._finger0.y = e.position.y;
+            } else if (e.id === this._pinchIds[1]) {
+                this._finger1.x = e.position.x;
+                this._finger1.y = e.position.y;
+            }
+        }
+
         // 帧对齐发射：本帧稍后用两指最新位置统一计算
         this._schedule_pinch_emit();
     }
@@ -214,31 +323,32 @@ export class PinchZoomSourceV2 {
 
     _schedule_pinch_emit() {
         if (this._emitRafId !== null) return;
-        this._emitRafId = requestAnimationFrame(() => this._emit_pinch_frame());
+        this._emitRafId = requestAnimationFrame(this._boundEmitPinchFrame);
     }
 
     _emit_pinch_frame() {
         this._emitRafId = null;
         if (!this._isPinching) return;
-        if (this._input.activeCount < 2) return;
 
-        const events = this._input.activeEvents;
+        const events = this._eligibleEvents();
         let f0Ev = null, f1Ev = null;
         for (let i = 0; i < events.length; i++) {
             const e = events[i];
             if (e.id === this._pinchIds[0]) f0Ev = e;
             else if (e.id === this._pinchIds[1]) f1Ev = e;
         }
-        if (!f0Ev || !f1Ev) {
-            this._finishPinch(VirtualDeviceType.Device);
-            return;
-        }
+        // 抬起手指时 activeEvents 已删掉那根手指，但最后一帧的 move 可能还没发射。
+        // 用上一帧存下的位置补射；若两指都还没记录过（距离 0），下面的最小距离守卫会跳过。
+        const pos0 = f0Ev ? f0Ev.position : this._finger0;
+        const pos1 = f1Ev ? f1Ev.position : this._finger1;
+        if (f0Ev) { this._finger0.x = pos0.x; this._finger0.y = pos0.y; }
+        if (f1Ev) { this._finger1.x = pos1.x; this._finger1.y = pos1.y; }
 
-        const dx = f0Ev.position.x - f1Ev.position.x;
-        const dy = f0Ev.position.y - f1Ev.position.y;
+        const dx = pos0.x - pos1.x;
+        const dy = pos0.y - pos1.y;
         const currentDist = Math.sqrt(dx * dx + dy * dy);
-        const midX = (f0Ev.position.x + f1Ev.position.x) / 2;
-        const midY = (f0Ev.position.y + f1Ev.position.y) / 2;
+        const midX = (pos0.x + pos1.x) / 2;
+        const midY = (pos0.y + pos1.y) / 2;
 
         // 最小距离冻结：两指几乎并拢/交叉时距离不可信（微小抖动即产生巨大增量比），
         // 冻结期间不发射 delta、不更新参考距离，跨越该区间后自动恢复链式一致。
@@ -268,12 +378,24 @@ export class PinchZoomSourceV2 {
         if (incrementalRatio > PINCH_FRAME_RATIO_MAX) incrementalRatio = PINCH_FRAME_RATIO_MAX;
         else if (incrementalRatio < PINCH_FRAME_RATIO_MIN) incrementalRatio = PINCH_FRAME_RATIO_MIN;
 
+        // 缩放启动距离（批注模式）：间距变化不足时只平移 —— 比值恒为 1，
+        // 但参考距离照常跟随当前值。这样真正启动的那一帧是从当前间距平滑开始，
+        // 而不会把之前攒下的比值一次性兑现（否则一过阈值页面猛跳一下）。
+        if (this._scaleArmDistance > 0 && !this._scaleArmed) {
+            if (Math.abs(currentDist - this._initialDistance) < this._scaleArmDistance) {
+                this._prevDistance = Math.max(currentDist, PINCH_MIN_DISTANCE);
+                incrementalRatio = 1;
+            } else {
+                this._scaleArmed = true;
+            }
+        }
+
         // 微动死区：比值变化与中点位移同时低于阈值视为触控噪声，跳过本次发射。
         // 不更新 prevDistance —— 真实慢速缩放无损累积，往复噪声相互抵消
         const emitMidDx = midX - this._lastEmitMidX;
         const emitMidDy = midY - this._lastEmitMidY;
-        if (Math.abs(incrementalRatio - 1) < EMIT_DEAD_BAND_RATIO &&
-            emitMidDx * emitMidDx + emitMidDy * emitMidDy < EMIT_DEAD_BAND_MID_SQ) {
+        if (Math.abs(incrementalRatio - 1) < this._emitDeadBandRatio &&
+            emitMidDx * emitMidDx + emitMidDy * emitMidDy < this._emitDeadBandMidSq) {
             return;
         }
 
@@ -283,10 +405,6 @@ export class PinchZoomSourceV2 {
         this._lastEmitMidY = midY;
 
         if (this.onPinchDelta) {
-            this._finger0.x = f0Ev.position.x;
-            this._finger0.y = f0Ev.position.y;
-            this._finger1.x = f1Ev.position.x;
-            this._finger1.y = f1Ev.position.y;
             const p = this._deltaPayload;
             p.scale = incrementalRatio;
             p.centerX = midX;
@@ -314,18 +432,24 @@ export class PinchZoomSourceV2 {
 
         if (this._pinchIds.indexOf(ev.id) !== -1) {
             this._finishPinch(VirtualDeviceType.Device);
-            if (this._input.activeCount >= 2) {
-                const events = this._input.activeEvents;
-                if (events.length >= 2) {
-                    this._pinchIds = [events[0].id, events[1].id];
-                    this._startPinch(events[0].position, events[1].position);
-                }
+            const events = this._eligibleEvents();
+            if (events.length >= 2) {
+                this._pinchIds = [events[0].id, events[1].id];
+                this._startPinch(events[0].position, events[1].position);
             }
         }
     }
 
     _finishPinch(virtualType) {
         if (!this._isPinching) return;
+        // 最后一帧 move 只是调度了 rAF，手指抬起时 inputUp 已把指针从
+        // activeEvents 删掉。先把待发射的增量补射出去（用存下的手指位置），
+        // 再收尾；否则 _cancel_pinch_emit 会静默丢掉最后一段缩放。
+        if (this._emitRafId !== null) {
+            cancelAnimationFrame(this._emitRafId);
+            this._emitRafId = null;
+            this._emit_pinch_frame();
+        }
         this._isPinching = false;
         this._pinchIds = [];
         this._cancel_pinch_emit();

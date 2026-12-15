@@ -1,6 +1,6 @@
 export { DeviceType, VirtualDeviceType, DeviceButton, DeviceInputEvent, DeviceInputDragEvent, DeviceInputStartingEvent, DeviceInputStartedEvent, DeviceInputCompletedEvent } from './types.js';
 
-export { TOLERANCE, getTolerance, detectDeviceType } from './tolerance.js';
+export { TOLERANCE, getTolerance, detectDeviceType, PINCH_IGNORE_NEW_FINGER_AFTER_MS, PINCH_ANNOTATE_SCALE_ARM_PX } from './tolerance.js';
 
 export { DragTapConverter } from './drag-tap-converter.js';
 

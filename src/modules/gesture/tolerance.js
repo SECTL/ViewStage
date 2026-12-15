@@ -24,6 +24,22 @@ export const PINCH_FRAME_RATIO_MAX = 3;
 export const PINCH_FRAME_RATIO_MIN = 1 / 3;
 
 /**
+ * 批注模式的「缩放启动距离」（px）：两指间距相对初始值变化不足该距离时，
+ * 只发射平移（缩放比恒为 1），不缩放。移动模式不启用（置 0）。
+ * 目的：书写时扶屏/误触的手指轻微张合不该改变页面缩放，只跟随中点移动。
+ */
+export const PINCH_ANNOTATE_SCALE_ARM_PX = 40;
+
+/**
+ * 起笔超过该时长后新落下的手指一律视为误触（掌托）：
+ * 不缩放、不打断笔画、不参与 pinch 配对，直到它抬起。
+ * 100ms 内的第二指仍按双指手势处理 —— 此时笔画最多是一个点，取消的代价可忽略。
+ * 由消费者（阅读器 / 展台批注）在 inputDown 里标记、pinch 的
+ * blockStart/pointerFilter 里生效。
+ */
+export const PINCH_IGNORE_NEW_FINGER_AFTER_MS = 100;
+
+/**
  * 获取指定设备类型的容差值
  * @param {{ mouse: number, touch: number, stylus: number }} toleranceSet
  * @param {string} deviceType - DeviceType 的值

@@ -20,7 +20,7 @@ import {
     history_format_compact
     // 注：MAX_HISTORY_STEPS 为死导入（仅 history.js 与测试使用），已移除
 } from './modules/history.js';
-import { InputSource, DragTapSource, PinchZoomSource, PinchZoomSourceV2, ZoomWallDamper, TOLERANCE } from './modules/gesture/index.js';
+import { InputSource, DragTapSource, PinchZoomSource, PinchZoomSourceV2, ZoomWallDamper, TOLERANCE, PINCH_IGNORE_NEW_FINGER_AFTER_MS, PINCH_ANNOTATE_SCALE_ARM_PX } from './modules/gesture/index.js';
 import { CameraManager } from './modules/camera/camera.js'; // camera_format_blob_to_data_url 为死导入，已移除
 import { resetContextState } from './modules/canvas/context-state.js'; // updateContextState 包装器已死，随其移除导入
 import { renderStrokesToContext, getPenEffectMode } from './modules/canvas/stroke-renderer.js';
@@ -1624,11 +1624,50 @@ function main_setup_all_events() {
 
 // ===== 基于手势模块的统一输入系统 =====
 
+// 批注模式 pinch 抑制参数（对齐 ViewPDF pdf/reader/constants.js）：
+// 批注（comment/eraser）模式下放大容差/死区、要求两指间距先张开一定距离
+// 才启动缩放，防止扶屏/误触的手指轻微移动打断书写或改变页面缩放。
+const PINCH_ANNOTATE_TOLERANCE = { mouse: 1, touch: 16, stylus: 4 }; // 默认 PINCH.touch = 8
+const PINCH_ANNOTATE_DEAD_BAND_RATIO = 0.004;  // 默认 0.001（距离比偏离 0.1% 后仍算噪声）
+const PINCH_ANNOTATE_DEAD_BAND_MID_PX = 2.5;   // 默认 0.75px（中点噪声判定放宽）
+const PINCH_START_DELAY_ANNOTATE_MS = 200;     // 批注模式双指启动延迟，移动模式 0（与原 startDelayMs 赋值一致）
+
+/**
+ * 按当前工具模式配置两指缩放（对齐 ViewPDF motion.js _apply_pinch_mode）：
+ * - 批注模式：启动延迟 200ms、两指间距变化不足 PINCH_ANNOTATE_SCALE_ARM_PX 前
+ *   只平移不缩放、容差/死区放大；
+ * - 移动模式：恢复即时缩放与默认死区。
+ * V1（pinchZoomV2 关闭）只保留原有的 startDelayMs 语义，不触碰其内部参数。
+ */
+function main_apply_pinch_mode() {
+    const pinch = window._gesturePinch;
+    if (!pinch) return;
+    const annotate = state.drawMode !== 'move';
+    pinch.startDelayMs = annotate ? PINCH_START_DELAY_ANNOTATE_MS : 0;
+    if (typeof pinch.setToleranceSet === 'function') {
+        pinch.scaleArmDistance = annotate ? PINCH_ANNOTATE_SCALE_ARM_PX : 0;
+        if (annotate) {
+            pinch.setToleranceSet(PINCH_ANNOTATE_TOLERANCE);
+            pinch.setDeadBand(PINCH_ANNOTATE_DEAD_BAND_RATIO, PINCH_ANNOTATE_DEAD_BAND_MID_PX);
+        } else {
+            pinch.setToleranceSet(null);
+            pinch.resetDeadBand();
+        }
+    }
+}
+
 /** 基于 InputSource/DragTapSource/PinchZoomSource 的手势处理 */
 function main_setup_gesture_system() {
     const input = new InputSource(dom.canvasWrapper);
     input.attach();
     window._gestureInput = input;
+
+    // 误触手指登记簿（对齐 ViewPDF 的 _ignoredFingerIds）：起笔超过
+    // PINCH_IGNORE_NEW_FINGER_AFTER_MS 后落下的手指视为掌托，本轮手势内
+    // 既不参与 pinch 配对（pointerFilter），也不递延为第二笔。
+    const ignoredFingerIds = new Set();
+    // 当前笔画起始时刻：blockStart 用它判断新落下的手指是否落在误触窗口外
+    let strokeStartedAt = 0;
 
     // ------- 输入事件（用于绘制/手掌擦除） -------
     input.on('inputDown', async (ev) => {
@@ -1639,6 +1678,14 @@ function main_setup_gesture_system() {
 
         // 缩放中不处理任何状态切换（手掌检测/绘制），直到手势结束重置
         if (state.isScaling) return;
+
+        // 起笔已超过误触窗口才登记：本 handler 先于 PinchZoomSourceV2 的
+        // inputDown 注册，这里标记后 pinch 的 pointerFilter 才来得及把这根
+        // 新落下的手指（掌托）排除出配对与后续起笔
+        if (input.activeCount > 1 && state.isDrawing &&
+            performance.now() - strokeStartedAt > PINCH_IGNORE_NEW_FINGER_AFTER_MS) {
+            ignoredFingerIds.add(ev.id);
+        }
 
         state.drawCanvasRect = dom.canvasWrapper.getBoundingClientRect();
         state.currentPressure = ev.originEvent?.pressure || 0.5;
@@ -1700,6 +1747,7 @@ function main_setup_gesture_system() {
             main_hide_pen_control_panel();
             state.isDrawing = true;
             state.strokePointerId = ev.id;
+            strokeStartedAt = performance.now();
             main_start_drawing_mode();
             state.cachedInvScale = 1 / main_fetch_safe_scale();
             state.lastX = (ev.position.x - state.drawCanvasRect.left) * state.cachedInvScale;
@@ -1761,6 +1809,9 @@ function main_setup_gesture_system() {
     });
 
     input.on('inputUp', async (ev) => {
+        // 误触手指离场：后续手势不再需要忽略它
+        ignoredFingerIds.delete(ev.id);
+
         if (state._pinchResidualDrag) {
             if (state._pinchResidualDragFingerId !== null && state._pinchResidualDragFingerId !== ev.id) return;
             state._pinchResidualDrag = false;
@@ -1844,6 +1895,16 @@ function main_setup_gesture_system() {
     const useV2 = DRAW_CONFIG.pinchZoomV2 === true;
     const pinch = useV2 ? new PinchZoomSourceV2(input) : new PinchZoomSource(input);
     window._gesturePinch = pinch;
+    main_apply_pinch_mode();
+
+    // 误触防护（与 ViewPDF reader/input.js 同款两条闸门，仅 V2 提供此注入面）：
+    // - blockStart：起笔超过 100ms 后落下的手指不启动 pinch，笔画继续；
+    // - pointerFilter：被忽略的手指不参与 pinch 配对，也不挡住后续起笔。
+    if (typeof pinch.setPointerFilter === 'function') {
+        pinch.blockStart = () => state.isDrawing &&
+            performance.now() - strokeStartedAt > PINCH_IGNORE_NEW_FINGER_AFTER_MS;
+        pinch.setPointerFilter((id) => !ignoredFingerIds.has(id));
+    }
 
     pinch.onPinchStarted = (ev) => {
         main_cancel_smooth_transform();
@@ -2173,10 +2234,8 @@ async function main_update_mode(mode) {
     
     state.drawMode = mode;
     
-    // 批注模式下延迟缩放启动，防止绘画中误触
-    if (window._gesturePinch) {
-        window._gesturePinch.startDelayMs = (mode !== 'move') ? 200 : 0;
-    }
+    // 按新模式重配两指缩放（启动延迟/启动距离/死区/容差，见 main_apply_pinch_mode）
+    main_apply_pinch_mode();
     
     switch (mode) {
         case 'move':

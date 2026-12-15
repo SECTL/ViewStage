@@ -9,6 +9,8 @@ import {
     PINCH_MIN_DISTANCE,
     PINCH_FRAME_RATIO_MAX,
     PINCH_FRAME_RATIO_MIN,
+    PINCH_ANNOTATE_SCALE_ARM_PX,
+    PINCH_IGNORE_NEW_FINGER_AFTER_MS,
     getTolerance,
     detectDeviceType,
 } from '../../src/modules/gesture/tolerance.js';
@@ -44,6 +46,13 @@ describe('捏合常量', () => {
         assert.equal(PINCH_MIN_DISTANCE, 20);
         assert.equal(PINCH_FRAME_RATIO_MAX, 3);
         assert.equal(PINCH_FRAME_RATIO_MIN, 1 / 3);
+    });
+
+    test('批注模式常量（对齐 ViewPDF）：启动距离 40px / 误触窗口 100ms', () => {
+        assert.equal(PINCH_ANNOTATE_SCALE_ARM_PX, 40);
+        assert.equal(PINCH_IGNORE_NEW_FINGER_AFTER_MS, 100);
+        // 误触窗口必须短于一帧手势的合理判定：大于 0 且远小于 startDelayMs(200)
+        assert.ok(PINCH_IGNORE_NEW_FINGER_AFTER_MS > 0 && PINCH_IGNORE_NEW_FINGER_AFTER_MS < 200);
     });
 });
 
