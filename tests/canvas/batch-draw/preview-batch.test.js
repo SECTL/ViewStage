@@ -607,12 +607,13 @@ describe('预览提交合并 — Promise 开销消灭绝与源码契约', () => 
         assert.equal(rejections.length, 0, '无未处理拒绝（边界 catch 生效）');
     });
 
-    test('main.js 预览桥声明 batching 并直接挂 catch（源码契约）', () => {
+    test('预览桥声明 batching 并直接挂 catch（源码契约）', () => {
         const mainSrc = read('src/main.js');
+        const sinkSrc = read('src/modules/canvas/preview-sink.js');
         assert.ok(/batching:\s*PREVIEW_SINK_BATCH/.test(mainSrc), '预览桥声明合并能力');
-        assert.ok(!/Promise\.resolve\(this\.stage\.submit_segments/.test(mainSrc),
+        assert.ok(!/Promise\.resolve\(stage\.submit_segments/.test(sinkSrc),
             '热路径不得 Promise.resolve 包一层');
-        assert.ok(/const p = this\.stage\.submit_segments\(items\);/.test(mainSrc));
-        assert.ok(/bdm\.take_sink_pending\(\)/.test(mainSrc), '回退时补齐未提交残留段');
+        assert.ok(/const p = stage\.submit_segments\(items\);/.test(sinkSrc));
+        assert.ok(/bdm\.take_sink_pending\(\)/.test(sinkSrc), '回退时补齐未提交残留段');
     });
 });

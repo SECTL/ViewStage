@@ -306,7 +306,7 @@ describe('预览 stage — draw 跳过历史铺底 / erase 按包络盒铺底', 
         assert.equal(passes[0][1], 'clear', '首帧 clear（不残留上一笔）');
     });
 
-    test('erase 首段：先按包络盒铺历史（scissor=呈现子矩形），再提交擦除段', async () => {
+    test('erase 首段：先按包络盒铺历史（scissor ⊇ 呈现子矩形），再提交擦除段', async () => {
         const stage = makeStage();
         await stage.begin([drawStroke()]);
         await stage.submit_segments([seg(0, 0, 10, 0, { type: 'erase', color: '#000000', lineWidth: 24 })]);
@@ -316,10 +316,12 @@ describe('预览 stage — draw 跳过历史铺底 / erase 按包络盒铺底', 
             'wgpu-annotation-erase', 'wgpu-annotation-composite',  // 本段擦除 + 呈现
         ]);
         const scissor = fake.log.find((e) => e[0] === 'setScissorRect');
-        assert.ok(scissor, '历史铺底必须带 scissor（只铺进包络盒）');
+        assert.ok(scissor, '历史铺底必须带 scissor（只铺进历史矩形）');
         const c = stage.canvas;
-        assert.deepEqual(scissor.slice(1), [0, 0, c.width, c.height],
-            'scissor = 呈现子矩形（物理像素、相对离屏表面）');
+        const [, sx, sy, sw, sh] = scissor;
+        assert.ok(sx === 0 && sy === 0 && sw >= c.width && sh >= c.height,
+            '历史矩形覆盖呈现子矩形（摊销余量），盒外永远不呈现');
+        assert.ok(sw <= 200 * 2 && sh <= 100 * 2, '夹取到离屏表面范围');
     });
 
     test('draw 包络盒增长：只扩展呈现矩形，不重建、不重绘历史', async () => {
@@ -335,35 +337,92 @@ describe('预览 stage — draw 跳过历史铺底 / erase 按包络盒铺底', 
         assert.equal(logCount(fake.log, 'drawIndexed'), drawsBefore + 1, '历史不重绘');
     });
 
-    test('erase 包络盒增长：整表复位 → 重建历史 + 已提交段（新 scissor 更大）', async () => {
-        const stage = makeStage();
+    // 增长/重放语义需要「历史矩形（512px 摊销余量）装不下新包络盒」的画布，
+    // 200×100 的小画布一次铺底就夹满整幅，无法观察增长。
+    const largeStage = () => {
+        baseConfig({ canvasW: 1200, canvasH: 800 });
+        return makeStage();
+    };
+
+    test('erase 包络盒增长：一次整表复位 → 重建历史 + 已提交段（新 scissor 更大）', async () => {
+        const stage = largeStage();
         await stage.begin([drawStroke()]);
         await stage.submit_segments([seg(0, 0, 10, 0, { type: 'erase', lineWidth: 24 })]);
         const scissorsBefore = fake.log.filter((e) => e[0] === 'setScissorRect').length;
         const drawsBefore = logCount(fake.log, 'drawIndexed');
-        assert.equal(await stage.submit_segments([seg(10, 0, 320, 0, { type: 'erase', lineWidth: 24 })]), true);
+        assert.equal(await stage.submit_segments([seg(10, 0, 900, 0, { type: 'erase', lineWidth: 24 })]), true);
         const scissors = fake.log.filter((e) => e[0] === 'setScissorRect');
-        assert.equal(scissors.length, scissorsBefore + 1, '增长触发一次整表重建（带新 scissor）');
-        assert.ok(scissors[scissors.length - 1][3] > scissors[0][3], '新包络盒比旧盒宽');
-        // 重建帧：历史 1 次 + 已提交段 1 次；随后本段再 1 次
+        assert.equal(scissors.length, scissorsBefore + 2, '重放 pass + 本段追加各一次 scissor');
+        assert.ok(scissors[scissors.length - 2][3] > scissors[0][3], '新历史矩形比旧盒宽');
+        // 重放帧：历史 1 次 + 已提交段 1 次；随后本段再 1 次
         assert.equal(logCount(fake.log, 'drawIndexed'), drawsBefore + 3);
         const pipelines = fake.log.filter((e) => e[0] === 'setPipeline').map((e) => e[1]);
         assert.deepEqual(pipelines.slice(-5), [
             'wgpu-annotation-draw', 'wgpu-annotation-erase', 'wgpu-annotation-composite',
             'wgpu-annotation-erase', 'wgpu-annotation-composite',
-        ], '重建 = 历史 + 已提交段同 pass，之后才是本段');
+        ], '重放 = 历史 + 已提交段同 pass，之后才是本段');
     });
 
-    test('erase 增长落在历史矩形内：不再重建（只扩呈现矩形 + 本段绘制）', async () => {
-        const stage = makeStage();
+    test('erase 重放走 forceFull：驻留几何不重新镶嵌/上传（只传本段）', async () => {
+        const stage = largeStage();
+        const writes = [];
+        const q = fake.device.queue;
+        const orig = q.writeBuffer.bind(q);
+        q.writeBuffer = (buffer, offset, data) => {
+            if (String(buffer.label || '').includes('resident')) {
+                writes.push({ label: buffer.label, bytes: data ? data.byteLength : 0 });
+            }
+            return orig(buffer, offset, data);
+        };
+        const history = Array.from({ length: 30 }, (_, k) => ({
+            type: 'draw', color: '#3498db', lineWidth: 8,
+            points: [{ fromX: k * 10, fromY: 100, toX: k * 10 + 8, toY: 120 }],
+        }));
+        await stage.begin(history);
+        await stage.submit_segments([seg(0, 0, 10, 0, { type: 'erase', lineWidth: 24 })]);
+        const historyBytes = writes.reduce((s, w) => s + w.bytes, 0);   // 历史铺底 + 首段
+        assert.ok(historyBytes > 0);
+        const replaysBefore = stage.stats.replays;
+        writes.length = 0;
+        await stage.submit_segments([seg(10, 0, 900, 0, { type: 'erase', lineWidth: 24 })]);  // 触发重放
+        assert.equal(stage.stats.replays, replaysBefore + 1, '确实发生了一次重放');
+        const replayBytes = writes.reduce((s, w) => s + w.bytes, 0);
+        assert.ok(replayBytes > 0, '本段仍作为纯追加上传');
+        assert.ok(replayBytes < historyBytes / 5,
+            `重放不重传历史（重放轮 ${replayBytes}B « 历史铺底 ${historyBytes}B）`);
+    });
+
+    test('erase 增长落在历史矩形内：不再重放（只扩呈现矩形 + 本段绘制）', async () => {
+        const stage = largeStage();
         await stage.begin([drawStroke()]);
         await stage.submit_segments([seg(0, 0, 10, 0, { type: 'erase', lineWidth: 24 })]);
-        await stage.submit_segments([seg(10, 0, 60, 0, { type: 'erase', lineWidth: 24 })]);   // 首次增长 → 重放
+        await stage.submit_segments([seg(10, 0, 900, 0, { type: 'erase', lineWidth: 24 })]);   // 超出历史矩形 → 重放
+        const replays = stage.stats.replays;
         const scissors = fake.log.filter((e) => e[0] === 'setScissorRect').length;
         const draws = logCount(fake.log, 'drawIndexed');
-        await stage.submit_segments([seg(80, 0, 120, 0, { type: 'erase', lineWidth: 24 })]);    // 仍在历史矩形内
-        assert.equal(fake.log.filter((e) => e[0] === 'setScissorRect').length, scissors, '零重建');
+        await stage.submit_segments([seg(900, 0, 950, 0, { type: 'erase', lineWidth: 24 })]);    // 落在摊销后的历史矩形内
+        assert.equal(stage.stats.replays, replays, '零重放');
+        assert.equal(fake.log.filter((e) => e[0] === 'setScissorRect').length, scissors + 1,
+            '只有本段追加的 scissor（无重放 pass）');
         assert.equal(logCount(fake.log, 'drawIndexed'), draws + 1, '只画本段（历史不重绘）');
+    });
+
+    test('呈现盒增长有界（回归）：连续越界不再复利膨胀到整幅画布', async () => {
+        const stage = largeStage();
+        await stage.begin([drawStroke()]);
+        // 在同一小块区域里来回画 40 段：旧实现每次越界两侧各扩 25%（1.5×/次），
+        // 约 9 次就吃满 2400×1600 的物理表面；新实现盒收敛到「内容 + 固定余量」。
+        let x = 200;
+        for (let i = 0; i < 40; i++) {
+            const nx = 200 + (i % 2 === 0 ? 40 : 0);
+            await stage.submit_segments([seg(x, 200, nx, 220, { lineWidth: 8 })]);
+            x = nx;
+        }
+        const c = stage.canvas;
+        assert.ok(c.width > 0 && c.width < 1200 * 2, `呈现宽 ${c.width} 应远小于表面宽`);
+        assert.ok(c.height > 0 && c.height < 800 * 2, `呈现高 ${c.height} 应远小于表面高`);
+        assert.ok(parseFloat(c.style.width) < 1200 && parseFloat(c.style.height) < 800,
+            'CSS 盒同样有界（≤ 内容 + 余量）');
     });
 });
 
@@ -784,6 +843,22 @@ describe('batch-draw — sink 接管与回退', () => {
         assert.equal(sink.submits[0][0].color, '#ff0000');
     });
 
+    test('有 sink + 未初始化瓦片（WGPU 模式）：init_start 不抛错、增量段仍进 GPU 预览', () => {
+        // WebGPU 批注模式下 init.js 跳过 init_tiles：tileInfos 有条目但 ctx 为空。
+        // 旧实现 _each_visible_tile 直接 ctx.save() → 首个 pointerdown 抛
+        // TypeError、该笔丢失（用户观感即卡死）。
+        globalThis.window.tileRenderer = {
+            get_visible_keys: () => new Set(['0_0']),
+            tileInfos: [{ key: '0_0', col: 0, row: 0, dpr: 1 }],   // 无 ctx
+            infos_for_segment: () => [],
+        };
+        const sink = makeSink();
+        m.set_preview_sink(sink);
+        assert.doesNotThrow(() => m.batch_draw_init_start(), '未初始化瓦片不得抛错');
+        draw([seg(0, 0, 10, 0)]);
+        assert.equal(sink.submits.length, 1, '首个增量段仍提交给 GPU 预览');
+    });
+
     test('增量语义：第二批 = 前导节点 + 新段（ribbon 跨批连续，不重绘全量）', () => {
         const sink = makeSink();
         m.set_preview_sink(sink);
@@ -919,6 +994,7 @@ describe('源码契约 — main.js 接线与双绘防线', () => {
     const mainSrc = read('src/main.js');
     const bdSrc = read('src/modules/canvas/batch-draw.js');
     const layerSrc = read('src/modules/canvas/wgpu/wgpu-annotation-layer.js');
+    const sinkSrc = read('src/modules/canvas/preview-sink.js');
 
     test('main.js：两处笔画起点安装预览接管（draw 主路径 + 手掌擦除）', () => {
         const count = (mainSrc.match(/main_install_preview_sink\(\);/g) || []).length;
@@ -934,10 +1010,10 @@ describe('源码契约 — main.js 接线与双绘防线', () => {
             '不得静态引入 wgpu 批注层（否则 Canvas2D 路径也加载 wgpu 代码）');
     });
 
-    test('main.js：预览失败回退 Canvas2D overlay 并原样回放已提交段', () => {
-        assert.ok(/bdm\.set_preview_sink\(null\);/.test(mainSrc));
-        assert.ok(/bdm\.show_overlay\(\);/.test(mainSrc));
-        assert.ok(/bdm\.batch_draw_submit_raw_commands\(recorded\)/.test(mainSrc), '回放已提交段');
+    test('预览桥：失败回退 Canvas2D overlay 并原样回放已提交段', () => {
+        assert.ok(/bdm\.set_preview_sink\(null\);/.test(sinkSrc));
+        assert.ok(/bdm\.show_overlay\(\);/.test(sinkSrc));
+        assert.ok(/bdm\.batch_draw_submit_raw_commands\(replay\)/.test(sinkSrc), '回放已提交段');
     });
 
     test('main.js：接管判定尊重调度器状态机（回退后不再接管、未决策乐观接管）', () => {
@@ -946,6 +1022,31 @@ describe('源码契约 — main.js 接线与双绘防线', () => {
         // 860dedd：preferred_backend 是只读 getter（属性访问），不得再当函数调用
         assert.ok(/backend\.preferred_backend === 'webgpu'/.test(mainSrc));
         assert.ok(!/backend\.preferred_backend\(\)/.test(mainSrc), '不得把 getter 当函数调用');
+    });
+
+    test('main.js：启动期首个源接管不得清空已画的首笔（摄像头异步就绪竞态）', () => {
+        // 摄像头连接不阻塞启动（启动屏先隐藏）：用户在它就绪前可能已落笔。
+        // 旧路径 main_update_source('cam') 走「保存旧源→加载新源」，新源分支
+        // 直接 strokeHistory = []（并 delete draw canvas）→ 首笔非确定性丢失。
+        const at = mainSrc.indexOf('async function main_update_source(');
+        assert.ok(at >= 0, 'main_update_source 存在');
+        const nextFn = mainSrc.indexOf('\nfunction ', at + 10);
+        const body = mainSrc.slice(at, nextFn > at ? nextFn : at + 2000);
+        assert.ok(/if \(!currentSourceId\)[\s\S]{0,200}currentSourceId = newSourceId;/.test(body),
+            '首个源直接登记 id，保留现有笔画');
+        assert.ok(body.indexOf('currentSourceId = newSourceId') < body.indexOf('main_load_source_data('),
+            '接管发生在切换路径之前');
+    });
+
+    test('main.js：收笔（inputUp）结束本笔并清理 isDrawing/strokePointerId', () => {
+        // 缺这一步时 isDrawing 永远为真：下一次 inputDown 被早退挡掉，
+        // 用户观感即「画一笔后整个程序卡死」（与后端无关，canvas2d 同样复现）。
+        const upAt = mainSrc.indexOf("input.on('inputUp'");
+        assert.ok(upAt >= 0, 'inputUp 处理器存在');
+        const nextHandlerAt = mainSrc.indexOf('// ------- 拖拽手势', upAt);
+        const body = mainSrc.slice(upAt, nextHandlerAt > upAt ? nextHandlerAt : upAt + 2000);
+        assert.ok(/state\.isDrawing = false/.test(body), '收笔必须结束本笔');
+        assert.ok(/state\.strokePointerId = null/.test(body), '收笔必须清指针归属');
     });
 
     test('batch-draw：sink 活动时 overlay/瓦片绘制分支全部旁路', () => {
@@ -973,7 +1074,8 @@ describe('源码契约 — main.js 接线与双绘防线', () => {
         assert.ok(!/render_(document|strokes)/.test(beginBody), 'begin 只记录状态，不渲染');
         assert.ok(/reset_layer\(\);/.test(layerSrc));
         assert.ok(/render_document\(pendingHistory, \{/.test(layerSrc), 'erase 按包络盒铺历史');
-        assert.ok(/scissor: px/.test(layerSrc), '铺底 scissor = 呈现子矩形');
+        assert.ok(/scissor: historyPx/.test(layerSrc), '铺底 scissor = 历史矩形（呈现盒 + 摊销余量）');
+        assert.ok(/forceFull: true/.test(layerSrc), '增长重放用 forceFull（不重新镶嵌历史）');
         assert.ok(/_replay_erase\(historyPx\)/.test(layerSrc), '增长重放到摊销后的历史矩形');
         assert.ok(/layer\.destroy\(\);/.test(bdSrc) === false, 'batch-draw 不得触达批注层');
         assert.ok(/export function create_preview_stage/.test(layerSrc));

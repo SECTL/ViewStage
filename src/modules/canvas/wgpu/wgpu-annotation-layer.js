@@ -258,6 +258,13 @@ const PREVIEW_Z_INDEX = '4';
 const DRAW_PAD_MIN = 16;
 const DRAW_PAD_RATIO = 0.25;
 /**
+ * 包络盒增长量化步长（px）：盒只在跨越整格时变化。
+ * 旧实现的余量按**当前盒** 25% 复利增长（1.5×/次），约 9 次越界就吃满整幅画布：
+ * 之后每段增量都是整屏合成，且每次都重设交换链尺寸（D3D12 ResizeBuffers 需
+ * 等在途 Present，是 UI 卡顿/阻塞的高风险点）。量化后增长按固定步长摊销。
+ */
+const DRAW_GROWTH_QUANTUM = 128;
+/**
  * erase 重放时历史矩形的外扩：一次重建 ≈ 数百 px 见方的呈现成本，故一次铺大。
  * 呈现窗口仍只覆盖笔画包络盒（历史矩形只影响离屏绘制范围与重建判定）。
  */
@@ -330,9 +337,12 @@ export function create_preview_stage(options = {}) {
     // ---- 延迟建立的表面状态（begin 只记录，首段/末段才触达 GPU） ----
     let surfaceReady = false;    // 本笔是否已建立/使用过表面（复位标记）
     let strokeKind = null;       // 本笔类型（'draw' | 'erase'），由首段决定
-    let pendingHistory = [];     // begin 记录的已提交历史（erase 铺底/增长重放用）
-    let replayStrokes = [];      // erase：已提交的段笔画（包络盒增长时整表重放）
-    let historyPx = null;        // erase：历史已铺过的物理矩形（增长落在其内 → 零重建）
+    // erase 的文档表 = begin 记录的历史 + 本笔已提交的段笔画（按序追加）。
+    // 走 render_document 而非 render_strokes：驻留快照始终与表一致，增长重放
+    // 只需 forceFull 的 GPU 重绘，不再重新镶嵌整份历史（旧路径因 diverged 整表重建）。
+    let pendingHistory = [];
+    let historyCount = 0;        // pendingHistory 中属于 begin 历史的前缀长度
+    let historyPx = null;        // erase：历史已铺过的物理矩形（增长落在其内 → 零重放）
     const stats = { begins: 0, submits: 0, strokes: 0, segments: 0, failures: 0, submitsOk: 0, presentsShrunk: 0, replays: 0 };
 
     function _log(level, message, extra) {
@@ -468,31 +478,53 @@ export function create_preview_stage(options = {}) {
     }
 
     /**
+     * 增长量化步长：小画布用细格（否则一段小笔画就吃满整个画布），大画布封顶
+     * DRAW_GROWTH_QUANTUM。盒只在跨越整格时变化 → 交换链重设被摊销。
+     * @returns {number}
+     */
+    function _growth_quantum() {
+        const span = Math.max((view && view.w) || 0, (view && view.h) || 0);
+        if (!(span > 0)) return DRAW_GROWTH_QUANTUM;
+        return Math.max(16, Math.min(DRAW_GROWTH_QUANTUM, Math.round(span / 16)));
+    }
+
+    /**
      * 合并包络盒并向外对齐到 4px 网格（dpr 是 0.25 的倍数 → 物理像素恒为整数，
-     * 子矩形合成与整幅表面共用同一像素网格）。超出当前盒时按调用方给的余量
-     * 外扩，减少同一笔内的反复扩盒（每次扩盒都会重设交换链）。
+     * 子矩形合成与整幅表面共用同一像素网格）。超出当前盒时按**新增内容**尺寸
+     * 外扩（不按当前盒复利），并把结果量化到增长步长。
      * @param {{x,y,x2,y2}|null} cur
      * @param {{x,y,x2,y2}|null} add
      * @param {number} [padMin] - 最小外扩（px）
-     * @param {number} [padRatio] - 按当前盒尺寸的外扩比例
+     * @param {number} [padRatio] - 按新增内容尺寸的外扩比例
      */
-    function _merge_rect(cur, add, padMin = 16, padRatio = 0.25) {
+    function _merge_rect(cur, add, padMin = DRAW_PAD_MIN, padRatio = DRAW_PAD_RATIO) {
         if (!add) return cur;
         const ax = Math.floor(add.x / 4) * 4;
         const ay = Math.floor(add.y / 4) * 4;
         const ax2 = Math.ceil(add.x2 / 4) * 4;
         const ay2 = Math.ceil(add.y2 / 4) * 4;
-        if (!cur) return { x: ax, y: ay, x2: ax2, y2: ay2 };
-        let { x, y, x2, y2 } = cur;
-        if (ax < x || ay < y || ax2 > x2 || ay2 > y2) {
-            const padX = Math.max(padMin, Math.round((x2 - x) * padRatio));
-            const padY = Math.max(padMin, Math.round((y2 - y) * padRatio));
-            x = Math.min(x, ax) - padX;
-            y = Math.min(y, ay) - padY;
-            x2 = Math.max(x2, ax2) + padX;
-            y2 = Math.max(y2, ay2) + padY;
+        // 余量按**新增内容**尺寸计算（固定下限），不按当前盒复利：
+        // 盒大小收敛到「内容 + 余量」，不会因为反复小幅越界指数膨胀。
+        const padX = Math.max(padMin, Math.round((ax2 - ax) * padRatio));
+        const padY = Math.max(padMin, Math.round((ay2 - ay) * padRatio));
+        let x = ax - padX;
+        let y = ay - padY;
+        let x2 = ax2 + padX;
+        let y2 = ay2 + padY;
+        if (cur) {
+            x = Math.min(x, cur.x);
+            y = Math.min(y, cur.y);
+            x2 = Math.max(x2, cur.x2);
+            y2 = Math.max(y2, cur.y2);
         }
-        return { x, y, x2, y2 };
+        // 网格量化：跨越整格才扩盒（_track_rect 靠返回值相等判定「无变化」）。
+        const Q = _growth_quantum();
+        return {
+            x: Math.floor(x / Q) * Q,
+            y: Math.floor(y / Q) * Q,
+            x2: Math.ceil(x2 / Q) * Q,
+            y2: Math.ceil(y2 / Q) * Q,
+        };
     }
 
     /**
@@ -531,7 +563,9 @@ export function create_preview_stage(options = {}) {
         canvas.style.height = g.css.h + 'px';
         const applied = layer.set_present_rect(g.px);
         if (applied) stats.presentsShrunk += 1;
-        return g.px;
+        // 返回**实际应用**的矩形（归一化整屏为 null）：调用方据此判断已铺历史
+        // 是否覆盖呈现窗口，不能拿请求值冒充应用值。
+        return applied;
     }
 
     /**
@@ -599,21 +633,31 @@ export function create_preview_stage(options = {}) {
         const stroke = build_stroke(items);
         lastSubmit = { items: items.slice(), stroke };
         const opts = render_options(view || resolve_view());
-        const ok = await layer.render_strokes([stroke], opts);
+        let ok;
+        if (strokeKind === 'erase') {
+            // 文档语义追加：表 = 历史 + 已提交段 + 本段。驻留快照与表一致 →
+            // 纯追加只镶嵌/上传/绘制本段（不再走 render_strokes 的 diverged 整表重建）。
+            pendingHistory.push(stroke);
+            ok = await layer.render_document(pendingHistory, {
+                ...opts,
+                scissor: historyPx || _full_rect(),
+            });
+        } else {
+            ok = await layer.render_strokes([stroke], opts);
+        }
         if (!ok) {
-            deactivate('render_strokes 返回失败');
+            deactivate(strokeKind === 'erase' ? 'document 提交失败' : 'render_strokes 返回失败');
             return false;
         }
         stats.strokes += 1;
-        if (strokeKind === 'erase') replayStrokes.push(stroke);
         return true;
     }
 
     /**
      * 首次真正渲染前建立表面（懒化：begin 不再支付这笔成本）：
-     * 画布入容器 → 复用核心（复位离屏/驻留表，保留 device/管线/缓冲容量）→
+     * 画布入容器 → 复用核心（复位离屏像素并保留驻留快照/device/管线/缓冲容量）→
      * 按冻结视图设尺寸 → **先**应用呈现子矩形（首帧即子矩形，不再整屏 present）。
-     * erase 笔画在此按包络盒铺历史（scissor = 呈现子矩形），draw 不铺历史。
+     * erase 笔画在此把历史铺进「呈现盒 + 摊销余量」的历史矩形，draw 不铺历史。
      */
     async function _ensure_surface() {
         ensure_canvas();
@@ -621,30 +665,38 @@ export function create_preview_stage(options = {}) {
         layer.resize(view.w, view.h, view.dpr);
         surfaceReady = true;
         const px = _apply_present_rect();
-        if (strokeKind === 'erase' && pendingHistory.length > 0) {
+        if (strokeKind === 'erase' && historyCount > 0) {
+            // 历史一次铺进「呈现盒 + 摊销余量」：后续包络盒增长落在这个更大的
+            // 历史矩形内时零重放（旧实现只铺紧凑盒，下一次 1px 增长就整表重建）。
+            const base = px || _full_rect();
+            const pad = Math.max(ERASE_HISTORY_PAD_MIN,
+                Math.round(Math.max(base.w, base.h) * ERASE_HISTORY_PAD_RATIO));
+            historyPx = _pad_rect(base, pad);
             const ok = await layer.render_document(pendingHistory, {
                 ...render_options(view),
-                // 历史只铺进包络盒（物理像素、相对离屏表面）：盒外内容永远不会被呈现
-                scissor: px,
+                // 历史只铺进历史矩形（物理像素、相对离屏表面）：盒外内容永远不会被呈现
+                scissor: historyPx,
             });
             if (!ok) throw new Error('document 渲染失败');
-            historyPx = px || _full_rect();
         }
     }
 
     /**
-     * erase 的包络盒增长：整表重建「历史 + 已提交段」到给定 scissor。
-     * 已提交段并入同一次 render_document（一次 pass + 一次呈现）：与逐段重放
-     * 的像素序列等价（同一混合公式、同一绘制次序），但省掉 N 次 present。
+     * erase 的包络盒增长：把「历史 + 已提交段」整体重画进新的历史矩形。
+     * 同一次 render_document（一次 pass + 一次呈现），几何完全驻留：
+     * forceFull 只清空离屏并全区间重绘，不重新镶嵌/上传历史。
      * 历史为空时无可见对象可擦，直接跳过（下一次提交在新盒内仍是空表面）。
-     * @param {{x,y,w,h}} scissor - 历史矩形（物理像素，通常比呈现盒大一圈以摊销重建）
+     * @param {{x,y,w,h}} scissor - 历史矩形（物理像素，通常比呈现盒大一圈以摊销重画）
      */
     async function _replay_erase(scissor) {
-        if (pendingHistory.length === 0) return;
-        const table = replayStrokes.length > 0 ? pendingHistory.concat(replayStrokes) : pendingHistory;
-        const ok = await layer.render_document(table, {
+        if (historyCount === 0) return;
+        // forceFull：驻留表不变（历史 + 已提交段仍在），只清空离屏并按新 scissor
+        // 全区间重画。旧路径靠 render_strokes 的 diverged 标记触发整表重建，
+        // 会把整份历史重新镶嵌/上传（800 笔实测 ~0.5s/次，是卡顿的大头）。
+        const ok = await layer.render_document(pendingHistory, {
             ...render_options(view),
             scissor,
+            forceFull: true,
         });
         if (!ok) throw new Error('document 重放失败');
         stats.replays += 1;
@@ -654,8 +706,8 @@ export function create_preview_stage(options = {}) {
      * 提交一批增量段（在链尾执行）：
      *  - 首批：建表面（首帧即子矩形）+ erase 铺历史，再提交；
      *  - 后续：包络盒增长时扩展呈现矩形。draw 到此为止；erase 若超出「历史已铺
-     *    矩形」才整表重建（重放时把历史矩形按 ERASE_HISTORY_PAD_* 外扩摊销后续
-     *    增长，呈现窗口仍收回紧凑包络盒）。
+     *    矩形」才整表重放（forceFull 重画，几何不重镶嵌；历史矩形按
+     *    ERASE_HISTORY_PAD_* 外扩摊销后续增长，呈现窗口仍收回紧凑包络盒）。
      */
     async function _submit_batch(list) {
         if (!surfaceReady) {
@@ -664,11 +716,13 @@ export function create_preview_stage(options = {}) {
             await _ensure_surface();
         } else if (_track_rect(list)) {
             const px = _apply_present_rect();   // 交换链扩展到新包络盒
-            if (strokeKind === 'erase' && !_contains(historyPx, px)) {
-                const base = px || _full_rect();
+            // px 为 null = 整屏呈现（归一化）；按整幅表面判定覆盖，否则整屏后
+            // 每段都会误判「超出历史矩形」而重复重放。
+            const need = px || _full_rect();
+            if (strokeKind === 'erase' && historyPx && !_contains(historyPx, need)) {
                 const pad = Math.max(ERASE_HISTORY_PAD_MIN,
-                    Math.round(Math.max(base.w, base.h) * ERASE_HISTORY_PAD_RATIO));
-                historyPx = _pad_rect(base, pad);
+                    Math.round(Math.max(need.w, need.h) * ERASE_HISTORY_PAD_RATIO));
+                historyPx = _pad_rect(need, pad);
                 await _replay_erase(historyPx);
             }
         }
@@ -690,11 +744,11 @@ export function create_preview_stage(options = {}) {
         chain = chain.then(async () => {
             if (destroyed || unavailable) return false;
             pendingHistory = Array.isArray(strokes) ? strokes.slice() : [];
+            historyCount = pendingHistory.length;   // 前缀 = 已提交历史（其后为预览段）
             view = resolve_view();      // 视图整笔冻结（后续提交一律用它）
             strokeRect = null;
             strokeKind = null;
             surfaceReady = false;       // 复位标记：首批提交时 reset_layer()
-            replayStrokes.length = 0;
             historyPx = null;
             lastSubmit = null;
             activeFlag = true;
@@ -754,7 +808,7 @@ export function create_preview_stage(options = {}) {
             // 只复位表面：预览像素不残留，且不逐笔重复编译管线。
             try { if (layer) layer.reset(); } catch { /* 设备可能已失效 */ }
             pendingHistory = [];
-            replayStrokes.length = 0;
+            historyCount = 0;
             historyPx = null;
             return true;
         }).catch(() => false);

@@ -104,6 +104,18 @@ describe('瓦片网格几何', () => {
                 '2_0', '2_1', '2_2', '2_3', '3_0', '3_1', '3_2', '3_3'].sort()
         );
     });
+
+    test('未初始化瓦片（无 ctx/rect）：rebuild_tile 与 add_stroke 安全跳过', () => {
+        // WebGPU 批注模式：init.js 跳过 init_tiles，tileInfos 有条目但无表面。
+        // 旧实现 ctx.save()/rect.x 直接抛 TypeError（首个批注笔画被中断）。
+        const tr = makeRenderer();
+        assert.doesNotThrow(() => tr.rebuild_tile(tr.tileInfos[0]));
+        assert.doesNotThrow(() => tr.add_stroke({
+            type: 'draw', lineWidth: 5,
+            points: [{ fromX: 0, fromY: 0, toX: 10, toY: 10 }, { fromX: 10, fromY: 10, toX: 20, toY: 0 }],
+            bounds: { minX: 0, minY: 0, maxX: 20, maxY: 10 },
+        }));
+    });
 });
 
 describe('可见瓦片计算', () => {

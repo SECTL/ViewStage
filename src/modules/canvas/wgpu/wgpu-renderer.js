@@ -374,7 +374,8 @@ export function create_wgpu_renderer(canvas, options = {}) {
             culledSections: 0,
             lastUploadBytes: 0,
             lastDelta: 'none', // 'none' | 'append' | 'rebuild'
-            diverged: false,   // render_strokes 叠加过像素 -> 下一次 render_document 必须整表重建
+            diverged: false,   // render_strokes 叠加过像素 -> 下一次 render_document 必须清空重绘
+            forceClear: false, // 下一帧必须清空离屏重画（diverged 的收口；不做整表重建）
         },
     };
 
@@ -727,10 +728,12 @@ export function create_wgpu_renderer(canvas, options = {}) {
             for (const s of strokes) if (s && typeof s === 'object') next.push(s);
         }
         if (r.diverged) {
-            // 表面被 render_strokes 叠加过：快照不再代表表面内容 → 整表重建
+            // 表面被 render_strokes 叠加过：离屏像素不能再复用，但**驻留快照本身
+            // 仍然有效**（render_strokes 从不改写快照）→ 照常做 LCP 同步（可命中
+            // 追加/截断分支，不重新镶嵌），只把本帧标记为必须清空重绘。
+            // 旧实现直接整表重建：每次 draw 预览之后的首次文档渲染都要 O(N) 重镶嵌。
             r.diverged = false;
-            _resident_rebuild(next, opts);
-            return 'rebuild';
+            r.forceClear = true;
         }
         const prev = r.strokes;
         const max = Math.min(prev.length, next.length);
@@ -1111,6 +1114,8 @@ export function create_wgpu_renderer(canvas, options = {}) {
 
         // ---- pass 2：离屏 → 交换链合成（可只呈现子矩形） ----
         const currentTexture = state.context.getCurrentTexture();
+        // 先建 bind 再写 uv（首帧 uniform 由 ensureCompositeBind 创建，见 render_document 同处注释）
+        const compositeBind = ensureCompositeBind();
         writeCompositeUv();
         const present = encoder.beginRenderPass(with_pass_timestamps({
             label: 'wgpu-annotation-present',
@@ -1123,7 +1128,7 @@ export function create_wgpu_renderer(canvas, options = {}) {
         }, 'present'));
         if (probe_enabled()) probe_count('render_passes');
         present.setPipeline(state.pipelines.composite);
-        present.setBindGroup(0, ensureCompositeBind());
+        present.setBindGroup(0, compositeBind);
         present.draw(3);
         if (probe_enabled()) probe_count('composite_draw_calls');
         present.end();
@@ -1166,7 +1171,16 @@ export function create_wgpu_renderer(canvas, options = {}) {
         // 「表面失效」三态：从未创建 / 尺寸（DPR）变化 / 上一帧已标记待清空
         const [pw, ph] = surfacePixelSize();
         const surfaceStale = !state.offscreen || state.offscreenW !== pw || state.offscreenH !== ph;
-        const needsFull = delta === 'rebuild' || state.offscreenFresh || surfaceStale;
+        // forceFull：调用方要求「保持驻留表不变，但把整份文档重画进目标」。
+        // 与 rebuild 的区别是**不重新镶嵌/上传**（resident 快照仍然有效）：
+        // 典型用途 = 预览层 erase 的包络盒增长（scissor 变了，已画像素不能复用，
+        // 但历史几何完全驻留）。只做一次 clear + 全区间 GPU 重绘。
+        // forceClear：上一帧 render_strokes 叠加过离屏像素（diverged）→ 像素作废，
+        // 但快照仍有效，同样只清空重画、不重镶嵌。
+        const forceFull = renderOptions.forceFull === true;
+        const forceClear = r.forceClear === true;
+        r.forceClear = false;
+        const needsFull = forceFull || forceClear || delta === 'rebuild' || state.offscreenFresh || surfaceStale;
 
         // 幂等：笔画表未变且表面有效 → 不提交、不重绘
         if (delta === 'none' && !needsFull) {
@@ -1270,6 +1284,9 @@ export function create_wgpu_renderer(canvas, options = {}) {
         // 脏矩形，否则区域外内容丢失）。呈现子矩形（presentRect）把交换链本身
         // 缩小到脏区，因此这里仍是「整个交换链」的完整合成，只是面积更小。
         const currentTexture = state.context.getCurrentTexture();
+        // 先建 bind（首帧会在此创建 compositeUniform），再写 uv：旧顺序在首帧
+        // uniform 尚不存在时静默跳过写入，合成按全零 uv 采样（整屏压进小交换链）。
+        const compositeBind = ensureCompositeBind();
         writeCompositeUv();
         // loadOp 'clear' 保留（不是正确性需要：合成三角形覆盖整个交换链且无混合）。
         // clear 在 TBDR 上通常比 load 便宜（load 要把旧内容读进 tile 内存）；
@@ -1286,7 +1303,7 @@ export function create_wgpu_renderer(canvas, options = {}) {
         }, 'present'));
         if (probe_enabled()) probe_count('render_passes');
         present.setPipeline(state.pipelines.composite);
-        present.setBindGroup(0, ensureCompositeBind());
+        present.setBindGroup(0, compositeBind);
         present.draw(3);
         if (probe_enabled()) probe_count('composite_draw_calls');
         present.end();
@@ -1550,17 +1567,22 @@ export function create_wgpu_renderer(canvas, options = {}) {
         const nw = Number.isFinite(w) ? w : 0;
         const nh = Number.isFinite(h) ? h : 0;
         const nd = Number.isFinite(dpr) && dpr > 0 ? dpr : 1;
+        const changed = state.width !== nw || state.height !== nh || state.dpr !== nd;
         state.width = nw;
         state.height = nh;
         state.dpr = nd;
         // 交换链尺寸 = 呈现子矩形（按新表面尺寸重新夹取）或整屏；
         // 离屏表面始终是逻辑尺寸 × dpr（surfacePixelSize）。
-        set_present_rect(state.presentRect);
+        // 尺寸未变时**不动交换链**：预览每笔 begin 都会 resize，旧实现按上一笔的
+        // 呈现矩形重设一次交换链（随后又被本笔的矩形覆盖）= 每笔多一次
+        // ResizeBuffers（D3D12 需等在途 Present，是卡顿的高风险点）。
+        if (changed) set_present_rect(state.presentRect);
     }
 
     /**
-     * 复位表面内容但保留 device / 管线 / 顶点缓冲容量：
-     * 驻留水位归零（笔画表从头同步），离屏累积纹理下次渲染以首帧 clear 复用。
+     * 复位表面内容但保留 device / 管线 / 顶点缓冲容量 / 驻留快照：
+     * 离屏累积纹理下次渲染以首帧 clear 复用，笔画表由下一次 render_document
+     * 的 LCP 同步（追加/截断免重镶嵌）。
      * 语义 = 「同一设备上换一张空白纸」，用于预览 stage 每条笔画复用核心
      * （避免逐笔新建 device / 重新编译管线）。
      *
@@ -1590,22 +1612,19 @@ export function create_wgpu_renderer(canvas, options = {}) {
             state.compositeBind = null;
         }
         const r = state.resident;
-        // 原地清空（保留容量）：预览每笔复位，换新数组 = 每笔重新增长一遍
-        r.strokes.length = 0;
-        r.signatures.length = 0;
-        r.sections.length = 0;
-        // 水位原地归零（对象复用），区间池 / 暂存数组保留容量
-        r.used.vertices = 0;
-        r.used.indices = 0;
-        r.uploaded.vertices = 0;
-        r.uploaded.indices = 0;
+        // 保留驻留快照与上传水位：复位只作废**离屏像素**（下次渲染首帧 clear），
+        // 快照仍代表「已镶嵌的笔画表」。下一次 render_document 用 LCP 同步：
+        // 纯追加/纯截断都无需重新镶嵌（旧实现清空快照 → 每笔首次文档渲染 O(N)
+        // 重镶嵌，800 笔实测 ~0.4s；这是 erase 预览起笔长任务的来源）。
         r.ranges = r.rangesPrimary;
         r.rangesPrimary.length = 0;
         r.rangesFallback.length = 0;
-        r.syncScratch.length = 0;   // 释放旧笔画引用（容量由引擎保留）
+        r.syncScratch.length = 0;   // 暂存只释放引用（容量由引擎保留）
         r.lastUploadBytes = 0;
         r.lastDelta = 'none';
+        // 表面语义上已空白：diverged 不再成立；forceClear 无意义（首帧必 clear）
         r.diverged = false;
+        r.forceClear = false;
     }
 
     /** 驻留管线统计（探针 / 开发者面板 / 测试）：容量、水位、剔除与上传字节 */

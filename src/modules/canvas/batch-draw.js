@@ -309,6 +309,10 @@ class RealtimeBatchDrawManager {
         for (const info of tr.tileInfos) {
             if (keys.has(info.key)) {
                 const ctx = info.ctx;
+                // 瓦片表面未初始化（WebGPU 批注模式：init.js 跳过 init_tiles，
+                // tileInfos 条目存在但 ctx 为空）→ 无可配置的 2D 上下文，跳过。
+                // 旧实现直接 ctx.save() → 首个 pointerdown 抛异常、该笔丢失。
+                if (!ctx) continue;
                 const dpr = info.dpr;
                 ctx.save();
                 ctx.setTransform(dpr, 0, 0, dpr,
@@ -1245,11 +1249,15 @@ class RealtimeBatchDrawManager {
             this.drawInterval = 1000 / this.currentFps;
         }
 
-        this._each_visible_tile((ctx, info) => {
-            ctx.imageSmoothingEnabled = false;
-            ctx.lineCap = 'round';
-            ctx.lineJoin = 'round';
-        });
+        // 仅 overlay 路径需要预置瓦片 2D 上下文状态；WGPU 预览接管时不触碰瓦片
+        // （overlay 已隐藏，且 WGPU 模式下瓦片可能从未初始化）。
+        if (!this._previewSink) {
+            this._each_visible_tile((ctx, info) => {
+                ctx.imageSmoothingEnabled = false;
+                ctx.lineCap = 'round';
+                ctx.lineJoin = 'round';
+            });
+        }
 
         this._lastSinkCommand = null;
         if (this._previewSink) {

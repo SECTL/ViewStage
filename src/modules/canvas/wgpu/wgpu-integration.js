@@ -299,7 +299,11 @@ export function create_wgpu_integration(options = {}) {
             // 并对画布外笔画做绘制期剔除；draw/erase 交错顺序由区间类型切换保持）。
             const ok = await r.render_document(list, opts);
             if (probe_enabled()) probe_count('render_calls');
-            if (!ok) throw new Error('document 渲染失败');
+            if (!ok) {
+                // 带上底层原因（设备请求失败 / 已销毁），否则回退日志只有「渲染失败」无从定位
+                const cause = r.init_error ? `：${r.init_error.message || r.init_error}` : (r.destroyed ? '：渲染器已销毁' : '');
+                throw new Error(`document 渲染失败${cause}`);
+            }
             const frame = r.last_frame || {};
             stats.drawCalls = frame.drawCalls || 0;
             stats.eraseCalls = frame.eraseCalls || 0;

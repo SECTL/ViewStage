@@ -25,6 +25,7 @@ import { CameraManager } from './modules/camera/camera.js'; // camera_format_blo
 import { resetContextState } from './modules/canvas/context-state.js'; // updateContextState 包装器已死，随其移除导入
 import { renderStrokesToContext, getPenEffectMode } from './modules/canvas/stroke-renderer.js';
 import { create_render_backend_scheduler } from './modules/canvas/render-backend/index.js'; // 渲染后端调度（Canvas2D / WebGPU 隔离层）
+import { create_preview_sink } from './modules/canvas/preview-sink.js'; // 实时预览 sink 会话状态机（P1-4 竞态收口）
 import { create_webgpu_backend } from './modules/canvas/render-backend/webgpu-backend.js'; // 导出 GPU 读回注入（包一层工厂加 readbackPng）
 import { createHistoryCompactor } from './modules/canvas/history-compactor.js';
 import { create_compare_manager } from './modules/compare/index.js'; // 双图对照（Compare）：模式进入/退出 + 窗格隔离
@@ -217,127 +218,29 @@ function main_wgpu_preview_takes_over() {
  */
 function main_get_preview_sink() {
     if (!renderPreviewSink) {
-        renderPreviewSink = {
-            stage: null,          // create_preview_stage 实例（跨笔画复用，核心按笔画重建）
-            stagePromise: Promise.resolve(false),
-            // 合并提交能力（K 点/批）：batch-draw 据此把多次 flush 的增量段攒成
-            // 一条 stroke 一次提交 —— 减少 sink 调用与预览 stage 每提交对象，
-            // 语义不变（前导节点/笔效宽度/收尾补齐全部保留，见 batch-draw 文件头）
+        renderPreviewSink = create_preview_sink({
             batching: PREVIEW_SINK_BATCH,
-            beginning: false,
-            forwarding: false,    // stage 就绪且补放完毕：后续段直接转发
-            unavailable: false,   // WebGPU 预览 sticky 不可用 → 本会话回退 Canvas2D overlay
-            recorded: [],         // 本笔已提交的段（stage 失败时原样回放到 overlay）
-            pending: [],          // stage 就绪前缓存的 flush 批次（就绪后按序补放）
-            get ready() { return this.forwarding && !!this.stage; },
-
-            /** 一条笔画开始：确保 stage 就绪并把当前历史合成进预览表面 */
-            begin() {
-                if (this.unavailable) return Promise.resolve(false);
-                if (this.beginning) return this.stagePromise;
-                this.recorded.length = 0;
-                this.pending.length = 0;
-                this.forwarding = false;
-                this.beginning = true;
-                this.stagePromise = (async () => {
-                    const mod = await import('./modules/canvas/wgpu/wgpu-annotation-layer.js');
-                    if (!this.stage) {
-                        this.stage = mod.create_preview_stage({
-                            container: () => dom.canvasWrapper,
-                            getConfig: () => DRAW_CONFIG,
-                            getState: () => state,
-                            getStrokes: () => state.strokeHistory,
-                            // 视图约定：'canvas' = 预览画布与主批注画布一样挂在带 CSS
-                            // transform 的 canvasWrapper 内，平移/缩放由容器 CSS
-                            // transform 独家承担，着色器必须按画布坐标系输出
-                            // （offset/scale 恒等）——否则叠加两次，预览笔与历史
-                            // 笔迹/图片错位。常量见 wgpu-annotation-layer.js
-                            space: 'canvas',
-                            hooks: { onInactive: (reason) => this._deactivate(reason) },
-                        });
-                    }
-                    const ok = await this.stage.begin(state.strokeHistory);
-                    if (!ok) {
-                        this._deactivate('stage.begin 失败');
-                        return false;
-                    }
-                    // 历史已合成：把 begin 之前缓存的批次按序补放（一笔开头几帧）
-                    while (this.pending.length > 0) {
-                        const items = this.pending.shift();
-                        if (!(await this.stage.submit_segments(items))) return false;
-                    }
-                    this.forwarding = true;
-                    return true;
-                })().catch((err) => {
-                    console.warn('[preview] WGPU 实时预览 stage 创建失败，回退 Canvas2D overlay：', err);
-                    this._deactivate(err && err.message ? err.message : String(err));
-                    return false;
-                }).finally(() => { this.beginning = false; });
-                return this.stagePromise;
+            get_strokes: () => state.strokeHistory,
+            get_batch_manager: () => window.batchDrawManager,
+            // stage 工厂按需动态 import：Canvas2D 路径零 wgpu 模块加载（与调度器同策略）。
+            // 会话状态机（begin/end 不交错、失败回放）在 preview-sink.js 内实现并单测。
+            load_stage: async () => {
+                const mod = await import('./modules/canvas/wgpu/wgpu-annotation-layer.js');
+                return mod.create_preview_stage({
+                    container: () => dom.canvasWrapper,
+                    getConfig: () => DRAW_CONFIG,
+                    getState: () => state,
+                    getStrokes: () => state.strokeHistory,
+                    // 视图约定：'canvas' = 预览画布与主批注画布一样挂在带 CSS
+                    // transform 的 canvasWrapper 内，平移/缩放由容器 CSS
+                    // transform 独家承担，着色器必须按画布坐标系输出
+                    // （offset/scale 恒等）——否则叠加两次，预览笔与历史
+                    // 笔迹/图片错位。常量见 wgpu-annotation-layer.js
+                    space: 'canvas',
+                    hooks: { onInactive: (reason) => renderPreviewSink?._deactivate(reason) },
+                });
             },
-
-            /** 一次 flush 的增量段（batch-draw 调用；sink 协议；合并模式下为 K 个 flush 攒的一批） */
-            submit_segments(segments) {
-                if (this.unavailable) return null;
-                const items = Array.isArray(segments) ? segments : [];
-                if (items.length === 0) return null;
-                this.recorded.push(...items);
-                if (this.forwarding && this.stage) {
-                    // 直接对 stage 返回的 Promise 挂一次 catch，不再 Promise.resolve
-                    // 包一层（P3 实测该模式 557ns/次，直接挂 catch ~6ns 量级）
-                    const p = this.stage.submit_segments(items);
-                    return (p && typeof p.catch === 'function') ? p.catch(() => false) : p;
-                }
-                if (!this.beginning) this.begin();   // 防御：未被 begin 过
-                this.pending.push(items);            // stage 未就绪：缓存，就绪后按序补放
-                return null;
-            },
-
-            /** 一条笔画结束：末段收尾 + 预览表面销毁（batch-draw 调用；sink 协议） */
-            end(tail) {
-                const stage = this.stage;
-                const tailItems = Array.isArray(tail) ? tail : [];
-                if (tailItems.length > 0) this.recorded.push(...tailItems);
-                this.forwarding = false;
-                if (!stage) {
-                    this.recorded.length = 0;
-                    this.pending.length = 0;
-                    return Promise.resolve();
-                }
-                return Promise.resolve(stage.end(tailItems))
-                    .catch((err) => { console.warn('[preview] 预览表面收尾异常：', err); })
-                    .finally(() => { this.recorded.length = 0; this.pending.length = 0; });
-            },
-
-            /** stage 运行期失败：卸载 sink 并把已提交段原样回放到 Canvas2D overlay */
-            _deactivate(reason) {
-                if (this.unavailable) return;
-                this.unavailable = true;
-                this.stage = null;
-                this.forwarding = false;
-                const bdm = window.batchDrawManager;
-                if (bdm) {
-                    bdm.set_preview_sink(null);
-                    bdm.show_overlay();
-                    const recorded = this.recorded;
-                    this.recorded = [];
-                    this.pending = [];
-                    if (recorded.length > 0 && typeof bdm.batch_draw_submit_raw_commands === 'function') {
-                        // 原样回放（宽度即实时预览真值）——预览连续、不丢段
-                        bdm.batch_draw_submit_raw_commands(recorded);
-                    }
-                    // 合并模式下 batch-draw 缓冲里可能还有未提交的残留段（晚于已提交段）：
-                    // 取出并按序追加回放 —— recorded + 残留 = 本笔全量，次序不乱
-                    if (typeof bdm.take_sink_pending === 'function') {
-                        const stranded = bdm.take_sink_pending();
-                        if (stranded.length > 0 && typeof bdm.batch_draw_submit_raw_commands === 'function') {
-                            bdm.batch_draw_submit_raw_commands(stranded);
-                        }
-                    }
-                }
-                console.info(`[preview] WebGPU 实时预览不可用（${reason}），本笔剩余预览回退 Canvas2D overlay`);
-            },
-        };
+        });
     }
     return renderPreviewSink;
 }
@@ -1073,6 +976,18 @@ function main_load_source_data(sourceId) {
 
 // 切换到新源：保存当前源 → 加载目标源 → 重绘 → 刷新UI
 async function main_update_source(newSourceId) {
+    if (!currentSourceId) {
+        // 启动期首个源接管：摄像头连接是异步的（启动屏不等它），用户在它就绪前
+        // 可能已经开始批注。此时若走「保存旧源 → 加载新源」的切换路径，新源分支会把
+        // strokeHistory 清空（首笔丢失的直接原因）。首个源直接登记 id，保留现有
+        // 笔画与画布（随后的提交/渲染照常）。
+        currentSourceId = newSourceId;
+        main_update_move_bound();
+        main_update_canvas_position();
+        main_update_canvas_transform();
+        main_update_history_button_status();
+        return;
+    }
     main_save_current_source_data();
     main_load_source_data(newSourceId);
     main_delete_draw_canvas();
@@ -1840,7 +1755,18 @@ function main_setup_gesture_system() {
             if (state.strokePointerId !== null && ev.id !== state.strokePointerId && input.activeCount > 0) return;
             main_flush_last_segment(ev.position.x, ev.position.y);
             main_hide_drawing_mode();
-            await main_submit_stroke();
+            // 收笔即结束本笔（与 main_finish_active_stroke 同一状态收口）：
+            // 不清理的话 isDrawing 永远为真，下一次 inputDown 被早退挡掉，
+            // 用户观感即「画一笔后整个程序卡死」。
+            // 清理放在提交之后：提交期间 isDrawing 保持为真，新的 pointerdown
+            // 仍被早退挡住，不会与尚未收尾的提交交错（batch_draw_delete_all
+            // 会清掉新一笔的 sink 状态）。
+            try {
+                await main_submit_stroke();
+            } finally {
+                state.isDrawing = false;
+                state.strokePointerId = null;
+            }
             if (state.drawMode === 'eraser') main_hide_eraser_hint();
         }
         if (!state.isScaling) {
@@ -3140,9 +3066,17 @@ async function main_submit_stroke() {
                 await main_render_all_strokes(strokeBounds);
             }
         } else {
-            if (main_wgpu_bypasses_tiles()) {
+            // WGPU 配置下先让调度器决策/初始化：未决策时 main_wgpu_bypasses_tiles()
+            // 为 false，旧代码会误走瓦片路径；而 WGPU 模式下 init.js 跳过 init_tiles，
+            // tileRenderer.add_stroke 读到未初始化的 info.rect → 抛异常（首个批注笔
+            // 画在提交后丢渲染，输入状态被污染，用户观感即「卡死」）。
+            const wantsWebgpu = DRAW_CONFIG.annotationBackend === 'webgpu'
+                && typeof navigator !== 'undefined' && !!navigator.gpu;
+            if (wantsWebgpu || main_wgpu_bypasses_tiles()) {
                 // WebGPU 接管：新笔画同样走全量保序提交（draw/erase run 顺序）
-                await main_wgpu_render_all();
+                if (!(await main_wgpu_render_all()) && window.tileRenderer) {
+                    await window.tileRenderer.add_stroke(state.currentStroke);
+                }
             } else if (window.tileRenderer) {
                 await window.tileRenderer.add_stroke(state.currentStroke);
             }

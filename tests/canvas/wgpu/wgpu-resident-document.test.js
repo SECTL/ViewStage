@@ -241,6 +241,23 @@ describe('驻留式文档管线 — 增量上传与快照 LCP', () => {
         assert.ok(tailBytes < fullBytes, `尾笔增量 ${tailBytes}B 应小于全量 ${fullBytes}B`);
     });
 
+    test('forceFull：快照不变也清空重绘全部可见区段，且不重新镶嵌/上传', async () => {
+        const { fake, renderer } = setup();
+        const passes = capturePasses(fake);
+        const writes = captureWrites(fake);
+        const list = [line(10), line(10, 0, 10)];
+        await renderer.render_document(list, view);
+        passes.length = 0;
+        writes.length = 0;
+
+        assert.equal(await renderer.render_document(list, { ...view, forceFull: true }), true);
+        assert.equal(writes.length, 0, '驻留表未变：不得重新镶嵌/上传');
+        assert.equal(passes[0].loadOp, 'clear', 'forceFull 仍需清空后重绘（目标内容不可复用）');
+        const draws = passes[0].draws.filter((d) => d.type === 'drawIndexed');
+        assert.ok(draws.length >= 1, '全部可见区段重画');
+        assert.equal(renderer.document_stats().lastDelta, 'none');
+    });
+
     test('原地改写被签名发现：同对象 points 变长 → 整表重建', async () => {
         const { fake, renderer } = setup();
         const passes = capturePasses(fake);
@@ -288,6 +305,17 @@ describe('呈现子矩形（present rect）', () => {
         await renderer.render_document([line(10), line(4, 0, 10)], view);
         const uv = uvWrites[uvWrites.length - 1];
         assert.deepEqual(uv, [0, 0, 1, 1]);
+    });
+
+    test('首帧即写 uv 窗口：composite uniform 由本次渲染创建时也不得跳过', async () => {
+        const { fake, renderer } = setup();
+        const uvWrites = captureCompositeUv(fake);
+        // 先设呈现子矩形，再首次渲染：compositeUniform 此时尚不存在
+        renderer.set_present_rect({ x: 50, y: 20, w: 100, h: 40 });
+        await renderer.render_document([line(10)], view);
+        assert.equal(uvWrites.length, 1, '首帧必须写入 uv（旧顺序会静默跳过 → 全零采样）');
+        const expected = [50 / 200, 20 / 100, 100 / 200, 40 / 100];
+        for (let i = 0; i < 4; i++) assert.ok(Math.abs(uvWrites[0][i] - expected[i]) < 1e-6, `uv[${i}]`);
     });
 
     test('子矩形越界自动夹取；整屏矩形归一化为 null', async () => {
@@ -400,6 +428,47 @@ describe('表面复位（reset_surface）— 跨复位复用离屏纹理与合�
         const offscreens = offscreenTextures(fake);
         assert.deepEqual(Array.from(offscreens[1].size), [400, 200]);
         assert.equal(passes[0].loadOp, 'clear');
+    });
+
+    test('复位保留驻留快照：下一份文档按 LCP 追加，不重新镶嵌历史', async () => {
+        const { fake, renderer } = setup();
+        const writes = captureWrites(fake);
+        const passes = capturePasses(fake);
+        const a = line(100);
+        const b = line(2, 0, 20);
+        await renderer.render_document([a], view);
+        renderer.reset_surface();
+        writes.length = 0;
+        passes.length = 0;
+        await renderer.render_document([a, b], view);
+        assert.equal(passes[0].loadOp, 'clear', '复位后首帧必须清空（像素已作废）');
+        const bytes = writes.reduce((s, w) => s + w.bytes, 0);
+        // 对照：同一文档在全新渲染器上一次性全量渲染的上传字节
+        const { fake: fake2, renderer: renderer2 } = setup();
+        const writes2 = captureWrites(fake2);
+        await renderer2.render_document([a, b], view);
+        const full = writes2.reduce((s, w) => s + w.bytes, 0);
+        assert.ok(bytes > 0 && bytes < full / 5, `只传新增笔画（${bytes}B « 全量 ${full}B）`);
+    });
+
+    test('render_strokes 后的首个文档帧：清空重画但复用快照（不做整表重建）', async () => {
+        const { fake, renderer } = setup();
+        const writes = captureWrites(fake);
+        const passes = capturePasses(fake);
+        const a = line(100);
+        const b = line(2, 0, 20);
+        await renderer.render_document([a], view);
+        await renderer.render_strokes([line(4, 5, 5)], view);   // 叠加一笔 → diverged
+        writes.length = 0;
+        passes.length = 0;
+        await renderer.render_document([a, b], view);
+        assert.equal(passes[0].loadOp, 'clear', '叠加过的表面不得 load（旧像素不可复用）');
+        const bytes = writes.reduce((s, w) => s + w.bytes, 0);
+        const { fake: fake2, renderer: renderer2 } = setup();
+        const writes2 = captureWrites(fake2);
+        await renderer2.render_document([a, b], view);
+        const full = writes2.reduce((s, w) => s + w.bytes, 0);
+        assert.ok(bytes > 0 && bytes < full / 5, `只镶嵌新增笔画（${bytes}B « 全量 ${full}B）`);
     });
 
     test('尺寸已变化时复位：立即丢弃旧表面，下次渲染按新尺寸重建', async () => {

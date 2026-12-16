@@ -501,6 +501,9 @@ class TileRenderer {
     }
 
     rebuild_tile(info) {
+        // 瓦片表面未初始化（WebGPU 批注模式：init.js 跳过 init_tiles，
+        // tileInfos 条目存在但没有 canvas/ctx/rect）→ 无可重建内容。
+        if (!info || !info.ctx || !info.rect) return;
         const ctx = info.ctx;
         const rect = info.rect;
         const dpr = info.dpr;
@@ -630,12 +633,16 @@ class TileRenderer {
             halfWidth
         );
         if (infos.length === 0) return;
+        // 瓦片表面未初始化（WebGPU 批注模式）→ 没有可绘制的 2D 上下文。
+        // 旧实现直接 ctx.save()/rect.x → TypeError，首个批注笔画的提交被中断。
+        const usable = infos.filter(i => i.ctx && i.rect);
+        if (usable.length === 0) return;
 
-        const uniqueKeys = new Set(infos.map(i => i.key));
+        const uniqueKeys = new Set(usable.map(i => i.key));
 
         /* 单 tile —— 直接渲染，无需 offscreen 中间层 */
-        if (infos.length === 1) {
-            const info = infos[0];
+        if (usable.length === 1) {
+            const info = usable[0];
             const ctx = info.ctx;
             const rect = info.rect;
             const dpr = info.dpr;
@@ -649,10 +656,11 @@ class TileRenderer {
 
         /* 多 tile —— 同 DPR 前提下用 offscreen canvas 预渲染后 blit */
         /* 注：不存在多显示器混合 DPR 场景，无需对 DPR 分组 */
-        const mainDpr = infos[0].dpr;
-        if (infos.some(i => i.dpr !== mainDpr)) {
+        const mainDpr = usable[0].dpr;
+        if (usable.some(i => i.dpr !== mainDpr)) {
             for (const info of this.tileInfos) {
                 if (!uniqueKeys.has(info.key)) continue;
+                if (!info.ctx || !info.rect) continue;
                 const ctx = info.ctx;
                 const rect = info.rect;
                 const dpr = info.dpr;
@@ -681,6 +689,7 @@ class TileRenderer {
         /* 将预渲染结果 blit 到各 tile，仅绘制 tile 与 stroke 交集区域 */
         for (const info of this.tileInfos) {
             if (!uniqueKeys.has(info.key)) continue;
+            if (!info.ctx || !info.rect) continue;
             const ctx = info.ctx;
             const rect = info.rect;
             const clipX = Math.max(rect.x, sx);
