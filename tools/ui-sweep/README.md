@@ -34,8 +34,11 @@ node tools/ui-sweep/sweep.mjs --page index --json out.json --headed   # 可选�
 - 页面：`index.html`、`settings.html`、`oobe.html`（`splashscreen.html` 未覆盖）。
 - 主窗口步骤：启动、滚轮缩放、进入批注、画一笔、橡皮一笔、撤销、黑板开/关、对照按钮、设置按钮、GPU 状态、未捕获异常汇总。
 - 设置窗口步骤：关键控件存在、WebGPU 开关保存、主题选择、元素监听器诊断（`DOMDebugger.getEventListeners`）。
-- 已知未解疑点（记录在案，不作失败判定）：
-  - `webgpuAnnotationToggle` 的 change 监听存在但保存调用未触发（同区域的 `palmEraserToggle` 正常）；
-  - 黑板关闭按钮点击后 `is_open` 在 3s 内仍为 true。
+- 已查明的两个疑点：
+  - 设置页 `webgpuAnnotationToggle`：并非应用缺陷，而是巡检驱动过早——`settings.js` 的
+    `DOMContentLoaded` 处理器先 `await i18n.init_start()` 才绑定 change。巡检现在先等待
+    真实监听就绪（`DOMDebugger.getEventListeners`），并在未发生保存时**判失败**而非静默通过。
+  - 黑板关闭按钮：应用缺陷——黑板模块惰性加载后工具栏事件从未绑定。已修复（`init()` 显式
+    绑定 + 幂等守卫），回归测试见 `tests/blackboard/blackboard-toolbar-events.test.js`。
 - 摄像头用 Edge 的 fake device（`--use-fake-device-for-media-stream`），不是真实相机。
 - Tauri 命令由桩返回固定值，不代表真实后端行为。

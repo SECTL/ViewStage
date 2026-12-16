@@ -348,14 +348,40 @@ try {
     }
 
     if (args.page === 'settings') {
+        // 元素上已挂的事件类型（DOMDebugger.getEventListeners 需要 objectId）
+        const eventListenerTypes = async (id) => {
+            const evalRes = await cdp.send('Runtime.evaluate', {
+                expression: `document.getElementById(${JSON.stringify(id)})`,
+                returnByValue: false,
+            }, sessionId);
+            const objectId = evalRes.result && evalRes.result.objectId;
+            if (!objectId) return [];
+            const listeners = await cdp.send('DOMDebugger.getEventListeners', { objectId }, sessionId);
+            return (listeners.listeners || []).map((l) => l.type);
+        };
+        // settings.js 的 DOMContentLoaded 处理器是 async 的（首个 await 是 i18n.init_start），
+        // readyState=complete 时控件监听可能还没绑定。等真正的 change 监听出现后再驱动，
+        // 避免把「驱动过早」误报成「监听存在但不保存」。
+        const waitForChangeListener = async (id, deadlineMs = 10000) => {
+            const deadline = Date.now() + deadlineMs;
+            let types = [];
+            do {
+                types = await eventListenerTypes(id);
+                if (types.includes('change')) return types;
+                await sleep(50);
+            } while (Date.now() < deadline);
+            return types;
+        };
         await evalStep('settings-dom', `(() => {
             const ids = ['webgpuAnnotationToggle', 'themeGrid'];
             const missing = ids.filter(id => !document.getElementById(id));
             return { missing, themeCards: document.querySelectorAll('#themeGrid .theme-card').length };
         })()`);
+        const appListenerTypes = await waitForChangeListener('webgpuAnnotationToggle');
         await evalStep('settings-toggle-annotation', `(async () => {
             const el = document.getElementById('webgpuAnnotationToggle');
             if (!el) return { skipped: 'no toggle' };
+            const appListenerTypes = ${JSON.stringify(appListenerTypes)};
             const before = el.checked;
             let ownFired = 0;
             el.addEventListener('change', () => { ownFired++; });
@@ -378,12 +404,14 @@ try {
                 await new Promise(r => setTimeout(r, 300));
                 palmSaved = window.__UI_SWEEP__.calls.filter(c => c.command === 'settings_save_all').length;
             }
-            return {
-                before, after: el.checked, ownFired, savedCalls: calls.length,
+            const detail = {
+                appListenerTypes, before, after: el.checked, ownFired, savedCalls: calls.length,
                 lastSave: calls.length ? calls[calls.length - 1].args : null,
                 palmSaved,
                 cachedBackend: cached && cached.settings ? cached.settings.annotationBackend : null,
             };
+            if (!calls.length) throw new Error('webgpuAnnotationToggle change 未触发 settings_save_all：' + JSON.stringify(detail));
+            return detail;
         })()`);
         await evalStep('settings-theme-select', `(async () => {
             const cards = document.querySelectorAll('#themeGrid .theme-card');
@@ -399,15 +427,7 @@ try {
         }))()`);
         // 精确诊断：该元素上到底挂了哪些监听（DOMDebugger.getEventListeners 需 objectId）
         try {
-            const evalRes = await cdp.send('Runtime.evaluate', {
-                expression: "document.getElementById('webgpuAnnotationToggle')",
-                returnByValue: false,
-            }, sessionId);
-            const objectId = evalRes.result && evalRes.result.objectId;
-            const listeners = objectId
-                ? await cdp.send('DOMDebugger.getEventListeners', { objectId }, sessionId)
-                : { listeners: [] };
-            const types = (listeners.listeners || []).map((l) => l.type);
+            const types = await eventListenerTypes('webgpuAnnotationToggle');
             const dupes = await cdp.evaluate("document.querySelectorAll('#webgpuAnnotationToggle').length", { sessionId });
             step('settings-toggle-listeners', types.includes('change'), { types, dupes });
         } catch (err) {

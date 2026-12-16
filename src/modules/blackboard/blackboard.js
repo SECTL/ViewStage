@@ -624,6 +624,10 @@ class BlackboardManager {
 
         this._setup_events();
         this._setup_keyboard_events();
+        // 工具栏事件必须在此绑定：黑板模块是惰性加载的（首次点击 #btnBlackboard 才
+        // import + init），启动时 main_setup_all_events() 里的
+        // `if (window.blackboardManager)` 守卫不成立，不会代为绑定。
+        this.setup_toolbar_events();
         this._sync_page_buttons();
         this._update_page_indicator();
         this._sync_hide_text();
@@ -1248,6 +1252,11 @@ class BlackboardManager {
     }
 
     setup_toolbar_events() {
+        // 幂等：init() 与 main_setup_all_events() 都可能调用（惰性加载后两者先后发生），
+        // 重复绑定会让一次点击触发多次 close()/模式切换。
+        if (this._toolbar_events_bound) return;
+        this._toolbar_events_bound = true;
+
         const dom = window.dom;
 
         // 关闭
