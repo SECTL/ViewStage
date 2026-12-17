@@ -43,8 +43,5 @@ example/
 # OpenCode metadata
 .omo/
 
-# Theme package archives
-*.vst
-
 # Documentation
 docs/

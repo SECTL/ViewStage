@@ -151,29 +151,8 @@ jobs:
           if-no-files-found: warn
           retention-days: 30
 
-  package-themes:
-    runs-on: windows-latest
-    timeout-minutes: 10
-
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Package themes into .vst
-        shell: pwsh
-        working-directory: theme-outboard
-        run: ./pack-themes.ps1 -OutputDir ${{ github.workspace }}/theme-packages
-
-      - name: Upload theme packages
-        uses: actions/upload-artifact@v4
-        with:
-          name: viewstage-themes
-          path: ${{ github.workspace }}/theme-packages/*.vst
-          if-no-files-found: error
-          retention-days: 30
-
   create-release:
-    needs: [build, package-themes]
+    needs: [build]
     runs-on: ubuntu-latest
     if: startsWith(github.ref, 'refs/tags/')
 
@@ -187,7 +166,7 @@ jobs:
           path: artifacts
           merge-multiple: true
 
-      - name: Only keep installer and theme packages
+      - name: Only keep installers
         shell: bash
         run: |
           find artifacts -type f \
@@ -195,7 +174,6 @@ jobs:
             ! -name '*.exe' \
             ! -name '*.deb' \
             ! -name '*.AppImage' \
-            ! -name '*.vst' \
             -delete
 
       - name: Generate release notes
