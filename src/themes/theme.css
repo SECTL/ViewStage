@@ -1,0 +1,2247 @@
+/* ==========================================================================
+   theme.css —— ViewStage 唯一主题样式表（2026-12 重构）
+   --------------------------------------------------------------------------
+   旧结构：src/themes/com.viewstage.theme.{simplify,dark}/ 两个完整主题包，各一份
+   theme.css/settings.css，切换 = 运行时再 append 一个 <link>（会叠加）。
+   新结构：单一 stylesheet；模式由 <html data-mode="light|dark"> 决定，强调色由
+   <html data-accent="blue|...|custom"> 决定，窗口由 <html data-window="main|settings|oobe">
+   区分。
+   旧主题包的规则按窗口隔离保留：
+   - 旧 theme.css（主窗口/OOBE）→ html:not([data-window="settings"])，主窗口专属
+     布局（侧栏/工具栏/画布/浮动面板）→ html[data-window="main"]；
+   - 旧 settings.css（设置窗口）→ html[data-window="settings"]。
+   :root 放浅色值，深色只写差异（文件末尾）。
+   ========================================================================== */
+
+/* ===== 1. 设计令牌（浅色基准） ===== */
+:root {
+    color-scheme: light;
+    --color-canvas: #ffffff;
+    --color-canvas-gradient-start: #ffffff;
+    --color-canvas-gradient-end: #f8f9fa;
+    --color-primary: #111111;
+    --color-primary-active: #242424;
+    --color-brand-accent: #3b82f6;
+    --color-brand-accent-rgb: 59 130 246;
+    --color-brand-accent-light: #6bb3ff;
+    --color-surface-soft: #f8f9fa;
+    --color-surface-card: #f5f5f5;
+    --color-surface-strong: #e5e7eb;
+    --color-surface-elevated: #ffffff;
+    --color-hairline: #e5e7eb;
+    --color-hairline-soft: #f3f4f6;
+    --color-ink: #111111;
+    --color-body: #374151;
+    --color-muted: #6b7280;
+    --color-muted-soft: #898989;
+    --color-on-primary: #ffffff;
+    --color-success: #10b981;
+    --color-success-hover: #059669;
+    --color-warning: #f59e0b;
+    --color-error: #ef4444;
+    --color-error-rgb: 239 68 68;
+    --color-danger-hover: #dc2626;
+    --color-badge-orange: #fb923c;
+    --color-badge-pink: #ec4899;
+    --color-badge-violet: #8b5cf6;
+    --color-badge-emerald: #34d399;
+
+    --rounded-xs: 4px;
+    --rounded-sm: 6px;
+    --rounded-md: 8px;
+    --rounded-lg: 12px;
+    --rounded-xl: 16px;
+    --rounded-pill: 9999px;
+
+    --spacing-xxs: 4px;
+    --spacing-xs: 8px;
+    --spacing-sm: 12px;
+    --spacing-md: 16px;
+    --spacing-lg: 24px;
+    --spacing-xl: 32px;
+    --spacing-xxl: 48px;
+
+    --font-display: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    --font-body: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+
+    --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.05);
+    --shadow-md: 0 4px 12px rgba(0, 0, 0, 0.08);
+    --shadow-lg: 0 8px 32px rgba(0, 0, 0, 0.12);
+
+    --blur-bg: rgba(255, 255, 255, 0.6);
+    --blur-surface: rgba(245, 245, 245, 0.6);
+
+    --btn-height: 40px;
+    --btn-height-sm: 32px;
+    --btn-height-lg: 48px;
+
+    --scrollbar-track: rgba(0, 0, 0, 0.05);
+    --scrollbar-thumb: rgba(0, 0, 0, 0.2);
+    --scrollbar-thumb-hover: rgba(0, 0, 0, 0.3);
+
+    --icon-filter: none;
+
+    /* ===== 模式差异 token（浅色值；深色值在文件末尾 :root[data-mode="dark"]）=====
+       合并前明暗是两个主题包，同一条规则在两边写死了不同的 alpha / 阴影；
+       合成一份样式表后这些差异必须收敛成 token，否则深浅色必有一边不对。 */
+    --tint-accent-bg: 0.1;
+    --tint-accent-border: 0.2;
+    --tint-accent-bg-hover: 0.15;
+    --tint-accent-border-hover: 0.3;
+    --tint-accent-bg-hover-soft: 0.2;
+    --tint-accent-border-hover-soft: 0.4;
+    --tint-accent-soft: 0.1;
+    --tint-accent-ring: 0.2;
+    --tint-error-bg: 0.1;
+    --tint-error-border: 0.2;
+    --tint-error-bg-hover: 0.15;
+    --tint-error-border-hover: 0.3;
+    --tint-error-bg-hover-soft: 0.2;
+    --tint-error-border-hover-soft: 0.4;
+    --tint-error-confirm-bg: 0.15;
+    --tint-error-confirm-border: 0.25;
+    --tint-error-confirm-bg-hover: 0.25;
+    --tint-error-confirm-border-hover: 0.45;
+
+    --control-primary-active-bg: #000000;
+    --control-label-on-container: #000000;
+    --slider-hover-overlay: rgba(0, 0, 0, 0.05);
+    --overlay-scrim: rgba(255, 255, 255, 0.9);
+    --overlay-scrim-modal: rgba(0, 0, 0, 0.5);
+    --shadow-popover: 0 8px 32px rgba(0,0,0,0.12), 0 2px 8px rgba(0,0,0,0.06);
+    --shadow-card: 0 1px 4px rgba(0,0,0,0.08);
+    --shadow-slider-thumb: 0 2px 8px rgba(0,0,0,0.12), 0 1px 3px rgba(0,0,0,0.08);
+    --shadow-slider-thumb-hover: 0 3px 12px rgba(0,0,0,0.18), 0 2px 4px rgba(0,0,0,0.1);
+    --shadow-slider-thumb-active: 0 1px 4px rgba(0,0,0,0.1);
+    --option-indicator-bg: var(--color-surface-elevated);
+    --option-label-active: #111111;
+    --slider-thumb-bg: #ffffff;
+    --toggle-active-track: var(--color-primary);
+    --sidebar-width: 288px;
+    --aurora-blob-opacity: 0.4;
+}
+
+/* ===== 2. 强调色（accent）=====
+   --color-brand-accent / --color-brand-accent-rgb 是全库唯一入口，组件只消费这两个
+   变量；预设之外的「自定义」色由 theme_apply_accent 直接写 inline style。 */
+:root[data-accent="blue"] { --color-brand-accent: #3b82f6; --color-brand-accent-rgb: 59 130 246; --color-brand-accent-light: #6bb3ff; }
+:root[data-accent="green"] { --color-brand-accent: #10b981; --color-brand-accent-rgb: 16 185 129; --color-brand-accent-light: #4ade80; }
+:root[data-accent="orange"] { --color-brand-accent: #f59e0b; --color-brand-accent-rgb: 245 158 11; --color-brand-accent-light: #fbbf24; }
+:root[data-accent="red"] { --color-brand-accent: #ef4444; --color-brand-accent-rgb: 239 68 68; --color-brand-accent-light: #f87171; }
+:root[data-accent="violet"] { --color-brand-accent: #8b5cf6; --color-brand-accent-rgb: 139 92 246; --color-brand-accent-light: #a78bfa; }
+:root[data-accent="cyan"] { --color-brand-accent: #06b6d4; --color-brand-accent-rgb: 6 182 212; --color-brand-accent-light: #22d3ee; }
+:root[data-accent="pink"] { --color-brand-accent: #ec4899; --color-brand-accent-rgb: 236 72 153; --color-brand-accent-light: #f472b6; }
+:root[data-accent="slate"] { --color-brand-accent: #64748b; --color-brand-accent-rgb: 100 116 139; --color-brand-accent-light: #94a3b8; }
+
+
+/* ===== 3. 组件样式 ===== */
+
+/* ----- 3.1 主窗口 / OOBE（旧 theme.css） ----- */
+/* ===== 基础覆盖 ===== */
+
+html:not([data-window="settings"]) body {
+    background-image: none;
+}
+
+html[data-window="main"] .canvas-container {
+    background-color: var(--color-surface-card);
+}
+
+html[data-window="main"] .canvas-wrapper {
+    background-color: var(--color-canvas);
+}
+
+/* ===== 按钮 ===== */
+
+html:not([data-window="settings"]) .btn-primary {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: var(--spacing-xs);
+    padding: var(--spacing-sm) 20px;
+    height: var(--btn-height);
+    background: var(--color-primary);
+    color: var(--color-on-primary);
+    border: none;
+    border-radius: var(--rounded-md);
+    font-size: 14px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: background 0.15s ease;
+    text-decoration: none;
+    white-space: nowrap;
+}
+
+html:not([data-window="settings"]) .btn-primary:hover {
+    background: var(--color-primary-active);
+}
+
+html:not([data-window="settings"]) .btn-primary:active {
+    background: var(--control-primary-active-bg);
+}
+
+html:not([data-window="settings"]) .btn-primary:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+    pointer-events: none;
+}
+
+html:not([data-window="settings"]) .btn-secondary {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: var(--spacing-xs);
+    padding: var(--spacing-sm) 20px;
+    height: var(--btn-height);
+    background: var(--color-canvas);
+    color: var(--color-ink);
+    border: 1px solid var(--color-hairline);
+    border-radius: var(--rounded-md);
+    font-size: 14px;
+    font-weight: 500;
+    cursor: pointer;
+    transition: all 0.15s ease;
+    text-decoration: none;
+    white-space: nowrap;
+}
+
+html:not([data-window="settings"]) .btn-secondary:hover {
+    background: var(--color-surface-card);
+    border-color: var(--color-surface-strong);
+}
+
+html:not([data-window="settings"]) .btn-secondary:active {
+    background: var(--color-surface-strong);
+}
+
+html:not([data-window="settings"]) .btn-secondary:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+    pointer-events: none;
+}
+
+html:not([data-window="settings"]) .btn-icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 36px;
+    height: 36px;
+    padding: 0;
+    background: var(--color-canvas);
+    color: var(--color-ink);
+    border: 1px solid var(--color-hairline);
+    border-radius: 50%;
+    cursor: pointer;
+    transition: all 0.15s ease;
+}
+
+html:not([data-window="settings"]) .btn-icon:hover {
+    background: var(--color-surface-card);
+    border-color: var(--color-surface-strong);
+}
+
+html:not([data-window="settings"]) .btn-icon:active {
+    background: var(--color-surface-strong);
+}
+
+html:not([data-window="settings"]) .btn-icon:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+    pointer-events: none;
+}
+
+html:not([data-window="settings"]) .btn-icon svg {
+    width: 18px;
+    height: 18px;
+}
+
+html:not([data-window="settings"]) .btn-icon img {
+    width: 18px;
+    height: 18px;
+}
+
+html:not([data-window="settings"]) .btn-text {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: var(--spacing-xs);
+    padding: 0;
+    background: transparent;
+    color: var(--color-ink);
+    border: none;
+    border-radius: 0;
+    font-size: 14px;
+    font-weight: 500;
+    cursor: pointer;
+    transition: opacity 0.15s ease;
+    text-decoration: none;
+}
+
+html:not([data-window="settings"]) .btn-text:hover {
+    opacity: 0.7;
+}
+
+html:not([data-window="settings"]) .btn-text:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+    pointer-events: none;
+}
+
+html:not([data-window="settings"]) .btn-sm {
+    height: var(--btn-height-sm);
+    padding: var(--spacing-xs) var(--spacing-sm);
+    font-size: 13px;
+}
+
+html:not([data-window="settings"]) .btn-lg {
+    height: var(--btn-height-lg);
+    padding: var(--spacing-md) var(--spacing-lg);
+    font-size: 16px;
+}
+
+html:not([data-window="settings"]) .btn-danger {
+    background: var(--color-error);
+    border-color: var(--color-error);
+    color: var(--color-on-primary);
+}
+
+html:not([data-window="settings"]) .btn-danger:hover {
+    background: var(--color-danger-hover);
+    border-color: var(--color-danger-hover);
+}
+
+html:not([data-window="settings"]) .btn-success {
+    background: var(--color-success);
+    border-color: var(--color-success);
+    color: var(--color-on-primary);
+}
+
+html:not([data-window="settings"]) .btn-success:hover {
+    background: var(--color-success-hover);
+    border-color: var(--color-success-hover);
+}
+
+html:not([data-window="settings"]) .btn-action {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: var(--spacing-xs);
+    padding: var(--spacing-xs) var(--spacing-md);
+    height: var(--btn-height-sm);
+    background: rgb(var(--color-brand-accent-rgb) / var(--tint-accent-bg));
+    color: var(--color-brand-accent);
+    border: 1px solid rgb(var(--color-brand-accent-rgb) / var(--tint-accent-border));
+    border-radius: var(--rounded-md);
+    font-size: 12px;
+    font-weight: 500;
+    cursor: pointer;
+    transition: all 0.15s ease;
+    white-space: nowrap;
+}
+
+html:not([data-window="settings"]) .btn-action:hover {
+    background: rgb(var(--color-brand-accent-rgb) / var(--tint-accent-bg-hover));
+    border-color: rgb(var(--color-brand-accent-rgb) / var(--tint-accent-border-hover));
+}
+
+html:not([data-window="settings"]) .btn-action:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+    pointer-events: none;
+}
+
+html:not([data-window="settings"]) .btn-reset {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: var(--spacing-xs);
+    padding: var(--spacing-xs) var(--spacing-md);
+    height: var(--btn-height-sm);
+    background: rgb(var(--color-error-rgb) / var(--tint-error-bg));
+    color: var(--color-error);
+    border: 1px solid rgb(var(--color-error-rgb) / var(--tint-error-border));
+    border-radius: var(--rounded-md);
+    font-size: 12px;
+    font-weight: 500;
+    cursor: pointer;
+    transition: all 0.15s ease;
+    white-space: nowrap;
+}
+
+html:not([data-window="settings"]) .btn-reset:hover {
+    background: rgb(var(--color-error-rgb) / var(--tint-error-bg-hover));
+    border-color: rgb(var(--color-error-rgb) / var(--tint-error-border-hover));
+}
+
+html:not([data-window="settings"]) .btn-back {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 36px;
+    height: 36px;
+    padding: 0;
+    background: var(--color-surface-card);
+    color: var(--color-muted);
+    border: 1px solid var(--color-hairline);
+    border-radius: var(--rounded-md);
+    font-size: 18px;
+    cursor: pointer;
+    transition: all 0.15s ease;
+}
+
+html:not([data-window="settings"]) .btn-back:hover {
+    background: var(--color-surface-strong);
+    color: var(--color-ink);
+}
+
+html:not([data-window="settings"]) .btn-start {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: var(--spacing-xs);
+    padding: var(--spacing-sm) var(--spacing-lg);
+    height: var(--btn-height);
+    background: var(--color-primary);
+    color: var(--color-on-primary);
+    border: none;
+    border-radius: var(--rounded-md);
+    font-size: 14px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: background 0.15s ease;
+}
+
+html:not([data-window="settings"]) .btn-start:hover {
+    background: var(--color-primary-active);
+}
+
+html:not([data-window="settings"]) .btn-close {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 32px;
+    height: 32px;
+    padding: 0;
+    background: transparent;
+    color: var(--color-muted);
+    border: none;
+    border-radius: var(--rounded-sm);
+    font-size: 20px;
+    cursor: pointer;
+    transition: all 0.15s ease;
+}
+
+html:not([data-window="settings"]) .btn-close:hover {
+    background: var(--color-error);
+    color: var(--color-on-primary);
+    border-radius: 50%;
+}
+
+/* ===== 侧栏按钮 ===== */
+
+html:not([data-window="settings"]) .sidebar-btn {
+    display: flex;
+    align-items: center;
+    gap: var(--spacing-xs);
+    width: 100%;
+    padding: 10px var(--spacing-sm);
+    background: var(--color-surface-card);
+    color: var(--color-ink);
+    border: 1px solid transparent;
+    border-radius: var(--rounded-md);
+    font-size: 12px;
+    font-weight: 500;
+    cursor: pointer;
+    transition: all 0.15s ease;
+    text-align: left;
+}
+
+html:not([data-window="settings"]) .sidebar-btn:hover {
+    background: var(--color-surface-strong);
+}
+
+html:not([data-window="settings"]) .sidebar-btn.active {
+    background: rgb(var(--color-brand-accent-rgb) / var(--tint-accent-bg));
+    border-color: rgb(var(--color-brand-accent-rgb) / var(--tint-accent-border));
+    color: var(--color-brand-accent);
+}
+
+html:not([data-window="settings"]) .sidebar-btn .btn-icon {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 20px;
+    height: 20px;
+    padding: 0;
+    background: transparent;
+    border: none;
+    border-radius: 0;
+    font-size: 16px;
+}
+
+html:not([data-window="settings"]) .sidebar-btn .btn-icon img {
+    width: 16px;
+    height: 16px;
+    filter: none !important;
+}
+
+html:not([data-window="settings"]) .sidebar-btn .btn-text {
+    flex: 1;
+}
+
+html:not([data-window="settings"]) .btn-clear-cache {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: var(--spacing-xs);
+    padding: var(--spacing-xs) var(--spacing-sm);
+    height: var(--btn-height-sm);
+    background: var(--color-surface-card);
+    color: var(--color-ink);
+    border: 1px solid var(--color-hairline);
+    border-radius: var(--rounded-md);
+    font-size: 12px;
+    font-weight: 500;
+    cursor: pointer;
+    transition: all 0.15s ease;
+}
+
+html:not([data-window="settings"]) .btn-clear-cache:hover {
+    background: rgb(var(--color-error-rgb) / var(--tint-error-bg));
+    border-color: rgb(var(--color-error-rgb) / var(--tint-error-border));
+    color: var(--color-error);
+}
+
+html:not([data-window="settings"]) .link-item {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: var(--spacing-xs) var(--spacing-md);
+    background: var(--color-surface-card);
+    color: var(--color-body);
+    border: none;
+    border-radius: var(--rounded-md);
+    font-size: 12px;
+    font-weight: 500;
+    cursor: pointer;
+    transition: all 0.15s ease;
+    text-decoration: none;
+}
+
+html:not([data-window="settings"]) .link-item:hover {
+    background: var(--color-surface-strong);
+    color: var(--color-ink);
+}
+
+html:not([data-window="settings"]) .link-item .link-icon {
+    font-size: 14px;
+}
+
+html:not([data-window="settings"]) .modal-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: var(--spacing-xs);
+    padding: var(--spacing-xs) var(--spacing-md);
+    height: var(--btn-height-sm);
+    border-radius: var(--rounded-md);
+    font-size: 12px;
+    font-weight: 500;
+    cursor: pointer;
+    transition: all 0.15s ease;
+    border: none;
+}
+
+html:not([data-window="settings"]) .modal-btn-cancel {
+    background: var(--color-surface-card);
+    color: var(--color-ink);
+    border: 1px solid var(--color-hairline);
+}
+
+html:not([data-window="settings"]) .modal-btn-cancel:hover {
+    background: var(--color-surface-strong);
+}
+
+html:not([data-window="settings"]) .modal-btn-confirm {
+    background: var(--color-error);
+    color: var(--color-on-primary);
+}
+
+html:not([data-window="settings"]) .modal-btn-confirm:hover {
+    background: var(--color-danger-hover);
+}
+
+/* ===== 开关 ===== */
+
+html:not([data-window="settings"]) .toggle-switch {
+    position: relative;
+    display: inline-block;
+    width: 44px;
+    height: 24px;
+}
+
+html:not([data-window="settings"]) .toggle-switch input {
+    opacity: 0;
+    width: 0;
+    height: 0;
+}
+
+html:not([data-window="settings"]) .toggle-slider {
+    position: absolute;
+    cursor: pointer;
+    top: 0;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    background-color: var(--color-surface-strong);
+    transition: 0.15s ease;
+    border-radius: var(--rounded-pill);
+}
+
+html:not([data-window="settings"]) .toggle-slider:before {
+    position: absolute;
+    content: "";
+    height: 18px;
+    width: 18px;
+    left: 3px;
+    bottom: 3px;
+    background-color: var(--color-canvas);
+    transition: 0.15s ease;
+    border-radius: 50%;
+    box-shadow: var(--shadow-sm);
+}
+
+html:not([data-window="settings"]) .toggle-switch input:checked + .toggle-slider {
+    background-color: var(--toggle-active-track);
+}
+
+html:not([data-window="settings"]) .toggle-switch input:checked + .toggle-slider:before {
+    transform: translateX(20px);
+}
+
+/* ===== 工具栏 ===== */
+
+html[data-window="main"] .toolbar {
+    position: absolute;
+    bottom: 10px;
+    left: 0;
+    right: 0;
+    padding: 0 10px;
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-end;
+    z-index: 50;
+    pointer-events: none;
+}
+
+html[data-window="main"] .toolbar-left {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    padding: 6px 10px;
+    background: var(--color-canvas);
+    border-radius: var(--rounded-lg);
+    border: 1px solid var(--color-hairline);
+    box-shadow: var(--shadow-md);
+    flex: none;
+    transition: all 0.2s ease;
+    pointer-events: auto;
+}
+
+html[data-window="main"] .toolbar-center {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    padding: 6px 10px;
+    background: var(--color-canvas);
+    border-radius: var(--rounded-lg);
+    border: 1px solid var(--color-hairline);
+    box-shadow: var(--shadow-md);
+    flex: none;
+    transition: all 0.2s ease;
+    pointer-events: auto;
+}
+
+html[data-window="main"] .toolbar-right {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    padding: 6px 10px;
+    background: var(--color-canvas);
+    border-radius: var(--rounded-lg);
+    border: 1px solid var(--color-hairline);
+    box-shadow: var(--shadow-md);
+    flex: none;
+    transition: all 0.2s ease;
+    pointer-events: auto;
+}
+
+html[data-window="main"] .toolbar-center.compact {
+    padding: 6px 8px;
+}
+
+html[data-window="main"] .toolbar-center.compact .toolbar-separator {
+    width: 0;
+    margin: 0;
+    opacity: 0;
+}
+
+html[data-window="main"] .toolbar-left {
+    justify-content: flex-start;
+    margin-left: 0;
+}
+
+html[data-window="main"] .toolbar-center {
+    justify-content: center;
+    position: absolute;
+    left: 50%;
+    transform: translateX(-50%);
+}
+
+html[data-window="main"] .toolbar-right {
+    justify-content: flex-end;
+    margin-right: 0;
+}
+
+html[data-window="main"] .toolbar-separator {
+    width: 1px;
+    height: 24px;
+    background: var(--color-hairline);
+    margin: 0 6px;
+    border-radius: 1px;
+}
+
+html[data-window="main"] .toolbar-btn {
+    background: transparent;
+    border: 1px solid transparent;
+    color: var(--color-body);
+    padding: 8px;
+    border-radius: var(--rounded-sm);
+    cursor: pointer;
+    font-size: 11px;
+    font-weight: 500;
+    transition: all 0.15s ease;
+    min-height: 40px;
+    min-width: 40px;
+    touch-action: manipulation;
+    user-select: none;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 4px;
+    position: relative;
+    overflow: hidden;
+}
+
+html[data-window="main"] .toolbar-btn:hover {
+    background: var(--color-surface-card);
+}
+
+html[data-window="main"] .toolbar-btn:active {
+    background: var(--color-surface-strong);
+}
+
+html[data-window="main"] .toolbar-btn.active {
+    background: var(--color-surface-card);
+    border-color: var(--color-hairline);
+}
+
+html[data-window="main"] .toolbar-btn.primary-btn {
+    background: var(--color-surface-card);
+    border-color: var(--color-hairline);
+}
+
+html[data-window="main"] .toolbar-btn svg {
+    width: 18px;
+    height: 18px;
+    flex-shrink: 0;
+    transition: all 0.15s ease;
+}
+
+html[data-window="main"] .toolbar-btn img {
+    width: 18px;
+    height: 18px;
+    filter: var(--icon-filter) !important;
+}
+
+html[data-window="main"] .toolbar-btn:disabled {
+    opacity: 0.4;
+    cursor: not-allowed;
+    pointer-events: none;
+}
+
+html[data-window="main"] .toolbar-btn:disabled:hover {
+    background: transparent;
+    transform: none;
+    box-shadow: none;
+}
+
+html[data-window="main"] :is(.toolbar, .bb-toolbar).hide-text .toolbar-btn {
+    min-height: 36px;
+    min-width: 36px;
+    padding: 8px;
+}
+
+html[data-window="main"] :is(.toolbar, .bb-toolbar).hide-text .page-indicator {
+    min-height: 36px;
+}
+
+/* ===== 侧边栏 ===== */
+
+html[data-window="main"] .sidebar {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: flex-start;
+    gap: var(--spacing-sm);
+    padding: var(--spacing-sm);
+    background: var(--color-canvas);
+    border-radius: var(--rounded-lg);
+    border: 1px solid var(--color-hairline);
+    box-shadow: var(--shadow-md);
+    flex: none;
+    transition: all 0.2s ease;
+    width: var(--sidebar-width);
+    height: calc(100vh - 80px);
+    max-height: calc(100vh - 80px);
+    overflow-y: auto;
+    position: absolute;
+    right: 10px;
+    top: 10px;
+    z-index: 100;
+    opacity: 0;
+    animation: vs-sidebar-expand 0.25s cubic-bezier(0.4, 0, 0.2, 1) forwards;
+}
+
+html[data-window="main"] .sidebar.collapse {
+    animation: vs-sidebar-collapse 0.25s cubic-bezier(0.4, 0, 0.2, 1) forwards;
+}
+
+@keyframes vs-sidebar-expand {
+    0% {
+        opacity: 0;
+        transform: translateX(20px) scale(0.95);
+    }
+    100% {
+        opacity: 1;
+        transform: translateX(0) scale(1);
+    }
+}
+
+@keyframes vs-sidebar-collapse {
+    0% {
+        opacity: 1;
+        transform: translateX(0) scale(1);
+    }
+    100% {
+        opacity: 0;
+        transform: translateX(20px) scale(0.95);
+    }
+}
+
+html:not([data-window="settings"]) .sidebar-header {
+    font-size: 14px;
+    font-weight: 600;
+    color: var(--color-ink);
+    padding: var(--spacing-xs) 0;
+    border-bottom: 1px solid var(--color-hairline);
+    margin-bottom: var(--spacing-xs);
+    display: flex;
+    align-items: flex-start;
+    letter-spacing: -0.01em;
+}
+
+html:not([data-window="settings"]) .sidebar-header-text {
+    flex: 1;
+    padding-left: 4px;
+}
+
+html:not([data-window="settings"]) .sidebar-header.has-back .sidebar-header-text {
+    padding-left: 0;
+}
+
+html:not([data-window="settings"]) .sidebar-content {
+    flex: 1;
+    overflow-y: auto;
+    overflow-x: hidden;
+    display: flex;
+    flex-direction: column;
+    gap: var(--spacing-xs);
+    padding-right: 4px;
+}
+
+html:not([data-window="settings"]) .sidebar-empty {
+    color: var(--color-muted);
+    font-size: 13px;
+    text-align: center;
+    padding: 20px 0;
+}
+
+html:not([data-window="settings"]) .sidebar-image-item {
+    position: relative;
+    border-radius: var(--rounded-md);
+    overflow: hidden;
+    cursor: pointer;
+    border: 2px solid transparent;
+    transition: all 0.15s ease;
+    flex-shrink: 0;
+    width: 100%;
+    align-self: center;
+}
+
+html:not([data-window="settings"]) .sidebar-image-item:hover {
+    border-color: var(--color-brand-accent);
+}
+
+html:not([data-window="settings"]) .sidebar-image-item.active {
+    border-color: var(--color-brand-accent);
+    box-shadow: 0 0 0 2px rgb(var(--color-brand-accent-rgb) / var(--tint-accent-ring));
+}
+
+html:not([data-window="settings"]) .sidebar-thumbnail {
+    width: 100%;
+    aspect-ratio: 16 / 9;
+    object-fit: contain;
+    display: block;
+    background: var(--color-surface-card);
+}
+
+html:not([data-window="settings"]) .sidebar-image-actions {
+    position: absolute;
+    top: 4px;
+    right: 4px;
+    display: flex;
+    gap: 4px;
+    opacity: 0;
+    transition: opacity 0.15s ease;
+}
+
+html:not([data-window="settings"]) .sidebar-image-item:hover .sidebar-image-actions {
+    opacity: 1;
+}
+
+html:not([data-window="settings"]) .sidebar-btn-delete {
+    width: 24px;
+    height: 24px;
+    border-radius: var(--rounded-xs);
+    border: none;
+    cursor: pointer;
+    font-size: 12px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: var(--color-error);
+    color: var(--color-on-primary);
+}
+
+html:not([data-window="settings"]) .sidebar-btn-delete:hover {
+    opacity: 0.9;
+}
+
+html:not([data-window="settings"]) .sidebar-import-btn {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    padding: 10px;
+    margin-top: var(--spacing-xs);
+    background: var(--color-surface-card);
+    border: 1px solid var(--color-hairline);
+    border-radius: var(--rounded-md);
+    color: var(--color-ink);
+    font-size: 13px;
+    font-weight: 500;
+    cursor: pointer;
+    transition: all 0.15s ease;
+}
+
+html:not([data-window="settings"]) .sidebar-import-btn img {
+    filter: var(--icon-filter) !important;
+}
+
+html:not([data-window="settings"]) .sidebar-import-btn:hover {
+    background: var(--color-surface-strong);
+    border-color: var(--color-brand-accent);
+}
+
+html:not([data-window="settings"]) .sidebar-action-btn {
+    display: flex;
+    align-items: center;
+    gap: var(--spacing-xs);
+    width: 100%;
+    padding: var(--spacing-sm);
+    background: var(--color-surface-card);
+    border: 1px solid var(--color-hairline-soft);
+    border-radius: var(--rounded-md);
+    color: var(--color-ink);
+    font-size: 13px;
+    cursor: pointer;
+    transition: all 0.15s ease;
+}
+
+html:not([data-window="settings"]) .sidebar-action-btn:hover {
+    background: var(--color-surface-strong);
+    border-color: var(--color-brand-accent);
+}
+
+html:not([data-window="settings"]) .sidebar-folder-item {
+    display: flex;
+    align-items: center;
+    gap: var(--spacing-xs);
+    padding: var(--spacing-sm);
+    background: var(--color-surface-card);
+    border: 1px solid transparent;
+    border-radius: var(--rounded-md);
+    cursor: pointer;
+    transition: all 0.15s ease;
+    flex-shrink: 0;
+    width: 100%;
+    box-sizing: border-box;
+}
+
+html:not([data-window="settings"]) .sidebar-folder-item img {
+    flex-shrink: 0;
+    width: 16px;
+    height: 16px;
+    filter: var(--icon-filter) !important;
+}
+
+html:not([data-window="settings"]) .sidebar-folder-item:hover {
+    background: var(--color-surface-strong);
+    border-color: var(--color-brand-accent);
+}
+
+html:not([data-window="settings"]) .folder-name {
+    flex: 1;
+    color: var(--color-ink);
+    font-size: 13px;
+    word-wrap: break-word;
+    word-break: break-all;
+    white-space: normal;
+}
+
+html:not([data-window="settings"]) .folder-count {
+    color: var(--color-muted);
+    font-size: 12px;
+    flex-shrink: 0;
+    white-space: nowrap;
+}
+
+html:not([data-window="settings"]) .folder-back-btn {
+    background: none;
+    border: none;
+    color: var(--color-ink);
+    font-size: 16px;
+    cursor: pointer;
+    padding: 0 var(--spacing-xs) 0 0;
+}
+
+html:not([data-window="settings"]) .sidebar-page-label {
+    position: absolute;
+    bottom: 4px;
+    left: 50%;
+    transform: translateX(-50%);
+    background: var(--color-primary);
+    color: var(--color-on-primary);
+    font-size: 11px;
+    font-weight: 500;
+    padding: 2px 6px;
+    border-radius: var(--rounded-xs);
+    white-space: nowrap;
+}
+
+/* ===== 画笔控制面板 ===== */
+
+html[data-window="main"] .pen-control-panel {
+    position: absolute;
+    z-index: 100;
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    gap: 4px;
+    padding: var(--spacing-sm) var(--spacing-md);
+    background: var(--color-canvas);
+    border-radius: var(--rounded-lg);
+    border: 1px solid var(--color-hairline);
+    box-shadow: var(--shadow-md);
+    opacity: 0;
+    visibility: hidden;
+    transform: translateY(10px);
+    transition: opacity 0.2s ease, transform 0.2s ease;
+    pointer-events: none;
+}
+
+html[data-window="main"] .pen-control-panel.visible {
+    opacity: 1;
+    visibility: visible;
+    transform: translateY(0);
+    pointer-events: auto;
+}
+
+html:not([data-window="settings"]) .pen-size-presets {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    gap: 6px;
+    padding: 0 2px;
+}
+
+html:not([data-window="settings"]) .size-preset-btn {
+    width: 32px;
+    height: 32px;
+    border-radius: 50%;
+    border: 2px solid var(--color-hairline);
+    background: var(--color-surface-card);
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    transition: all 0.15s ease;
+    padding: 0;
+}
+
+html:not([data-window="settings"]) .size-preset-btn:hover {
+    border-color: var(--color-primary);
+    transform: scale(1.1);
+}
+
+html:not([data-window="settings"]) .size-preset-btn.active {
+    border-color: var(--color-primary);
+    background: var(--color-surface-soft);
+}
+
+html:not([data-window="settings"]) .size-preset-btn::after {
+    content: '';
+    width: var(--dot-size);
+    height: var(--dot-size);
+    border-radius: 50%;
+    background: var(--dot-color, var(--color-muted));
+    transition: all 0.15s ease;
+}
+
+html:not([data-window="settings"]) .pen-size-label {
+    font-size: 11px;
+    font-weight: 500;
+    color: var(--color-muted);
+    margin-left: 4px;
+}
+
+html:not([data-window="settings"]) .pen-color-buttons {
+    display: grid;
+    grid-template-columns: repeat(5, 1fr);
+    grid-template-rows: repeat(3, 1fr);
+    gap: 6px;
+    justify-items: center;
+}
+
+html:not([data-window="settings"]) .pen-color-btn {
+    width: 24px;
+    height: 24px;
+    border-radius: 50%;
+    border: 2px solid transparent;
+    cursor: pointer;
+    transition: all 0.15s ease;
+    padding: 0;
+    box-shadow: var(--shadow-sm);
+}
+
+html:not([data-window="settings"]) .pen-color-btn:hover {
+    transform: scale(1.15);
+    box-shadow: var(--shadow-md);
+}
+
+html:not([data-window="settings"]) .pen-color-btn.active {
+    border: 2px solid var(--color-primary);
+    box-shadow: 0 0 0 2px var(--color-canvas);
+}
+
+html:not([data-window="settings"]) .pen-color-btn.dark-color {
+    border: 1px solid var(--color-hairline);
+}
+
+html:not([data-window="settings"]) .pen-color-btn.light-color {
+    border: 1px solid var(--color-hairline);
+}
+
+html:not([data-window="settings"]) .pen-color-btn.dark-color.active {
+    border: 2px solid var(--color-primary);
+}
+
+html:not([data-window="settings"]) .pen-color-btn.light-color.active {
+    border: 2px solid var(--color-primary);
+}
+
+/* ===== 设置面板 ===== */
+
+html[data-window="main"] .settings-panel {
+    position: absolute;
+    z-index: 100;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    padding: var(--spacing-sm);
+    background: var(--color-surface-elevated);
+    border-radius: var(--rounded-xl);
+    border: 1px solid var(--color-hairline);
+    box-shadow: var(--shadow-popover);
+    opacity: 0;
+    visibility: hidden;
+    transform: translateY(10px);
+    transition: all 0.2s ease;
+    pointer-events: none;
+    min-width: 220px;
+}
+
+html[data-window="main"] .settings-panel.visible {
+    opacity: 1;
+    visibility: visible;
+    transform: translateY(0);
+    pointer-events: auto;
+}
+
+html:not([data-window="settings"]) .settings-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+/* ===== 滑块行（亮度 / 对比度） ===== */
+
+html:not([data-window="settings"]) .settings-slider-row {
+    gap: 12px;
+    padding: 10px 0;
+    border-top: 1px solid var(--color-hairline-soft);
+    margin-top: 4px;
+}
+
+html:not([data-window="settings"]) .settings-slider-row:last-child {
+    padding-bottom: 0;
+}
+
+html:not([data-window="settings"]) .settings-slider-row .slider-wrapper {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex: 1;
+    position: relative;
+}
+
+html:not([data-window="settings"]) .settings-slider-row .slider-labels {
+    position: absolute;
+    top: -16px;
+    left: 0;
+    right: 0;
+    display: flex;
+    justify-content: space-between;
+    pointer-events: none;
+}
+
+html:not([data-window="settings"]) .settings-slider-row .slider-label {
+    font-size: 10px;
+    color: var(--color-muted);
+    opacity: 0.7;
+}
+
+html:not([data-window="settings"]) .settings-slider-row .slider-icons {
+    display: flex;
+    align-items: center;
+    opacity: 0.5;
+}
+
+html:not([data-window="settings"]) .settings-slider-row .slider-icon {
+    width: 16px;
+    height: 16px;
+    color: var(--color-body);
+}
+
+html:not([data-window="settings"]) .settings-slider-row .slider-icon-min {
+    opacity: 0.6;
+}
+
+html:not([data-window="settings"]) .settings-slider-row .slider-icon-max {
+    opacity: 1;
+}
+
+html:not([data-window="settings"]) .settings-slider-val {
+    font-size: 11px;
+    font-weight: 700;
+    color: var(--color-ink);
+    width: 36px;
+    text-align: center;
+    font-variant-numeric: tabular-nums;
+    background: rgb(var(--color-brand-accent-rgb) / var(--tint-accent-soft));
+    padding: 2px 6px;
+    border-radius: var(--rounded-sm);
+    line-height: 1;
+}
+
+html:not([data-window="settings"]) .settings-slider-row input[type="range"] {
+    -webkit-appearance: none;
+    appearance: none;
+    flex: 1;
+    width: 100%;
+    height: 10px;
+    background: transparent;
+    border-radius: var(--rounded-pill);
+    outline: none;
+    cursor: pointer;
+    position: relative;
+    transition: background 0.15s ease;
+    margin: 6px 0;
+}
+
+html:not([data-window="settings"]) .settings-slider-row input[type="range"]:focus {
+    background: var(--slider-hover-overlay);
+}
+
+html:not([data-window="settings"]) .settings-slider-row input[type="range"]::-webkit-slider-runnable-track {
+    height: 8px;
+    border-radius: var(--rounded-pill);
+    background: var(--color-surface-strong);
+    position: relative;
+}
+
+html:not([data-window="settings"]) .settings-slider-row input[type="range"]::-webkit-slider-thumb {
+    -webkit-appearance: none;
+    appearance: none;
+    width: 28px;
+    height: 20px;
+    border-radius: 10px;
+    background: var(--slider-thumb-bg);
+    border: 2px solid var(--color-brand-accent);
+    box-shadow: var(--shadow-slider-thumb);
+    cursor: pointer;
+    margin-top: -6px;
+    transition: transform 0.15s ease, box-shadow 0.15s ease;
+}
+
+html:not([data-window="settings"]) .settings-slider-row input[type="range"]::-webkit-slider-thumb:hover {
+    box-shadow: var(--shadow-slider-thumb-hover);
+}
+
+html:not([data-window="settings"]) .settings-slider-row input[type="range"]::-webkit-slider-thumb:active {
+    transform: scale(1.1);
+    box-shadow: var(--shadow-slider-thumb-active);
+}
+
+html:not([data-window="settings"]) .settings-slider-row input[type="range"]::-moz-range-track {
+    height: 8px;
+    border-radius: var(--rounded-pill);
+    background: var(--color-surface-strong);
+}
+
+html:not([data-window="settings"]) .settings-slider-row input[type="range"]::-moz-range-thumb {
+    width: 28px;
+    height: 20px;
+    border-radius: 10px;
+    background: var(--slider-thumb-bg);
+    border: 2px solid var(--color-brand-accent);
+    box-shadow: var(--shadow-slider-thumb);
+    cursor: pointer;
+    transition: transform 0.15s ease, box-shadow 0.15s ease;
+}
+
+html:not([data-window="settings"]) .settings-slider-row input[type="range"]::-moz-range-thumb:hover {
+    box-shadow: var(--shadow-slider-thumb-hover);
+}
+
+html:not([data-window="settings"]) .settings-slider-row input[type="range"]::-moz-range-thumb:active {
+    transform: scale(1.1);
+}
+
+html:not([data-window="settings"]) .settings-row:not(.settings-slider-row) input[type="range"] {
+    -webkit-appearance: auto;
+    appearance: auto;
+}
+
+html:not([data-window="settings"]) .settings-slider-row .settings-label {
+    width: 52px;
+    flex: none;
+}
+
+html:not([data-window="settings"]) .settings-label {
+    color: var(--color-body);
+    font-size: 13px;
+    line-height: 1;
+}
+
+html:not([data-window="settings"]) .settings-btn-group {
+    display: flex;
+    justify-content: center;
+    gap: 8px;
+    flex: 1;
+}
+
+html:not([data-window="settings"]) .settings-btn {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 36px;
+    height: 36px;
+    background: var(--color-surface-soft);
+    border: 1px solid var(--color-hairline);
+    border-radius: var(--rounded-md);
+    color: var(--color-body);
+    font-size: 16px;
+    cursor: pointer;
+    transition: all 0.15s ease;
+}
+
+html:not([data-window="settings"]) .settings-btn:hover {
+    background: var(--color-surface-card);
+    color: var(--color-ink);
+    border-color: var(--color-hairline);
+    box-shadow: var(--shadow-card);
+}
+
+html:not([data-window="settings"]) .settings-btn:active {
+    background: var(--color-surface-strong);
+    transform: scale(0.95);
+}
+
+/* ===== 选项按钮组（黑白） ===== */
+
+html:not([data-window="settings"]) .option-group {
+    position: relative;
+    display: inline-grid;
+    grid-template-columns: repeat(2, 1fr);
+    background: var(--color-surface-strong);
+    border-radius: 6px;
+    padding: 3px;
+    flex: 1;
+}
+
+html:not([data-window="settings"]) .option-group::before {
+    content: '';
+    position: absolute;
+    top: 3px;
+    bottom: 3px;
+    left: 3px;
+    width: calc((100% - 6px) / 2);
+    background: var(--option-indicator-bg);
+    border-radius: 4px;
+    transition: transform 0.2s ease;
+    z-index: 0;
+}
+
+html:not([data-window="settings"]) .option-group[data-active="off"]::before {
+    transform: translateX(0);
+}
+
+html:not([data-window="settings"]) .option-group[data-active="on"]::before {
+    transform: translateX(100%);
+}
+
+html:not([data-window="settings"]) .option-btn {
+    position: relative;
+    z-index: 1;
+    padding: 4px 12px;
+    border: none;
+    border-radius: 4px;
+    background: transparent;
+    color: var(--color-body);
+    font-size: 12px;
+    font-weight: 500;
+    cursor: pointer;
+    transition: color 0.2s ease;
+    white-space: nowrap;
+    opacity: 0.6;
+}
+
+html:not([data-window="settings"]) .option-btn:hover {
+    opacity: 0.8;
+}
+
+html:not([data-window="settings"]) .option-btn.active {
+    color: var(--option-label-active);
+    opacity: 1;
+}
+
+/* ===== 禁用态（非摄像头模式） ===== */
+
+html:not([data-window="settings"]) .settings-controls-disabled {
+    opacity: 0.35;
+    pointer-events: none;
+}
+
+html:not([data-window="settings"]) .settings-controls-disabled .settings-label {
+    color: var(--color-body);
+}
+
+/* ===== 重置按钮 ===== */
+
+html:not([data-window="settings"]) .settings-reset-row {
+    padding: 6px 0 0;
+    border-top: 1px solid var(--color-hairline);
+    margin: 4px 0 0;
+}
+
+html:not([data-window="settings"]) .settings-reset-btn {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    padding: 4px 14px;
+    border: 1px solid var(--color-hairline);
+    border-radius: 6px;
+    background: var(--color-surface-strong);
+    color: var(--control-label-on-container);
+    font-size: 11px;
+    cursor: pointer;
+    transition: background 0.15s, border-color 0.15s;
+}
+
+html:not([data-window="settings"]) .settings-reset-btn:hover {
+    background: var(--color-surface-elevated);
+    border-color: var(--color-hairline);
+}
+
+html:not([data-window="settings"]) .settings-reset-btn:active {
+    transform: scale(0.96);
+}
+
+/* ===== 菜单弹出 ===== */
+
+html:not([data-window="settings"]) .menu-popup {
+    position: absolute;
+    bottom: 90px;
+    left: 10px;
+    z-index: 200;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding: var(--spacing-xs);
+    background: var(--color-canvas);
+    border-radius: var(--rounded-lg);
+    border: 1px solid var(--color-hairline);
+    box-shadow: var(--shadow-lg);
+    animation: menuSlideUp 0.2s ease;
+}
+
+@keyframes menuSlideUp {
+    from {
+        opacity: 0;
+        transform: translateY(10px);
+    }
+    to {
+        opacity: 1;
+        transform: translateY(0);
+    }
+}
+
+html:not([data-window="settings"]) .menu-item {
+    display: flex;
+    align-items: center;
+    gap: var(--spacing-xs);
+    padding: 10px var(--spacing-md);
+    background: var(--color-surface-card);
+    border: 1px solid transparent;
+    border-radius: var(--rounded-md);
+    color: var(--color-ink);
+    font-size: 13px;
+    font-weight: 500;
+    cursor: pointer;
+    transition: all 0.15s ease;
+    white-space: nowrap;
+}
+
+html:not([data-window="settings"]) .menu-item:hover {
+    background: var(--color-surface-strong);
+}
+
+html:not([data-window="settings"]) .menu-item img {
+    filter: var(--icon-filter) !important;
+}
+
+/* ===== 加载/颜色/错误覆盖 ===== */
+
+html:not([data-window="settings"]) .loading-overlay {
+    background: var(--overlay-scrim);
+}
+
+html:not([data-window="settings"]) .loading-content {
+    background: var(--color-canvas);
+    border: 1px solid var(--color-hairline);
+    box-shadow: var(--shadow-lg);
+    border-radius: var(--rounded-lg);
+}
+
+html:not([data-window="settings"]) .loading-spinner {
+    border: 3px solid var(--color-surface-strong);
+    border-top-color: var(--color-primary);
+}
+
+html:not([data-window="settings"]) .loading-message {
+    color: var(--color-body);
+    font-size: 13px;
+    font-weight: 500;
+}
+
+html:not([data-window="settings"]) .color-editor {
+    background: var(--color-surface-card);
+    border: 1px solid var(--color-hairline-soft);
+    border-radius: var(--rounded-md);
+}
+
+html:not([data-window="settings"]) .color-edit-label {
+    color: var(--color-muted);
+    font-weight: 500;
+}
+
+html:not([data-window="settings"]) .color-edit-btn {
+    border-color: var(--color-hairline);
+    box-shadow: var(--shadow-sm);
+}
+
+html:not([data-window="settings"]) .color-edit-btn:hover {
+    border-color: var(--color-primary);
+}
+
+html:not([data-window="settings"]) .color-picker-popup {
+    background: var(--color-canvas);
+    border-color: var(--color-hairline);
+    box-shadow: var(--shadow-lg);
+    border-radius: var(--rounded-lg);
+}
+
+html:not([data-window="settings"]) .color-picker-sv-cursor {
+    border-color: var(--color-primary);
+}
+
+html:not([data-window="settings"]) .color-picker-hue-cursor {
+    box-shadow: var(--shadow-sm);
+}
+
+html:not([data-window="settings"]) .color-picker-input {
+    background: var(--color-surface-card);
+    border-color: var(--color-hairline);
+    color: var(--color-ink);
+    border-radius: var(--rounded-md);
+}
+
+html:not([data-window="settings"]) .color-picker-input:focus {
+    border-color: var(--color-brand-accent);
+}
+
+html:not([data-window="settings"]) .color-picker-preview {
+    border-color: var(--color-hairline);
+    border-radius: var(--rounded-md);
+}
+
+html:not([data-window="settings"]) .color-picker-btn {
+    background: var(--color-primary);
+    border-radius: var(--rounded-md);
+    color: var(--color-on-primary);
+    font-weight: 500;
+}
+
+html:not([data-window="settings"]) .color-picker-btn:hover {
+    background: var(--color-primary-active);
+}
+
+html:not([data-window="settings"]) .color-picker-btn-cancel {
+    background: var(--color-surface-card);
+    color: var(--color-ink);
+}
+
+html:not([data-window="settings"]) .color-picker-btn-cancel:hover {
+    background: var(--color-surface-strong);
+}
+
+html:not([data-window="settings"]) .error-dialog-overlay {
+    background: var(--overlay-scrim-modal);
+}
+
+html:not([data-window="settings"]) .error-dialog {
+    background: var(--color-canvas);
+    border-radius: var(--rounded-lg);
+    border: 1px solid var(--color-hairline);
+    box-shadow: var(--shadow-lg);
+}
+
+html:not([data-window="settings"]) .error-title {
+    color: var(--color-ink);
+    font-weight: 600;
+}
+
+html:not([data-window="settings"]) .error-message {
+    color: var(--color-body);
+}
+
+html:not([data-window="settings"]) .error-btn {
+    border-radius: var(--rounded-md);
+    font-weight: 500;
+    transition: all 0.15s ease;
+}
+
+html:not([data-window="settings"]) .error-btn-close {
+    background: var(--color-surface-card);
+    color: var(--color-ink);
+    border: 1px solid var(--color-hairline);
+}
+
+html:not([data-window="settings"]) .error-btn-close:hover {
+    background: var(--color-surface-strong);
+}
+
+html:not([data-window="settings"]) .error-btn-retry {
+    background: var(--color-primary);
+    color: var(--color-on-primary);
+    border: none;
+}
+
+html:not([data-window="settings"]) .error-btn-retry:hover {
+    background: var(--color-primary-active);
+}
+
+/* ----- 3.2 设置窗口（旧 settings.css） ----- */
+/* ===== 基础覆盖 ===== */
+
+html[data-window="settings"] body {
+    background-color: var(--color-canvas);
+    background-image: none;
+}
+
+html[data-window="settings"] .btn-icon img {
+    filter: var(--icon-filter) !important;
+}
+
+html[data-window="settings"] .sidebar-btn .btn-icon img {
+    filter: var(--icon-filter) !important;
+}
+
+/* ===== 顶栏/页面标题 ===== */
+
+html[data-window="settings"] .topbar {
+    background: var(--color-canvas);
+    border-bottom: 1px solid var(--color-hairline-soft);
+}
+
+html[data-window="settings"] .setting-title {
+    color: var(--color-ink);
+}
+
+html[data-window="settings"] .page-title {
+    color: var(--color-ink);
+    border-bottom-color: var(--color-hairline);
+}
+
+html[data-window="settings"] .section-title {
+    color: var(--color-ink);
+    border-bottom-color: var(--color-hairline);
+}
+
+html[data-window="settings"] .setting-label {
+    color: var(--color-body);
+}
+
+html[data-window="settings"] .setting-hint {
+    color: var(--color-muted);
+}
+
+/* ===== 选择器/开关/滑块 ===== */
+
+html[data-window="settings"] .select-selected {
+    background: var(--color-surface-card);
+    border-color: var(--color-hairline);
+    color: var(--color-ink);
+}
+
+html[data-window="settings"] .select-selected:hover {
+    background: var(--color-surface-strong);
+    border-color: var(--color-brand-accent);
+}
+
+html[data-window="settings"] .select-selected::after {
+    border-color: var(--color-muted);
+}
+
+html[data-window="settings"] .toggle-slider {
+    background-color: var(--color-surface-strong);
+}
+
+html[data-window="settings"] .toggle-slider:before {
+    background-color: var(--color-ink);
+}
+
+html[data-window="settings"] .toggle-switch input:checked + .toggle-slider {
+    background-color: var(--color-brand-accent);
+}
+
+html[data-window="settings"] .switch .slider {
+    background-color: var(--color-surface-strong);
+}
+
+html[data-window="settings"] .switch .slider:before {
+    background-color: var(--color-ink);
+}
+
+html[data-window="settings"] .switch input:checked + .slider {
+    background-color: var(--color-brand-accent);
+}
+
+html[data-window="settings"] .switch input:checked + .slider::before {
+    background-color: var(--color-on-primary);
+}
+
+html[data-window="settings"] .slider {
+    background: var(--color-surface-strong);
+}
+
+html[data-window="settings"] .slider::-webkit-slider-thumb {
+    background: var(--color-brand-accent);
+}
+
+html[data-window="settings"] .slider::-moz-range-thumb {
+    background: var(--color-brand-accent);
+}
+
+html[data-window="settings"] .slider-value {
+    color: var(--color-brand-accent);
+}
+
+html[data-window="settings"] .version-label {
+    color: var(--color-muted);
+}
+
+html[data-window="settings"] .version-number {
+    color: var(--color-brand-accent);
+}
+
+html[data-window="settings"] .about-info p {
+    color: var(--color-muted);
+}
+
+html[data-window="settings"] .about-copyright {
+    color: var(--color-muted);
+}
+
+html[data-window="settings"] .model-name {
+    color: var(--color-ink);
+}
+
+html[data-window="settings"] .model-status {
+    background: var(--color-surface-card);
+    color: var(--color-muted);
+}
+
+html[data-window="settings"] .model-description {
+    color: var(--color-muted);
+}
+
+html[data-window="settings"] .model-description code {
+    background: var(--color-surface-card);
+    color: var(--color-brand-accent);
+}
+
+html[data-window="settings"] .progress-bar {
+    background: var(--color-surface-strong);
+}
+
+html[data-window="settings"] .progress-fill {
+    background: var(--color-brand-accent);
+}
+
+html[data-window="settings"] .progress-text {
+    color: var(--color-muted);
+}
+
+html[data-window="settings"] .update-app-info {
+    background: var(--color-surface-card);
+}
+
+html[data-window="settings"] .release-notes-content {
+    background: var(--color-surface-card);
+    color: var(--color-muted);
+}
+
+html[data-window="settings"] .release-notes-content h3 {
+    color: var(--color-ink);
+}
+
+html[data-window="settings"] .release-notes-content h4 {
+    color: var(--color-ink);
+}
+
+html[data-window="settings"] .release-notes-content h5 {
+    color: var(--color-ink);
+}
+
+html[data-window="settings"] .release-notes-content code {
+    background: var(--color-surface-strong);
+    color: var(--color-brand-accent);
+}
+
+html[data-window="settings"] .status-latest {
+    color: var(--color-success);
+}
+
+html[data-window="settings"] .status-available {
+    color: var(--color-brand-accent);
+}
+
+html[data-window="settings"] .status-success {
+    color: var(--color-success);
+}
+
+html[data-window="settings"] .status-error {
+    color: var(--color-error);
+}
+
+html[data-window="settings"] .camera-unavailable-hint {
+    color: var(--color-error);
+    background: rgb(var(--color-error-rgb) / var(--tint-error-bg));
+}
+
+html[data-window="settings"] .settings-dialog-title {
+    color: var(--color-ink);
+}
+
+html[data-window="settings"] .settings-dialog-message {
+    color: var(--color-muted);
+}
+
+html[data-window="settings"] .settings-dialog-btn {
+    background: var(--color-surface-card);
+    border-color: var(--color-hairline);
+    color: var(--color-ink);
+}
+
+html[data-window="settings"] .settings-dialog-btn:hover {
+    background: var(--color-surface-strong);
+}
+
+html[data-window="settings"] .modal-title {
+    color: var(--color-ink);
+}
+
+html[data-window="settings"] .modal-message {
+    color: var(--color-muted);
+}
+
+html[data-window="settings"] .setting-group {
+    background: var(--color-surface-soft);
+}
+
+html[data-window="settings"] .setting-group-header:hover {
+    background: var(--color-surface-card);
+}
+
+html[data-window="settings"] .group-arrow {
+    color: var(--color-muted);
+}
+
+html[data-window="settings"] .checkbox-label {
+    color: var(--color-ink);
+}
+
+html[data-window="settings"] .color-picker-preset:hover {
+    border-color: var(--color-muted);
+}
+
+html[data-window="settings"] .color-picker-btns {
+    gap: 6px;
+}
+
+html[data-window="settings"] .btn-back {
+    background: var(--color-surface-card);
+    border-color: var(--color-hairline);
+    color: var(--color-muted);
+}
+
+html[data-window="settings"] .btn-back:hover {
+    background: var(--color-surface-strong);
+    border-color: var(--color-brand-accent);
+    color: var(--color-ink);
+}
+
+html[data-window="settings"] .btn-action {
+    background: rgb(var(--color-brand-accent-rgb) / var(--tint-accent-bg));
+    border-color: rgb(var(--color-brand-accent-rgb) / var(--tint-accent-border));
+    color: var(--color-brand-accent);
+}
+
+html[data-window="settings"] .btn-action:hover {
+    background: rgb(var(--color-brand-accent-rgb) / var(--tint-accent-bg-hover-soft));
+    border-color: rgb(var(--color-brand-accent-rgb) / var(--tint-accent-border-hover-soft));
+}
+
+html[data-window="settings"] .btn-action.delete {
+    background: rgb(var(--color-error-rgb) / var(--tint-error-bg));
+    border-color: rgb(var(--color-error-rgb) / var(--tint-error-border));
+    color: var(--color-error);
+}
+
+html[data-window="settings"] .btn-action.delete:hover {
+    background: rgb(var(--color-error-rgb) / var(--tint-error-bg-hover-soft));
+    border-color: rgb(var(--color-error-rgb) / var(--tint-error-border-hover-soft));
+}
+
+html[data-window="settings"] .btn-reset {
+    background: rgb(var(--color-error-rgb) / var(--tint-error-bg));
+    border-color: rgb(var(--color-error-rgb) / var(--tint-error-border));
+    color: var(--color-error);
+}
+
+html[data-window="settings"] .btn-reset:hover {
+    background: rgb(var(--color-error-rgb) / var(--tint-error-bg-hover));
+    border-color: rgb(var(--color-error-rgb) / var(--tint-error-border-hover));
+}
+
+html[data-window="settings"] .btn-clear-cache {
+    background: var(--color-surface-card);
+    border-color: var(--color-hairline);
+    color: var(--color-ink);
+}
+
+html[data-window="settings"] .btn-clear-cache:hover {
+    background: rgb(var(--color-error-rgb) / var(--tint-error-bg));
+    border-color: rgb(var(--color-error-rgb) / var(--tint-error-border));
+    color: var(--color-error);
+}
+
+html[data-window="settings"] .link-item {
+    background: var(--color-surface-card);
+    border-color: var(--color-hairline-soft);
+    color: var(--color-body);
+}
+
+html[data-window="settings"] .link-item:hover {
+    background: var(--color-surface-strong);
+    border-color: var(--color-brand-accent);
+    color: var(--color-ink);
+}
+
+html[data-window="settings"] .modal-btn-cancel {
+    background: var(--color-surface-card);
+    border-color: var(--color-hairline);
+    color: var(--color-body);
+}
+
+html[data-window="settings"] .modal-btn-cancel:hover {
+    background: var(--color-surface-strong);
+}
+
+html[data-window="settings"] .modal-btn-confirm {
+    background: rgb(var(--color-error-rgb) / var(--tint-error-confirm-bg));
+    border-color: rgb(var(--color-error-rgb) / var(--tint-error-confirm-border));
+    color: var(--color-error);
+}
+
+html[data-window="settings"] .modal-btn-confirm:hover {
+    background: rgb(var(--color-error-rgb) / var(--tint-error-confirm-bg-hover));
+    border-color: rgb(var(--color-error-rgb) / var(--tint-error-confirm-border-hover));
+}
+
+html[data-window="settings"] .color-picker-btn {
+    background: var(--color-primary);
+    color: var(--color-on-primary);
+}
+
+html[data-window="settings"] .color-picker-btn:hover {
+    background: var(--color-primary-active);
+}
+
+html[data-window="settings"] .color-picker-btn-cancel {
+    background: var(--color-surface-card);
+    color: var(--color-ink);
+}
+
+html[data-window="settings"] .color-picker-btn-cancel:hover {
+    background: var(--color-surface-strong);
+}
+
+html[data-window="settings"] .model-progress .progress-bar {
+    background: var(--color-surface-strong);
+}
+
+html[data-window="settings"] .model-progress .progress-fill {
+    background: linear-gradient(90deg, var(--color-brand-accent), var(--color-brand-accent-light));
+}
+
+html[data-window="settings"] .model-progress .progress-text {
+    color: var(--color-muted);
+}
+
+/* ===== 侧栏/模态框 ===== */
+
+html[data-window="settings"] .sidebar {
+    background: var(--color-canvas);
+}
+
+html[data-window="settings"] .sidebar-btn:hover {
+    background: var(--color-surface-card);
+}
+
+html[data-window="settings"] .sidebar-btn.active {
+    background: rgb(var(--color-brand-accent-rgb) / var(--tint-accent-bg));
+    border-color: rgb(var(--color-brand-accent-rgb) / var(--tint-accent-border));
+}
+
+html[data-window="settings"] .select-options {
+    background: var(--color-canvas);
+    border-color: var(--color-hairline);
+}
+
+html[data-window="settings"] .select-option:hover {
+    background: var(--color-surface-card);
+}
+
+html[data-window="settings"] .select-option.selected {
+    background: rgb(var(--color-brand-accent-rgb) / var(--tint-accent-bg));
+}
+
+html[data-window="settings"] .modal-dialog {
+    background: var(--color-canvas);
+    border-color: var(--color-hairline);
+}
+
+html[data-window="settings"] .settings-dialog {
+    background: var(--color-canvas);
+    border-color: var(--color-hairline);
+}
+
+html[data-window="settings"] .model-card {
+    background: var(--color-surface-card);
+    border-color: var(--color-hairline-soft);
+}
+
+html[data-window="settings"] .model-card:hover {
+    background: var(--color-surface-strong);
+    border-color: var(--color-hairline);
+}
+
+html[data-window="settings"] .setting-section {
+    background: var(--color-surface-card);
+    border-color: var(--color-hairline-soft);
+}
+
+html[data-window="settings"] .checkbox-item {
+    background: var(--color-surface-card);
+    border-color: var(--color-hairline);
+}
+
+html[data-window="settings"] .checkbox-item:hover {
+    background: var(--color-surface-strong);
+}
+
+html[data-window="settings"] .color-edit-btn {
+    border-color: var(--color-hairline);
+}
+
+html[data-window="settings"] .color-edit-btn:hover {
+    border-color: var(--color-primary);
+}
+
+html[data-window="settings"] .color-picker-popup {
+    background: var(--color-canvas);
+    border-color: var(--color-hairline);
+}
+
+html[data-window="settings"] .color-picker-input {
+    background: var(--color-surface-card);
+    border-color: var(--color-hairline);
+    color: var(--color-ink);
+}
+
+html[data-window="settings"] .color-picker-input:focus {
+    border-color: var(--color-brand-accent);
+}
+
+html[data-window="settings"] .color-picker-preview {
+    border-color: var(--color-hairline);
+}
+
+/* ===== 极光背景 ===== */
+
+html[data-window="settings"] .aurora-bg {
+    position: fixed;
+    top: 0;
+    left: 0;
+    width: 100vw;
+    height: 100vh;
+    pointer-events: none;
+    z-index: 0;
+    opacity: 0;
+    transition: opacity 0.5s ease;
+    overflow: hidden;
+}
+
+html[data-window="settings"] .aurora-bg.active {
+    opacity: 1;
+}
+
+html[data-window="settings"] .aurora-blob {
+    position: absolute;
+    border-radius: 50%;
+    filter: blur(100px);
+    opacity: var(--aurora-blob-opacity);
+    will-change: transform;
+    transform: translateZ(0);
+}
+
+/* ===== 4. 深色令牌 ===== */
+:root[data-mode="dark"] {
+    color-scheme: dark;
+    --color-canvas: #1a1a1a;
+    --color-canvas-gradient-start: #1a1a1a;
+    --color-canvas-gradient-end: #2a2a2a;
+    --color-primary: #ffffff;
+    --color-primary-active: #e5e5e5;
+    --color-surface-soft: #2a2a2a;
+    --color-surface-card: #2a2a2a;
+    --color-surface-strong: #3a3a3a;
+    --color-surface-elevated: #3a3a3a;
+    --color-hairline: rgba(255, 255, 255, 0.1);
+    --color-hairline-soft: rgba(255, 255, 255, 0.05);
+    --color-ink: #ffffff;
+    --color-body: #e5e5e5;
+    --color-muted: rgba(255, 255, 255, 0.6);
+    --color-muted-soft: rgba(255, 255, 255, 0.5);
+    --color-on-primary: #111111;
+    --blur-bg: rgba(26, 26, 26, 0.7);
+    --blur-surface: rgba(42, 42, 42, 0.7);
+    --scrollbar-track: rgba(255, 255, 255, 0.05);
+    --scrollbar-thumb: rgba(255, 255, 255, 0.2);
+    --scrollbar-thumb-hover: rgba(255, 255, 255, 0.3);
+    --icon-filter: invert(1);
+
+    /* ===== 模式差异 token（深色值，与 :root 的浅色值一一对应）===== */
+    --tint-accent-bg: 0.15;
+    --tint-accent-border: 0.3;
+    --tint-accent-bg-hover: 0.25;
+    --tint-accent-border-hover: 0.5;
+    --tint-accent-bg-hover-soft: 0.25;
+    --tint-accent-border-hover-soft: 0.5;
+    --tint-accent-soft: 0.12;
+    --tint-accent-ring: 0.3;
+    --tint-error-bg: 0.15;
+    --tint-error-border: 0.3;
+    --tint-error-bg-hover: 0.25;
+    --tint-error-border-hover: 0.5;
+    --tint-error-bg-hover-soft: 0.25;
+    --tint-error-border-hover-soft: 0.5;
+    --tint-error-confirm-bg: 0.2;
+    --tint-error-confirm-border: 0.35;
+    --tint-error-confirm-bg-hover: 0.3;
+    --tint-error-confirm-border-hover: 0.55;
+
+    --control-primary-active-bg: #d4d4d4;
+    --control-label-on-container: var(--color-body);
+    --slider-hover-overlay: rgba(255, 255, 255, 0.05);
+    --overlay-scrim: rgba(26, 26, 26, 0.9);
+    --shadow-popover: 0 8px 32px rgba(0,0,0,0.4), 0 2px 8px rgba(0,0,0,0.2);
+    --shadow-card: 0 1px 4px rgba(0,0,0,0.15);
+    --shadow-slider-thumb: 0 2px 10px rgba(0,0,0,0.35), 0 0 0 1px rgba(255,255,255,0.06);
+    --shadow-slider-thumb-hover: 0 3px 14px rgba(0,0,0,0.45), 0 0 0 1px rgba(255,255,255,0.08);
+    --shadow-slider-thumb-active: 0 1px 5px rgba(0,0,0,0.25);
+    --option-indicator-bg: var(--color-primary);
+    --option-label-active: var(--color-on-primary);
+    --slider-thumb-bg: var(--color-primary);
+    --toggle-active-track: var(--color-brand-accent);
+    --aurora-blob-opacity: 0.6;
+    /* 侧栏宽度按模式保留重构前视觉（浅色 simplify 288px / 深色 dark 270px）；
+       是否统一为同一宽度属于产品决策，确认前不合并。 */
+    --sidebar-width: 270px;
+}

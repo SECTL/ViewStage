@@ -1260,24 +1260,25 @@ function main_setup_app_events() {
             console.log('橡皮擦预设已更改:', settings.eraserSizePresets);
         }
         
-        if (settings.theme !== undefined) {
-            ThemeManager.theme_update_active(settings.theme).then(() => {
-                const canvasBgColor = ThemeManager.theme_fetch_canvas_bg_color();
-                DRAW_CONFIG.canvasBgColor = canvasBgColor;
-                main_update_canvas_bg_color(canvasBgColor);
-                
-                const noCameraMsg = document.getElementById('noCameraMessage');
-                if (noCameraMsg && noCameraMsg.style.display !== 'none') {
-                    const style = ThemeManager.theme_fetch_no_camera_style();
-                    noCameraMsg.innerHTML = `
-                        <div style="font-size: 2.5vw; color: ${style.textColor}; margin-bottom: 2vh; text-shadow: ${style.textShadow};">( $ _ $ )</div>
-                        <div style="font-size: 1.2vw; color: ${style.secondaryTextColor}; margin-bottom: 1vh; text-shadow: ${style.textShadow};">${window.i18n?.format_translate('camera.deviceNotFound') || '找不到展台设备'}</div>
-                        <div style="font-size: 0.9vw; color: ${style.tertiaryTextColor}; text-shadow: ${style.textShadow};">${noCameraMsg.dataset.message || ''}</div>
-                    `;
-                }
-                
-                console.log('主题已更改:', settings.theme);
-            });
+        // 外观相关键：只有这些键变化才走主题分支（全量 payload 的其它键不进入）。
+        if (settings.themeMode !== undefined || settings.themeAccent !== undefined ||
+            settings.themeAccentCustom !== undefined || settings.showToolbarText !== undefined) {
+            ThemeManager.theme_apply_settings(settings);
+            const canvasBgColor = ThemeManager.theme_fetch_canvas_bg_color();
+            DRAW_CONFIG.canvasBgColor = canvasBgColor;
+            main_update_canvas_bg_color(canvasBgColor);
+
+            const noCameraMsg = document.getElementById('noCameraMessage');
+            if (noCameraMsg && noCameraMsg.style.display !== 'none') {
+                const style = ThemeManager.theme_fetch_no_camera_style();
+                noCameraMsg.innerHTML = `
+                    <div style="font-size: 2.5vw; color: ${style.textColor}; margin-bottom: 2vh; text-shadow: ${style.textShadow};">( $ _ $ )</div>
+                    <div style="font-size: 1.2vw; color: ${style.secondaryTextColor}; margin-bottom: 1vh; text-shadow: ${style.textShadow};">${window.i18n?.format_translate('camera.deviceNotFound') || '找不到展台设备'}</div>
+                    <div style="font-size: 0.9vw; color: ${style.tertiaryTextColor}; text-shadow: ${style.textShadow};">${noCameraMsg.dataset.message || ''}</div>
+                `;
+            }
+
+            console.log('主题已更改:', ThemeManager.theme_fetch_resolved_mode(), ThemeManager.theme_fetch_accent());
         }
 
         if (settings.blurEnabled !== undefined) {

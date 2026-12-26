@@ -3,7 +3,7 @@
   ViewStage 主应用窗口
   包含：画布层（图片/视频/批注画布）、工具栏、画笔面板、旋转面板
 -->
-<html lang="zh-CN">
+<html lang="zh-CN" data-mode="light" data-accent="blue" data-window="main">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
@@ -11,6 +11,34 @@
     <title>ViewStage</title>
     <link rel="stylesheet" href="styles.css">
     <link rel="stylesheet" href="blackboard.css">
+    <!-- 唯一主题样式表：深浅色（data-mode）/ 强调色（data-accent）全部由 <html> 属性驱动。
+         必须放在 styles.css 之后：styles.css 仍是旧的深色基准 :root 令牌，本文件按 mode 覆盖；
+         旧主题包样式原本也是运行时最后注入，静态放在最后保持同一级联语义。 -->
+    <link rel="stylesheet" href="themes/theme.css">
+    <!-- 防闪烁引导（同步内联、非 module）：首次绘制前把上次外观写进 <html>。
+         只同步读 localStorage，不阻塞、不抛错（try/catch）；缓存缺失或字段非法时保留
+         静态默认（data-mode="light" data-accent="blue"），绝不用默认值覆盖已有 dataset。
+         主题包的运行时样式表注入机制已退役，主题样式只来自上面的 theme.css。 -->
+    <script>
+        (function () {
+            try {
+                var root = document.documentElement;
+                if (!root || !root.dataset) return;
+                var t = null;
+                try { t = JSON.parse(localStorage.getItem('viewstage.theme.last') || 'null'); } catch (_) { t = null; }
+                if (!t || typeof t !== 'object') return;
+                // 只写合法缓存值；缺失/非法的字段保持现有 dataset（静态默认），不覆盖
+                if (t.mode === 'dark' || t.mode === 'light') root.dataset.mode = t.mode;
+                if (typeof t.accent === 'string' && t.accent) root.dataset.accent = t.accent;
+                if (t.accent === 'custom' && /^#[0-9a-fA-F]{6}$/.test(t.custom || '')) {
+                    root.style.setProperty('--color-brand-accent', t.custom);
+                    var n = t.custom.slice(1);
+                    root.style.setProperty('--color-brand-accent-rgb',
+                        [0, 2, 4].map(function (i) { return parseInt(n.slice(i, i + 2), 16); }).join(' '));
+                }
+            } catch (_) { /* localStorage 不可用（隐私模式等）：静默保留静态默认 */ }
+        })();
+    </script>
     <script src="modules/settings_cache.js"></script>
     <script src="modules/i18n.js" defer></script>
     <script>

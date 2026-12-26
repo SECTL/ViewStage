@@ -1,317 +1,537 @@
-/* 主题管理器：加载、切换内置/用户主题，提供图标路径、工具栏文字、画布背景色等主题配置查询 */
-const ThemeManager = {
-  currentTheme: null,
-  currentThemeModule: null,
-  userThemePath: null,
-  isSettingsPage: false,
+/**
+ * 主题管理器（2026-12 重构）
+ *
+ * 旧模型：一个「主题包」同时决定深浅色、背景色、图标集，切换 = 运行时 append <link>。
+ * 新模型：正交维度全部写在 <html> 的属性上，CSS 用属性选择器响应：
+ *
+ *   <html data-mode="light|dark">       深浅色（system 由 matchMedia 解析后写成实色）
+ *   <html data-accent="blue|…|custom">  强调色（custom 的 Hex 由 JS 写 inline 变量）
+ *
+ * 唯一样式表 src/themes/theme.css 由各 HTML 静态引入，因此这里不再 append/移除
+ * 任何 <link>。工具栏文字（showToolbarText）与毛玻璃（blurEnabled）保持独立配置键，
+ * 不塞进主题维度。
+ *
+ * 防闪烁：模块加载时只补齐缺失的 dataset，绝不无条件重置；缺失时优先用
+ * localStorage['viewstage.theme.last']（HTML 内联引导脚本写过的同一份缓存）。
+ * 配置是异步的，必须等 getSettings() 返回才应用——那之前页面已经按缓存上色。
+ */
 
-  /**
-   * 初始化主题管理器，加载指定主题（默认从配置读取）
-   * @param {string|null} themeName - 主题包名，不传则从后端配置读取
-   */
-  async init(themeName = null) {
-    this.isSettingsPage = window.location.pathname.includes('settings.html');
-    
-    if (!themeName) {
-      themeName = await this.theme_fetch_saved();
-    }
-    
-    await this.theme_update_active(themeName);
-  },
+const THEME_MODES = ['light', 'dark', 'system'];
 
-  /**
-   * 从后端配置中获取已保存的主题包名
-   * @returns {Promise<string>} 主题包名
-   */
-  async theme_fetch_saved() {
-    if (window.__TAURI__) {
-      try {
-        const { invoke } = window.__TAURI__.core;
-        const result = await window.getSettings();
-        return result.settings?.theme || 'com.viewstage.theme.simplify';
-      } catch (e) {
-        console.warn('无法获取保存的主题设置:', e);
-      }
-    }
-    return 'com.viewstage.theme.simplify';
-  },
-
-  /**
-   * 加载并激活指定主题，按内置→用户主题顺序查找
-   * @param {string} themeName - 主题包名
-   */
-  async theme_update_active(themeName) {
-    try {
-      let themeModule = null;
-      
-      if (themeName) {
-        try {
-          const module = await import(`./${themeName}/theme.js`);
-          themeModule = module.default;
-        } catch (e) {
-          // not a built-in theme, try user theme below
-        }
-      }
-      
-      if (!themeModule && window.__TAURI__) {
-        if (!this.userThemePath) {
-          const { invoke } = window.__TAURI__.core;
-          try {
-            const rawPath = await invoke('dir_fetch_theme');
-            this.userThemePath = rawPath.replace(/\\/g, '/');
-          } catch (e) {
-            console.warn('无法获取用户主题目录:', e);
-          }
-        }
-        
-        if (this.userThemePath) {
-          const userThemeDir = `${this.userThemePath}/${themeName}`;
-          const hasUserTheme = await this.theme_validate_user(userThemeDir);
-          
-          if (hasUserTheme) {
-            themeModule = await this.theme_load_user(userThemeDir, themeName);
-          }
-        }
-      }
-      
-      if (!themeModule) {
-        console.error(`Theme not found: ${themeName}`);
-        if (themeName !== 'com.viewstage.theme.simplify') {
-          console.log('回退到默认主题');
-          return this.theme_update_active('com.viewstage.theme.simplify');
-        }
-        return;
-      }
-      
-      this.currentThemeModule = themeModule;
-      this.currentTheme = themeName;
-      
-      if (this.currentThemeModule.load_theme) {
-        await this.currentThemeModule.load_theme(this.isSettingsPage);
-      }
-      this.theme_update_toolbar_text_visibility();
-      this.theme_load_icons();
-    } catch (error) {
-      console.error(`Failed to load theme: ${themeName}`, error);
-      if (themeName !== 'com.viewstage.theme.simplify') {
-        console.log('回退到默认主题');
-        return this.theme_update_active('com.viewstage.theme.simplify');
-      }
-    }
-  },
-
-  // 注：原 theme_validate_builtin（判断包名前缀）无调用方——
-  // 内置主题查找由 theme_update_active 的动态 import 失败分支自然完成，已移除
-
-  async theme_validate_user(themeDir) {
-    if (!window.__TAURI__) return false;
-    
-    const { fs } = window.__TAURI__;
-    // 统一路径分隔符为正斜杠
-    const normalizedThemeDir = themeDir.replace(/\\/g, '/');
-    try {
-      const configPath = `${normalizedThemeDir}/theme.json`;
-      const content = await fs.readTextFile(configPath);
-      return !!content;
-    } catch {
-      return false;
-    }
-  },
-
-  async theme_load_user(themeDir, themeName) {
-    const { fs } = window.__TAURI__;
-    const { convertFileSrc } = window.__TAURI__.core;
-
-    // 统一路径分隔符为正斜杠
-    const normalizedThemeDir = themeDir.replace(/\\/g, '/');
-
-    let mergedConfig = {};
-
-    try {
-      const themeJsonPath = `${normalizedThemeDir}/theme.json`;
-      const themeJsonContent = await fs.readTextFile(themeJsonPath);
-      const themeJson = JSON.parse(themeJsonContent);
-      mergedConfig = { ...themeJson };
-    } catch (e) {
-      console.warn('User theme missing theme.json:', e);
-    }
-
-    try {
-      const configPath = `${normalizedThemeDir}/config.json`;
-      const configContent = await fs.readTextFile(configPath);
-      const config = JSON.parse(configContent);
-      mergedConfig = { ...mergedConfig, ...config };
-    } catch (e) {
-      console.warn('User theme missing config.json:', e);
-    }
-
-    return {
-      name: themeName,
-      config: mergedConfig,
-      themeDir: normalizedThemeDir,
-      
-      async load_theme(isSettingsPage = false) {
-        const link = document.createElement('link');
-        link.rel = 'stylesheet';
-        const cssFile = isSettingsPage ? 'settings.css' : 'theme.css';
-        // convertFileSrc 需要系统路径格式（Windows 用反斜杠）
-        const cssPath = `${this.themeDir}/${cssFile}`.replace(/\//g, '\\');
-        link.href = convertFileSrc(cssPath);
-        document.head.appendChild(link);
-      },
-      
-      fetch_icon_path(iconName) {
-        const actualName = this.config?.icons?.[iconName] || iconName;
-        // convertFileSrc 需要系统路径格式（Windows 用反斜杠）
-        const iconPath = `${this.themeDir}/icons/${actualName}.svg`.replace(/\//g, '\\');
-        return convertFileSrc(iconPath);
-      },
-      
-      fetch_toolbar_text() {
-        return this.config?.showToolbarText !== false;
-      },
-      
-      fetch_canvas_bg_color() {
-        return this.config?.canvasBgColor || '#2a2a2a';
-      },
-      
-      fetch_no_camera_style() {
-        return this.config?.noCameraMessage || {
-          textColor: '#ffffff',
-          secondaryTextColor: 'rgba(255,255,255,0.8)',
-          tertiaryTextColor: 'rgba(255,255,255,0.5)',
-          textShadow: '0 1px 3px rgba(0,0,0,0.5)'
-        };
-      },
-      
-      fetch_aurora_effect() {
-        return this.config?.showAuroraEffect !== false;
-      }
-    };
-  },
-
-  /**
-   * 获取当前激活的主题包名
-   * @returns {string|null} 主题包名
-   */
-  theme_fetch_current() {
-    return this.currentTheme;
-  },
-
-  /**
-   * 获取主题是否显示工具栏文字标签
-   * @returns {boolean} true=显示文字，false=仅图标
-   */
-  theme_fetch_toolbar_text() {
-    if (this.currentThemeModule && this.currentThemeModule.fetch_toolbar_text) {
-      return this.currentThemeModule.fetch_toolbar_text();
-    }
-    return true;
-  },
-
-  /**
-   * 获取主题的画布背景色
-   * @returns {string} CSS 颜色值，默认 '#2a2a2a'
-   */
-  theme_fetch_canvas_bg_color() {
-    if (this.currentThemeModule && this.currentThemeModule.fetch_canvas_bg_color) {
-      return this.currentThemeModule.fetch_canvas_bg_color();
-    }
-    return '#2a2a2a';
-  },
-
-  /**
-   * 获取无摄像头画面时的叠加文案样式
-   * @returns {Object} 包含 textColor、secondaryTextColor、tertiaryTextColor、textShadow 的样式对象
-   */
-  theme_fetch_no_camera_style() {
-    if (this.currentThemeModule && this.currentThemeModule.fetch_no_camera_style) {
-      return this.currentThemeModule.fetch_no_camera_style();
-    }
-    return {
-      textColor: '#ffffff',
-      secondaryTextColor: 'rgba(255,255,255,0.8)',
-      tertiaryTextColor: 'rgba(255,255,255,0.5)',
-      textShadow: '0 1px 3px rgba(0,0,0,0.5)'
-    };
-  },
-
-  /**
-   * 获取主题是否启用极光背景效果
-   * @returns {boolean} 默认 true
-   */
-  theme_fetch_aurora_effect() {
-    if (this.currentThemeModule && this.currentThemeModule.fetch_aurora_effect) {
-      return this.currentThemeModule.fetch_aurora_effect();
-    }
-    return true;
-  },
-
-  /**
-   * 根据主题配置切换工具栏文字标签的显隐
-   * JS 直接控制 span 的显隐，CSS 只保留按钮尺寸调整
-   */
-  theme_update_toolbar_text_visibility() {
-    const show = this.theme_fetch_toolbar_text();
-    // JS 直接控制 toolbar 文字显隐
-    document.querySelectorAll('.toolbar .toolbar-btn span:not(img), .bb-toolbar .toolbar-btn span:not(img)').forEach(span => {
-      span.style.display = show ? '' : 'none';
-    });
-    // 保留 .hide-text 类用于按钮尺寸调整（min-height/min-width/padding）
-    document.querySelectorAll('.toolbar, .bb-toolbar').forEach(el => {
-      el.classList.toggle('hide-text', !show);
-    });
-  },
-
-  /**
-   * 根据图标名称获取完整的图标资源路径
-   * @param {string} iconName - 图标名称（不含扩展名）
-   * @returns {string} 图标资源相对/绝对路径
-   */
-  theme_fetch_icon_path(iconName) {
-    if (this.currentThemeModule && this.currentThemeModule.fetch_icon_path) {
-      return this.currentThemeModule.fetch_icon_path(iconName);
-    }
-    return `themes/${this.currentTheme}/icons/${iconName}.svg`;
-  },
-
-  /**
-   * 生成图标的 img 标签 HTML 字符串
-   * @param {string} iconName - 图标名称
-   * @param {Object} [options] - 可选参数 {width, height, alt, style}
-   * @param {number} [options.width=16] - 图标宽度
-   * @param {number} [options.height=16] - 图标高度
-   * @param {string} [options.alt=''] - 替代文本
-   * @param {string} [options.style=''] - 额外样式
-   * @returns {string} img 标签
-   */
-  theme_fetch_icon(iconName, options = {}) {
-    const { width = 16, height = 16, alt = '', style = '' } = options;
-    const src = this.theme_fetch_icon_path(iconName);
-    return `<img src="${src}" width="${width}" height="${height}" alt="${alt}" style="${style}">`;
-  },
-
-  /**
-   * 扫描 DOM 中所有 data-icon 属性元素并加载对应图标
-   */
-  theme_load_icons() {
-    const icons = document.querySelectorAll('[data-icon]');
-    icons.forEach(img => {
-      const iconName = img.getAttribute('data-icon');
-      img.src = this.theme_fetch_icon_path(iconName);
-    });
-  }
+/** 预设强调色。hex/rgb/light 三件套必须与 theme.css 的 [data-accent] 一一对应。 */
+const ACCENT_PRESETS = {
+    blue: { hex: '#3b82f6', rgb: '59 130 246', light: '#6bb3ff' },
+    green: { hex: '#10b981', rgb: '16 185 129', light: '#4ade80' },
+    orange: { hex: '#f59e0b', rgb: '245 158 11', light: '#fbbf24' },
+    red: { hex: '#ef4444', rgb: '239 68 68', light: '#f87171' },
+    violet: { hex: '#8b5cf6', rgb: '139 92 246', light: '#a78bfa' },
+    cyan: { hex: '#06b6d4', rgb: '6 182 212', light: '#22d3ee' },
+    pink: { hex: '#ec4899', rgb: '236 72 153', light: '#f472b6' },
+    slate: { hex: '#64748b', rgb: '100 116 139', light: '#94a3b8' },
 };
 
-if (document.readyState === 'loading') {
-  document.addEventListener('DOMContentLoaded', () => {
-    ThemeManager.isSettingsPage = window.location.pathname.includes('settings.html');
-    ThemeManager.theme_update_active('com.viewstage.theme.simplify');
-  });
-} else {
-  ThemeManager.isSettingsPage = window.location.pathname.includes('settings.html');
-  ThemeManager.theme_update_active('com.viewstage.theme.simplify');
+/**
+ * 图标别名表：代码用的名字 → 实际文件名。
+ * 主题包删除后原 theme.json 的 icons 映射没有地方放了，但它不是可以顺手丢的
+ * 「配置」：data-icon="about" / "undo" / "update" 等引用靠它才能落到真实文件
+ * （info / reply / arrow-repeat）。少了它，按钮的 <img> 会 404，图标空白且无报错。
+ * tests/theme.test.js 的「图标引用解析」用例守住这一条。
+ *
+ * scan → scan 是旧包遗留的死映射（图标目录没有 scan.svg，代码也不引用）；
+ * 保留条目以维持 26 条别名表原样，测试允许「未被引用的别名目标可以不存在」。
+ */
+const ICON_ALIASES = {
+    menu: 'justify',
+    minimize: 'box-arrow-in-down-left',
+    move: 'move',
+    pen: 'pen',
+    eraser: 'eraser',
+    undo: 'reply',
+    clear: 'file-earmark-break',
+    camera: 'camera',
+    'camera-fill': 'camera-fill',
+    settings: 'gear',
+    image: 'file-earmark-medical',
+    file: 'File',
+    folder: 'folder',
+    close: 'arrow-bar-left',
+    collapse: 'caret-down-fill',
+    addFile: 'file-earmark',
+    scan: 'scan',
+    'app-settings': 'gear',
+    'doc-scan': 'file-earmark',
+    canvas: 'shapes',
+    source: 'video',
+    'theme-icon': 'color',
+    about: 'info',
+    github: 'github',
+    'file-text': 'file-text',
+    update: 'arrow-repeat',
+};
+
+/** 画布底色按解析后的模式给（旧 theme.json 的 canvasBgColor）。 */
+const CANVAS_BG_BY_MODE = { light: '#ffffff', dark: '#1a1a1a' };
+
+/** 无摄像头文案样式按模式派生（旧两个主题包的 noCameraMessage）。 */
+const NO_CAMERA_STYLE_BY_MODE = {
+    light: {
+        textColor: '#1a1a1a',
+        secondaryTextColor: 'rgba(0,0,0,0.6)',
+        tertiaryTextColor: 'rgba(0,0,0,0.4)',
+        textShadow: '0 1px 3px rgba(255,255,255,0.5)',
+    },
+    dark: {
+        textColor: '#ffffff',
+        secondaryTextColor: 'rgba(255,255,255,0.7)',
+        tertiaryTextColor: 'rgba(255,255,255,0.5)',
+        textShadow: '0 1px 3px rgba(0,0,0,0.5)',
+    },
+};
+
+/**
+ * 极光背景：两个旧主题包的 theme.json 都是 showAuroraEffect:false，即功能上线起
+ * 就是关的。主题包删除后不能悄悄变成 true（那会让设置面板出现会动的背景）。
+ */
+const THEME_AURORA_EFFECT = false;
+
+/** 防闪烁缓存：只保存解析后的实色 mode（system 已解析），供内联脚本与模块共用。 */
+const THEME_STORAGE_KEY = 'viewstage.theme.last';
+
+/** 旧主题包名 → mode（兼容 shim 用，Phase 9 删除）。 */
+const LEGACY_THEME_TO_MODE = {
+    'com.viewstage.theme.dark': 'dark',
+    'com.viewstage.theme.simplify': 'light',
+};
+
+function _root() {
+    return (typeof document !== 'undefined' && document.documentElement) ? document.documentElement : null;
 }
 
-window.ThemeManager = ThemeManager;
+function _storage() {
+    try {
+        return typeof localStorage !== 'undefined' ? localStorage : null;
+    } catch (_) {
+        return null; // 某些环境访问 localStorage 会抛 SecurityError
+    }
+}
+
+function _read_last_appearance() {
+    try {
+        const storage = _storage();
+        if (!storage) return {};
+        const parsed = JSON.parse(storage.getItem(THEME_STORAGE_KEY) || 'null');
+        return (parsed && typeof parsed === 'object') ? parsed : {};
+    } catch (_) {
+        return {};
+    }
+}
+
+const ThemeManager = {
+    _mode: 'light',
+    _accent: 'blue',
+    _accentCustom: '',
+    _showToolbarText: false,
+    _mediaQuery: null,
+    _mediaListener: null,
+    _modeListeners: [],
+    _lastEmittedMode: null,
+    _warnedLegacyUpdate: false,
+
+    // ==================== 内部：幂等 DOM 写入 ====================
+
+    /** dataset 相同不写（settings-changed 一次保存会应用多轮）。 */
+    _set_dataset(root, key, value) {
+        if (!root || !root.dataset) return;
+        if (root.dataset[key] !== value) root.dataset[key] = value;
+    },
+
+    /** inline 变量相同不写。 */
+    _set_style_prop(root, name, value) {
+        if (!root || !root.style) return;
+        const current = (typeof root.style.getPropertyValue === 'function')
+            ? root.style.getPropertyValue(name) : '';
+        if (current === value) return;
+        if (typeof root.style.setProperty === 'function') root.style.setProperty(name, value);
+    },
+
+    /** inline 变量不存在时不写（removeProperty 对不存在的属性也是无害的，但避免无谓调用）。 */
+    _remove_style_prop(root, name) {
+        if (!root || !root.style) return;
+        const current = (typeof root.style.getPropertyValue === 'function')
+            ? root.style.getPropertyValue(name) : '';
+        if (current === '') return;
+        if (typeof root.style.removeProperty === 'function') root.style.removeProperty(name);
+    },
+
+    // ==================== 模式 ====================
+
+    /**
+     * light/dark 原样返回；system 用 matchMedia 解析；非法值与无 matchMedia 一律
+     * 回落 light（与 Rust 默认值一致，不能悄悄变成 dark）。
+     */
+    theme_resolve_mode(mode) {
+        if (mode === 'dark' || mode === 'light') return mode;
+        if (mode !== 'system') return 'light';
+        const mq = typeof window !== 'undefined' ? window.matchMedia : undefined;
+        if (typeof mq === 'function') {
+            try {
+                if (mq('(prefers-color-scheme: dark)').matches) return 'dark';
+            } catch (_) { /* 老 WebView 不支持该查询，回落 light */ }
+        }
+        return 'light';
+    },
+
+    /**
+     * 应用模式偏好：data-mode 永远写解析后的实色（light/dark），system 只记录
+     * 用户偏好并维护系统变化监听。
+     */
+    theme_apply_mode(mode) {
+        const next = THEME_MODES.includes(mode) ? mode : 'light';
+        this._mode = next;
+        const resolved = this.theme_resolve_mode(next);
+        const root = _root();
+        if (root) {
+            this._set_dataset(root, 'mode', resolved);
+            this._sync_media_query();
+        }
+        this._emit_mode(resolved);
+        return resolved;
+    },
+
+    /** system 模式下监听系统深浅色变化；非 system 时摘掉监听。 */
+    _sync_media_query() {
+        const canListen = this._mode === 'system'
+            && typeof window !== 'undefined'
+            && typeof window.matchMedia === 'function';
+        if (!canListen) {
+            if (this._mediaQuery && this._mediaListener) {
+                try {
+                    if (this._mediaQuery.removeEventListener) this._mediaQuery.removeEventListener('change', this._mediaListener);
+                    else if (this._mediaQuery.removeListener) this._mediaQuery.removeListener(this._mediaListener);
+                } catch (_) { /* ignore */ }
+            }
+            this._mediaQuery = null;
+            this._mediaListener = null;
+            return;
+        }
+        if (this._mediaQuery) return; // 已监听，不重复绑定
+        try {
+            this._mediaQuery = window.matchMedia('(prefers-color-scheme: dark)');
+            this._mediaListener = () => {
+                const next = this.theme_resolve_mode('system');
+                const root = _root();
+                if (root) this._set_dataset(root, 'mode', next);
+                this._emit_mode(next);
+            };
+            if (this._mediaQuery.addEventListener) this._mediaQuery.addEventListener('change', this._mediaListener);
+            else if (this._mediaQuery.addListener) this._mediaQuery.addListener(this._mediaListener);
+        } catch (_) {
+            this._mediaQuery = null;
+            this._mediaListener = null;
+        }
+    },
+
+    /** 模式解析结果变化时通知（画布底色等 JS inline 样式需要重刷）。返回取消函数。 */
+    theme_on_mode_change(fn) {
+        if (typeof fn !== 'function') return () => {};
+        this._modeListeners.push(fn);
+        return () => {
+            const i = this._modeListeners.indexOf(fn);
+            if (i >= 0) this._modeListeners.splice(i, 1);
+        };
+    },
+
+    _emit_mode(resolved) {
+        if (resolved === this._lastEmittedMode) return;
+        this._lastEmittedMode = resolved;
+        this._modeListeners.forEach(fn => {
+            try { fn(resolved); } catch (_) { /* 单个监听器出错不影响其它 */ }
+        });
+    },
+
+    /** 用户偏好原始值：light / dark / system。 */
+    theme_fetch_mode() { return this._mode; },
+
+    /** 当前实际生效的深浅色（system 已被解析）。 */
+    theme_fetch_resolved_mode() {
+        return this.theme_resolve_mode(this._mode);
+    },
+
+    // ==================== 强调色 ====================
+
+    /** '#3b82f6' / '3b82f6' → '#3b82f6'；不合法返回 ''。 */
+    theme_normalize_hex(value) {
+        if (typeof value !== 'string') return '';
+        const v = value.trim().replace(/^#/, '');
+        if (!/^[0-9a-fA-F]{6}$/.test(v)) return '';
+        return '#' + v.toLowerCase();
+    },
+
+    /** '#3b82f6' → '59 130 246'（供 rgb(var(--color-brand-accent-rgb) / alpha) 使用）。 */
+    theme_hex_to_rgb(hex) {
+        const norm = this.theme_normalize_hex(hex);
+        if (!norm) return '';
+        const n = norm.slice(1);
+        return [0, 2, 4].map(i => parseInt(n.slice(i, i + 2), 16)).join(' ');
+    },
+
+    /**
+     * 应用强调色：预设只写 data-accent（CSS 块给值）；custom 写三个 inline
+     * 变量并设 data-accent="custom"。切回预设时撤掉 inline 变量。
+     * 非法 custom hex 按 blue 处理。
+     */
+    theme_apply_accent(accent, customHex) {
+        const root = _root();
+        const custom = this.theme_normalize_hex(customHex);
+        if (accent === 'custom' && custom) {
+            this._accent = 'custom';
+            this._accentCustom = custom;
+            if (root) {
+                this._set_dataset(root, 'accent', 'custom');
+                this._set_style_prop(root, '--color-brand-accent', custom);
+                this._set_style_prop(root, '--color-brand-accent-rgb', this.theme_hex_to_rgb(custom));
+                this._set_style_prop(root, '--color-brand-accent-light',
+                    `color-mix(in srgb, ${custom} 65%, white)`);
+            }
+            return 'custom';
+        }
+        const key = ACCENT_PRESETS[accent] ? accent : 'blue';
+        this._accent = key;
+        if (root) {
+            this._set_dataset(root, 'accent', key);
+            // custom 写的是 inline style，撤掉才能让 [data-accent] 生效。
+            this._remove_style_prop(root, '--color-brand-accent');
+            this._remove_style_prop(root, '--color-brand-accent-rgb');
+            this._remove_style_prop(root, '--color-brand-accent-light');
+        }
+        return key;
+    },
+
+    theme_fetch_accent() { return this._accent; },
+
+    theme_fetch_accent_hex() {
+        if (this._accent === 'custom' && this._accentCustom) return this._accentCustom;
+        return ACCENT_PRESETS[this._accent] ? ACCENT_PRESETS[this._accent].hex : ACCENT_PRESETS.blue.hex;
+    },
+
+    // ==================== 工具栏文字 ====================
+
+    /** 用户级开关：立即反映到工具栏。 */
+    theme_set_show_toolbar_text(show) {
+        this._showToolbarText = show === true;
+        this.theme_update_toolbar_text_visibility();
+    },
+
+    /** 是否显示工具栏文字；默认 false（两个旧主题包都是 showToolbarText:false）。 */
+    theme_fetch_toolbar_text() { return this._showToolbarText === true; },
+
+    /**
+     * 切换工具栏文字标签显隐。JS 直接控制 span，CSS 的 .hide-text 只保留按钮尺寸调整。
+     * 只写有变化的节点：一次设置保存会经过多轮应用。
+     */
+    theme_update_toolbar_text_visibility() {
+        if (typeof document === 'undefined' || typeof document.querySelectorAll !== 'function') return;
+        const show = this.theme_fetch_toolbar_text();
+        document.querySelectorAll('.toolbar, .bb-toolbar').forEach(bar => {
+            if (bar && typeof bar.querySelectorAll === 'function') {
+                bar.querySelectorAll('.toolbar-btn span:not(img)').forEach(span => {
+                    if (!span || !span.style) return;
+                    const next = show ? '' : 'none';
+                    if (span.style.display !== next) span.style.display = next;
+                });
+            }
+            if (!bar || !bar.classList) return;
+            if (typeof bar.classList.contains === 'function') {
+                if (bar.classList.contains('hide-text') !== !show) bar.classList.toggle('hide-text', !show);
+            } else {
+                bar.classList.toggle('hide-text', !show);
+            }
+        });
+    },
+
+    // ==================== 图标 ====================
+
+    /**
+     * 图标解析唯一入口：别名表 → themes/icons/<name>.svg。
+     * 所有 HTML 都在 src/ 根，路径相对页面根即可。
+     */
+    theme_fetch_icon_path(iconName) {
+        const name = ICON_ALIASES[iconName] || iconName;
+        return `themes/icons/${name}.svg`;
+    },
+
+    /** 生成图标的 img 标签 HTML 字符串。 */
+    theme_fetch_icon(iconName, options = {}) {
+        const { width = 16, height = 16, alt = '', style = '' } = options;
+        const src = this.theme_fetch_icon_path(iconName);
+        return `<img src="${src}" width="${width}" height="${height}" alt="${alt}" style="${style}">`;
+    },
+
+    /** 为所有 [data-icon] 元素同步 src；src 没变就不写（避免重复取图/解码）。 */
+    theme_load_icons() {
+        if (typeof document === 'undefined' || typeof document.querySelectorAll !== 'function') return;
+        document.querySelectorAll('[data-icon]').forEach(img => {
+            if (!img || typeof img.getAttribute !== 'function') return;
+            const src = this.theme_fetch_icon_path(img.getAttribute('data-icon'));
+            const current = img.getAttribute('src');
+            if (current !== src) img.src = src;
+        });
+    },
+
+    // ==================== 画布 / 其它查询 ====================
+
+    theme_fetch_canvas_bg_color() {
+        return CANVAS_BG_BY_MODE[this.theme_fetch_resolved_mode()] || CANVAS_BG_BY_MODE.light;
+    },
+
+    theme_fetch_no_camera_style() {
+        return { ...(NO_CAMERA_STYLE_BY_MODE[this.theme_fetch_resolved_mode()] || NO_CAMERA_STYLE_BY_MODE.light) };
+    },
+
+    theme_fetch_aurora_effect() {
+        return THEME_AURORA_EFFECT;
+    },
+
+    /** 兼容旧调用：旧实现返回主题包名，现在返回解析后的 mode。 */
+    theme_fetch_current() {
+        return this.theme_fetch_resolved_mode();
+    },
+
+    // ==================== 统一入口 ====================
+
+    /**
+     * 一次性应用外观设置。缺省键沿用上次值（settings-changed 的 payload 可能
+     * 只是变更键的子集，也可能是全量）；其它键（摄像头、笔宽等）不进入主题分支。
+     * 返回本次生效的摘要。
+     */
+    theme_apply_settings(settings) {
+        const s = (settings && typeof settings === 'object') ? settings : {};
+        if (s.themeMode !== undefined) this.theme_apply_mode(s.themeMode);
+        if (s.themeAccent !== undefined || s.themeAccentCustom !== undefined) {
+            const accent = s.themeAccent !== undefined ? s.themeAccent : this._accent;
+            const custom = s.themeAccentCustom !== undefined ? s.themeAccentCustom : this._accentCustom;
+            this.theme_apply_accent(accent, custom);
+        }
+        if (s.showToolbarText !== undefined) this.theme_set_show_toolbar_text(s.showToolbarText);
+        this.theme_update_toolbar_text_visibility();
+        this.theme_load_icons();
+        this._persist_last_appearance();
+        return {
+            mode: this.theme_fetch_resolved_mode(),
+            accent: this.theme_fetch_accent(),
+            toolbarText: this.theme_fetch_toolbar_text(),
+            canvasBgColor: this.theme_fetch_canvas_bg_color(),
+        };
+    },
+
+    /** 防闪烁缓存：只写解析后的实色 mode。多窗口写同一份，值相同不写。 */
+    _persist_last_appearance() {
+        try {
+            const storage = _storage();
+            if (!storage) return;
+            const value = JSON.stringify({
+                mode: this.theme_fetch_resolved_mode(),
+                accent: this._accent,
+                custom: this._accent === 'custom' ? this._accentCustom : '',
+            });
+            if (storage.getItem(THEME_STORAGE_KEY) !== value) storage.setItem(THEME_STORAGE_KEY, value);
+        } catch (_) { /* 隐私模式/配额满：缓存失败不影响外观 */ }
+    },
+
+    // ==================== 兼容 shim（Phase 9 删除） ====================
+
+    /** 从 settings_cache 或 Tauri 读取设置对象；拿不到返回 null。 */
+    async _fetch_settings() {
+        if (typeof window === 'undefined') return null;
+        if (typeof window.getSettings === 'function') {
+            try {
+                const result = await window.getSettings();
+                if (result && typeof result === 'object' && result.settings) return result.settings;
+                if (result && typeof result === 'object') return result;
+            } catch (_) { /* 回落 invoke */ }
+        }
+        const invoke = window.__TAURI__ && window.__TAURI__.core && window.__TAURI__.core.invoke;
+        if (typeof invoke === 'function') {
+            try {
+                const result = await invoke('settings_fetch_all');
+                if (result && typeof result === 'object' && result.settings) return result.settings;
+                return result || null;
+            } catch (_) { /* ignore */ }
+        }
+        return null;
+    },
+
+    /**
+     * 已废弃入口（OOBE 仍在调用）：不传主题名时读取设置并应用。
+     * 传主题名时等价于 theme_update_active(themeName)。
+     */
+    async init(themeName = null) {
+        if (themeName) return this.theme_update_active(themeName);
+        const settings = await this._fetch_settings();
+        return this.theme_apply_settings(settings || {});
+    },
+
+    /** 已废弃（兼容旧 init）：返回配置里的主题偏好键。 */
+    async theme_fetch_saved() {
+        const settings = await this._fetch_settings();
+        if (!settings) return 'light';
+        return settings.themeMode || settings.theme || 'light';
+    },
+
+    /**
+     * 已废弃（main/init/settings/oobe 在 P4-P6 迁移）：
+     * 旧主题包名 → mode，统一委托 theme_apply_settings。不注入 <link>。
+     */
+    async theme_update_active(themeName) {
+        if (!this._warnedLegacyUpdate) {
+            this._warnedLegacyUpdate = true;
+            console.warn('[ThemeManager] theme_update_active 已废弃：请改用 theme_apply_settings({ themeMode, themeAccent, showToolbarText })');
+        }
+        let mode = LEGACY_THEME_TO_MODE[themeName];
+        if (!mode) mode = THEME_MODES.includes(themeName) ? themeName : 'light';
+        this.theme_apply_settings({ themeMode: mode });
+        return this.theme_fetch_current();
+    },
+};
+
+/** 只补齐缺失的 dataset；已有值（HTML 静态默认或内联引导脚本）一律不动。 */
+function _bootstrap_theme() {
+    if (typeof document === 'undefined' || !document.documentElement) return;
+    const root = document.documentElement;
+    const last = _read_last_appearance();
+    const hasMode = !!(root.dataset && root.dataset.mode);
+    const hasAccent = !!(root.dataset && root.dataset.accent);
+
+    if (!hasMode) {
+        ThemeManager.theme_apply_mode(last.mode === 'dark' ? 'dark' : 'light');
+    } else {
+        ThemeManager._mode = root.dataset.mode === 'dark' ? 'dark' : 'light';
+        ThemeManager._lastEmittedMode = root.dataset.mode === 'dark' ? 'dark' : 'light';
+    }
+
+    if (!hasAccent) {
+        ThemeManager.theme_apply_accent(
+            typeof last.accent === 'string' ? last.accent : 'blue',
+            last.custom || '',
+        );
+    } else if (root.dataset.accent === 'custom') {
+        ThemeManager._accent = 'custom';
+        const inline = (root.style && typeof root.style.getPropertyValue === 'function')
+            ? root.style.getPropertyValue('--color-brand-accent') : '';
+        ThemeManager._accentCustom = ThemeManager.theme_normalize_hex(inline)
+            || ThemeManager.theme_normalize_hex(last.custom)
+            || '';
+        // 内联脚本写了 custom 但没有可用 hex：退回蓝色，避免三个变量为半套值。
+        if (!ThemeManager._accentCustom) ThemeManager.theme_apply_accent('blue', '');
+    } else {
+        ThemeManager._accent = ACCENT_PRESETS[root.dataset.accent] ? root.dataset.accent : 'blue';
+    }
+
+    ThemeManager.theme_set_show_toolbar_text(false);
+}
+
+_bootstrap_theme();
+
+if (typeof window !== 'undefined') window.ThemeManager = ThemeManager;
 export default ThemeManager;
+export { THEME_MODES, ACCENT_PRESETS, ICON_ALIASES };

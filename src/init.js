@@ -250,12 +250,10 @@ async function settings_load_camera_config() {
                 DRAW_CONFIG.momentumEnabled = !!settings.momentumEnabled;
             }
 
-            const themeName = settings.theme || 'com.viewstage.theme.simplify';
-            if (typeof themeName === 'string' && themeName) {
-                const t_theme = performance.now();
-                await ThemeManager.theme_update_active(themeName);
-                console.log(`[init] theme_update_active done in ${(performance.now() - t_theme).toFixed(0)}ms`);
-            }
+            // 外观（深浅色/强调色/工具栏文字）：统一入口，幂等；缺省键沿用上次值
+            const t_theme = performance.now();
+            ThemeManager.theme_apply_settings(settings);
+            console.log(`[init] theme_apply_settings done in ${(performance.now() - t_theme).toFixed(0)}ms`);
 
             if (settings.blurEnabled === true) {
                 document.body.classList.add('blur-enabled');
@@ -264,6 +262,13 @@ async function settings_load_camera_config() {
             const canvasBgColor = ThemeManager.theme_fetch_canvas_bg_color();
             DRAW_CONFIG.canvasBgColor = canvasBgColor;
             window.main_update_canvas_bg_color(canvasBgColor);
+
+            // system 模式下系统深浅色变化时重刷画布底色（无摄像头文案由 camera.js 自行监听）
+            ThemeManager.theme_on_mode_change(() => {
+                const bg = ThemeManager.theme_fetch_canvas_bg_color();
+                DRAW_CONFIG.canvasBgColor = bg;
+                window.main_update_canvas_bg_color?.(bg);
+            });
 
             const blackboardEnabled = settings.blackboardEnabled !== false;
             window.__blackboardEnabled = blackboardEnabled;

@@ -6,6 +6,10 @@ export class CameraManager {
             rotation: -1, isMirrored: null
         };
         this._deferred_camera_setup = false;
+        // 系统深浅色切换（system 模式）时重刷无摄像头文案：样式由 mode 派生
+        try {
+            deps.ThemeManager?.theme_on_mode_change?.(() => this.refreshNoCameraMessageStyle());
+        } catch (_) { /* 主题模块不可用时保持默认样式 */ }
     }
 
     // === 摄像头开启/关闭 ===
@@ -426,7 +430,7 @@ export class CameraManager {
     // === UI ===
 
     showNoCameraMessage(message) {
-        const { dom, DRAW_CONFIG, ThemeManager } = this.d;
+        const { dom } = this.d;
         if (!dom.canvasWrapper) return;
 
         let msgElement = document.getElementById('noCameraMessage');
@@ -435,6 +439,19 @@ export class CameraManager {
             msgElement.id = 'noCameraMessage';
             dom.canvasWrapper.appendChild(msgElement);
         }
+
+        this._renderNoCameraMessage(msgElement, message);
+    }
+
+    /** 无摄像头提示样式随 mode 变化时重刷（仅当提示可见）。 */
+    refreshNoCameraMessageStyle() {
+        const msgElement = document.getElementById('noCameraMessage');
+        if (!msgElement || msgElement.style.display === 'none') return;
+        this._renderNoCameraMessage(msgElement, msgElement.dataset.message || '');
+    }
+
+    _renderNoCameraMessage(msgElement, message) {
+        const { DRAW_CONFIG, ThemeManager } = this.d;
 
         let style = { textColor: '#ffffff', secondaryTextColor: 'rgba(255,255,255,0.8)', tertiaryTextColor: 'rgba(255,255,255,0.5)', textShadow: '0 1px 3px rgba(0,0,0,0.5)' };
         try {
