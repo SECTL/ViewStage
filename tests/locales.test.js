@@ -199,18 +199,11 @@ describe('键的值类型', () => {
 });
 
 /**
- * 已知占位符不一致（当前真实存在的 BUG：6 种语言使用 {name}，
- * 而 zh-CN/zh-TW/en-US 使用 {error}，导致这些语言 UI 显示 {error} 原文）。
- * 修复 locale 文件后测试会失败 → 从本清单删除对应条目即可。
+ * 已知占位符不一致。原 settings.deleteThemeError 的 {name}/{error} 不一致
+ * 已随主题包机制删除该键而消失，当前无已知不一致。
+ * 出现新的不一致时测试会失败 → 在此登记或修复 locale 文件。
  */
-const KNOWN_PLACEHOLDER_MISMATCH = {
-    'de-DE': ['settings.deleteThemeError'],
-    'es-ES': ['settings.deleteThemeError'],
-    'fr-FR': ['settings.deleteThemeError'],
-    'ja-JP': ['settings.deleteThemeError'],
-    'ko-KR': ['settings.deleteThemeError'],
-    'ru-RU': ['settings.deleteThemeError'],
-};
+const KNOWN_PLACEHOLDER_MISMATCH = {};
 
 describe('占位符一致性', () => {
     test('除已知不一致外，同一键在所有语言中的 {param} 集合一致', () => {
@@ -245,15 +238,6 @@ describe('占位符一致性', () => {
             }
             assert.deepEqual(actual.sort(), [...expectedKeys].sort(), `${locale} 占位符不一致清单与现状不符`);
         }
-    });
-
-    test('受影响的 UI 行为：de-DE 删除主题错误信息会残留 {error} 原文（BUG 记录）', () => {
-        const key = 'settings.deleteThemeError';
-        const zh = key.split('.').reduce((o, k) => o[k], data['zh-CN']);
-        const de = key.split('.').reduce((o, k) => o[k], data['de-DE']);
-        assert.ok(zh.includes('{error}'));
-        assert.ok(de.includes('{name}'));
-        assert.ok(!de.includes('{error}'), 'de-DE 缺少 {error} 占位符');
     });
 
     test('至少存在若干带占位符的键（插值功能有覆盖）', () => {
