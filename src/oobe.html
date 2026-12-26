@@ -1,14 +1,33 @@
 <!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-mode="light" data-accent="blue" data-window="oobe">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+  <!-- 防闪烁：在任何样式表生效前，用上次外观的 localStorage 缓存同步写 dataset。
+       只缓存解析后的实色 mode（system 已解析），模块加载后只补齐缺失值，绝不重置。 -->
+  <script>
+    (function () {
+      try {
+        var t = JSON.parse(localStorage.getItem('viewstage.theme.last') || 'null') || {};
+        var root = document.documentElement;
+        root.dataset.mode = (t.mode === 'dark') ? 'dark' : 'light';
+        root.dataset.accent = t.accent || 'blue';
+        if (t.accent === 'custom' && /^#[0-9a-fA-F]{6}$/.test(t.custom || '')) {
+          root.style.setProperty('--color-brand-accent', t.custom);
+          var n = t.custom.slice(1);
+          root.style.setProperty('--color-brand-accent-rgb',
+            [0, 2, 4].map(function (i) { return parseInt(n.slice(i, i + 2), 16); }).join(' '));
+        }
+      } catch (_) {}
+    })();
+  </script>
   <title data-i18n="oobe.welcome">欢迎使用 ViewStage</title>
   <link rel="stylesheet" href="oobe.css">
+  <!-- 与主窗口同一份主题样式表：外观步骤的深浅色/强调色预览必须与主窗口一致。 -->
+  <link rel="stylesheet" href="themes/theme.css">
   <script src="modules/i18n.js"></script>
   <script src="modules/renderMarkdown.js"></script>
   <script>document.addEventListener('contextmenu', e => e.preventDefault());</script>
-  <script type="module" src="themes/theme.js"></script>
   <script type="module" src="oobe.js"></script>
 </head>
 <body>

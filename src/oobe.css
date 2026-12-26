@@ -272,6 +272,11 @@ body {
   border-color: var(--color-primary);
 }
 
+.card:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 2px;
+}
+
 .card-icon {
   display: flex;
   align-items: center;
@@ -282,6 +287,56 @@ body {
 .card-icon svg {
   width: 32px;
   height: 32px;
+}
+
+.card-title {
+  font-size: 14px;
+  font-weight: 600;
+}
+
+/* ===== Appearance Step：强调色色块 ===== */
+.oobe-accent-row {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  margin-top: 18px;
+}
+
+.oobe-accent-label {
+  font-size: 13px;
+  color: var(--color-text-secondary);
+}
+
+.oobe-accent-swatches {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.oobe-accent-swatch {
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 2px solid var(--color-border);
+  border-radius: 50%;
+  background: var(--swatch);
+  cursor: pointer;
+  transition: transform 0.15s ease, box-shadow 0.15s ease;
+}
+
+.oobe-accent-swatch:hover {
+  transform: scale(1.12);
+}
+
+/* 选中态用外圈：色块本身与边框色接近，只换边框在浅色下看不出来 */
+.oobe-accent-swatch.selected {
+  box-shadow: 0 0 0 2px var(--color-surface), 0 0 0 4px var(--swatch);
+}
+
+.oobe-accent-swatch:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 2px;
 }
 
 /* ===== Check Update ===== */
@@ -312,7 +367,7 @@ body {
 
 .release-notes h3,
 .release-notes h4 {
-  color: var(--color-text-primary);
+  color: var(--color-ink);
   margin: 16px 0 8px;
   font-weight: 600;
 }
@@ -347,9 +402,9 @@ body {
   font-family: 'Courier New', monospace;
   font-size: 12px;
   padding: 2px 6px;
-  background: var(--color-surface-hover);
+  background: var(--color-surface-card);
   border-radius: 4px;
-  color: var(--color-text-primary);
+  color: var(--color-ink);
 }
 
 .update-banner.banner-available {

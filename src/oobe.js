@@ -3,6 +3,7 @@
  * 纯原生 JS，滑动向导
  */
 import { checkForUpdate, startDownload, onProgress, offProgress } from './modules/update/update.js';
+import ThemeManager, { ACCENT_PRESETS } from './themes/theme.js';
 
 const invoke = window.__TAURI__?.core?.invoke;
 const _t = (key) => window.i18n?.format_translate(key) ?? key;
@@ -11,7 +12,12 @@ const _t = (key) => window.i18n?.format_translate(key) ?? key;
 const state = {
   step: 0,
   language: 'zh-CN',
-  theme: 'com.viewstage.theme.simplify',
+  // 外观：深浅色模式 + 强调色。默认值与 Rust config_fetch_default 一致
+  // （themeMode: light / themeAccent: blue / themeAccentCustom: #3b82f6），
+  // 两边不一致就会出现「OOBE 选的和你实际看到的相反」。
+  themeMode: 'light',
+  themeAccent: 'blue',
+  themeAccentCustom: '#3b82f6',
   penEffectMode: 'limited',
   dynamicDprEnabled: true,
   frameRateMode: 'adaptive',
@@ -37,11 +43,12 @@ const ICONS = {
   paintBrush: '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M5.75 2C5.33579 2 5 2.33579 5 2.75V14.2505C5 15.4932 6.00736 16.5005 7.25 16.5005H9.49976V19.5C9.49976 20.8807 10.619 22 11.9998 22C13.3805 22 14.4998 20.8807 14.4998 19.5V16.5005H16.75C17.9926 16.5005 19 15.4932 19 14.2505V2.75C19 2.33579 18.6642 2 18.25 2H5.75ZM6.5 11.0003V3.5H12.4998V5.25154C12.4998 5.66576 12.8355 6.00154 13.2498 6.00154C13.664 6.00154 13.9998 5.66576 13.9998 5.25154V3.5H14.9998V6.25112C14.9998 6.66534 15.3355 7.00112 15.7498 7.00112C16.164 7.00112 16.4998 6.66534 16.4998 6.25112V3.5H17.5V11.0003H6.5ZM6.5 14.2505V12.5003H17.5V14.2505C17.5 14.6647 17.1642 15.0005 16.75 15.0005H13.7498C13.3355 15.0005 12.9998 15.3363 12.9998 15.7505V19.5C12.9998 20.0523 12.552 20.5 11.9998 20.5C11.4475 20.5 10.9998 20.0523 10.9998 19.5V15.7505C10.9998 15.3363 10.664 15.0005 10.2498 15.0005H7.25C6.83579 15.0005 6.5 14.6647 6.5 14.2505Z" fill="currentColor"/></svg>',
   weatherMoon: '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M20.0258 17.0014C17.2639 21.7851 11.1471 23.4241 6.3634 20.6622C5.06068 19.9101 3.964 18.8926 3.12872 17.6797C2.84945 17.2741 3.0301 16.7141 3.49369 16.5482C7.26112 15.1997 9.27892 13.6372 10.4498 11.4021C11.6825 9.04908 12.001 6.47162 11.1387 2.93862C11.0195 2.45008 11.4053 1.98492 11.9075 2.01186C13.4645 2.09539 14.9856 2.54263 16.3649 3.33903C21.1486 6.10088 22.7876 12.2177 20.0258 17.0014ZM11.7785 12.0981C10.5272 14.4867 8.46706 16.1972 4.96104 17.597C5.5693 18.2929 6.29275 18.8894 7.1134 19.3632C11.1796 21.7108 16.3791 20.3176 18.7267 16.2514C21.0744 12.1852 19.6812 6.98571 15.6149 4.63807C14.7379 4.1317 13.7951 3.79168 12.8228 3.62253C13.4699 7.00652 13.0525 9.66622 11.7785 12.0981Z" fill="currentColor"/></svg>',
   weatherSunny: '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M12 2C12.4142 2 12.75 2.33579 12.75 2.75V4.25C12.75 4.66421 12.4142 5 12 5C11.5858 5 11.25 4.66421 11.25 4.25V2.75C11.25 2.33579 11.5858 2 12 2ZM12 17C14.7614 17 17 14.7614 17 12C17 9.23858 14.7614 7 12 7C9.23858 7 7 9.23858 7 12C7 14.7614 9.23858 17 12 17ZM12 15.5C10.067 15.5 8.5 13.933 8.5 12C8.5 10.067 10.067 8.5 12 8.5C13.933 8.5 15.5 10.067 15.5 12C15.5 13.933 13.933 15.5 12 15.5ZM21.25 12.75C21.6642 12.75 22 12.4142 22 12C22 11.5858 21.6642 11.25 21.25 11.25H19.75C19.3358 11.25 19 11.5858 19 12C19 12.4142 19.3358 12.75 19.75 12.75H21.25ZM12 19C12.4142 19 12.75 19.3358 12.75 19.75V21.25C12.75 21.6642 12.4142 22 12 22C11.5858 22 11.25 21.6642 11.25 21.25V19.75C11.25 19.3358 11.5858 19 12 19ZM4.25 12.75C4.66421 12.75 5 12.4142 5 12C5 11.5858 4.66421 11.25 4.25 11.25H2.75C2.33579 11.25 2 11.5858 2 12C2 12.4142 2.33579 12.75 2.75 12.75H4.25ZM4.21967 4.22004C4.51256 3.92715 4.98744 3.92715 5.28033 4.22004L6.78033 5.72004C7.07322 6.01294 7.07322 6.48781 6.78033 6.7807C6.48744 7.0736 6.01256 7.0736 5.71967 6.7807L4.21967 5.2807C3.92678 4.98781 3.92678 4.51294 4.21967 4.22004ZM5.28033 19.7807C4.98744 20.0736 4.51256 20.0736 4.21967 19.7807C3.92678 19.4878 3.92678 19.0129 4.21967 18.72L5.71967 17.22C6.01256 16.9271 6.48744 16.9271 6.78033 17.22C7.07322 17.5129 7.07322 17.9878 6.78033 18.2807L5.28033 19.7807ZM19.7803 4.22004C19.4874 3.92715 19.0126 3.92715 18.7197 4.22004L17.2197 5.72004C16.9268 6.01294 16.9268 6.48781 17.2197 6.7807C17.5126 7.0736 17.9874 7.0736 18.2803 6.7807L19.7803 5.2807C20.0732 4.98781 20.0732 4.51294 19.7803 4.22004ZM18.7197 19.7807C19.0126 20.0736 19.4874 20.0736 19.7803 19.7807C20.0732 19.4878 20.0732 19.0129 19.7803 18.72L18.2803 17.22C17.9874 16.9271 17.5126 16.9271 17.2197 17.22C16.9268 17.5129 16.9268 17.9878 17.2197 18.2807L18.7197 19.7807Z" fill="currentColor"/></svg>',
+  contrast: '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg"><circle cx="12" cy="12" r="9" stroke="currentColor" stroke-width="1.6"/><path d="M12 3v18a9 9 0 000-18z" fill="currentColor"/></svg>',
 };
 
 const STEPS = [
   { id: 'language' },
-  { id: 'theme' },
+  { id: 'appearance' },
   { id: 'importConfig' },
   { id: 'performance' },
   { id: 'drawing' },
@@ -134,7 +141,7 @@ function renderStepContent(stepIndex, direction) {
   const tpl = STEP_TPL[stepIndex];
   panel.innerHTML = tpl ? tpl() : '';
   if (stepIndex === 0) setupLanguage();
-  else if (stepIndex === 1) setupTheme();
+  else if (stepIndex === 1) setupAppearance();
   else if (stepIndex === 2) setupImportConfig();
   else if (stepIndex === 3) setupPerformance();
   else if (stepIndex === 4) setupDrawing();
@@ -240,8 +247,12 @@ function gatherStepData(step) {
   }
   if (step === 1) {
     const panel = document.querySelector('[data-step="1"]');
-    const sel = panel?.querySelector('.card.selected[data-theme]');
-    if (sel) state.theme = sel.dataset.theme;
+    // 深浅色与强调色是两组控件，兜底跟着 Rust 默认值（light / blue）走：
+    // 元素缺失时若回落别的值，等于把没碰过的用户静默改成另一种外观。
+    const modeCard = panel?.querySelector('.card.selected[data-theme="mode"]');
+    if (modeCard) state.themeMode = modeCard.dataset.value;
+    const accentSwatch = panel?.querySelector('.oobe-accent-swatch.selected');
+    if (accentSwatch) state.themeAccent = accentSwatch.dataset.value;
   }
   if (step === 3) {
     const frGroup = document.getElementById('frameRateModeGroup');
@@ -297,21 +308,33 @@ const STEP_TPL = [
       `).join('')}
     </div>
   `,
-  // 1 — Theme
+  // 1 — Appearance（深浅色模式 + 强调色）
   () => html`
     <div class="step-icon">${ICONS.paintBrush}</div>
-    <div class="step-title">${_t('oobe.selectTheme')}</div>
-    <div class="step-subtitle">${_t('oobe.selectThemeDesc')}</div>
-    <div class="card-grid">
+    <div class="step-title">${_t('oobe.selectAppearance')}</div>
+    <div class="step-subtitle">${_t('oobe.selectAppearanceDesc')}</div>
+    <div class="card-grid" id="modeChoices" role="radiogroup" aria-label="${_t('settings.themeMode')}">
       ${[
-        { v: 'com.viewstage.theme.dark', label: _t('settings.themeDark'), icon: ICONS.weatherMoon },
-        { v: 'com.viewstage.theme.simplify', label: _t('settings.themeSimplify'), icon: ICONS.weatherSunny },
+        { v: 'light', label: _t('settings.themeModeLight'), icon: ICONS.weatherSunny },
+        { v: 'dark', label: _t('settings.themeModeDark'), icon: ICONS.weatherMoon },
+        { v: 'system', label: _t('settings.themeModeSystem'), icon: ICONS.contrast },
       ].map(o => html`
-        <div class="card ${o.v === state.theme ? 'selected' : ''}" data-theme="${o.v}">
+        <div class="card ${o.v === state.themeMode ? 'selected' : ''}" data-theme="mode" data-value="${o.v}" role="radio" tabindex="0" aria-checked="${o.v === state.themeMode}">
           <div class="card-icon">${o.icon}</div>
           <div class="card-title">${o.label}</div>
         </div>
       `).join('')}
+    </div>
+    <div class="oobe-accent-row">
+      <span class="oobe-accent-label">${_t('settings.accentColor')}</span>
+      <div class="oobe-accent-swatches" id="accentChoices">
+        ${Object.entries(ACCENT_PRESETS).map(([k, preset]) => {
+          const label = _t('settings.accent' + k[0].toUpperCase() + k.slice(1));
+          return html`
+            <button type="button" class="oobe-accent-swatch${k === state.themeAccent ? ' selected' : ''}" data-value="${k}" style="--swatch:${preset.hex}" title="${label}" aria-label="${label}" aria-pressed="${k === state.themeAccent}"></button>
+          `;
+        }).join('')}
+      </div>
     </div>
   `,
   // 2 — Import Config
@@ -482,21 +505,54 @@ function setupLanguage() {
   });
 }
 
-function setupTheme() {
+/**
+ * 外观步：深浅色卡组 + 强调色色块，点击立即预览。
+ * OOBE 与主窗口共用同一份 themes/theme.css，data-mode / data-accent 一改就变，
+ * 不必等「重启后生效」。
+ */
+function setupAppearance() {
   const panel = document.querySelector('[data-step="1"]');
   if (!panel) return;
-  const grid = panel.querySelector('.card-grid');
-  if (!grid) return;
-  grid.addEventListener('click', async (e) => {
-    const card = e.target.closest('.card');
-    if (!card) return;
-    $$('.card', grid).forEach(c => c.classList.remove('selected'));
-    card.classList.add('selected');
-    const themeId = card.dataset.theme;
-    if (themeId && window.ThemeManager) {
-      state.theme = themeId;
-      await window.ThemeManager.theme_update_active(themeId);
-    }
+
+  const modeGrid = panel.querySelector('#modeChoices');
+  if (modeGrid) {
+    modeGrid.addEventListener('click', (e) => {
+      const card = e.target.closest('.card');
+      if (!card || !modeGrid.contains(card)) return;
+      $$('.card', modeGrid).forEach(c => {
+        c.classList.remove('selected');
+        c.setAttribute('aria-checked', 'false');
+      });
+      card.classList.add('selected');
+      card.setAttribute('aria-checked', 'true');
+      const mode = card.dataset.value;
+      if (!['light', 'dark', 'system'].includes(mode)) return;
+      state.themeMode = mode;
+      // 立即预览；system 由 ThemeManager 解析成实色并监听系统变化
+      ThemeManager.theme_apply_mode(mode);
+    });
+    // div[role=radio] 没有原生键盘行为：Enter / Space 等价于点击
+    modeGrid.addEventListener('keydown', (e) => {
+      const card = e.target.closest('.card');
+      if (!card || (e.key !== 'Enter' && e.key !== ' ')) return;
+      e.preventDefault();
+      card.click();
+    });
+  }
+
+  const swatches = panel.querySelectorAll('.oobe-accent-swatch');
+  swatches.forEach(sw => {
+    sw.addEventListener('click', () => {
+      const key = sw.dataset.value;
+      if (!ACCENT_PRESETS[key]) return;
+      state.themeAccent = key;
+      swatches.forEach(s => {
+        const on = s === sw;
+        s.classList.toggle('selected', on);
+        s.setAttribute('aria-pressed', on ? 'true' : 'false');
+      });
+      ThemeManager.theme_apply_accent(key, state.themeAccentCustom);
+    });
   });
 }
 
@@ -1024,6 +1080,25 @@ document.addEventListener('click', () => {
 });
 
 // ==================== Config Import ====================
+/**
+ * settings（可能是旧格式）→ 外观三维度。
+ * 旧格式只有 theme 键（主题包名）：含 dark → dark，其余 → light；用户主题包的
+ * 强调色存在其 CSS 里、前端读不到，按 blue 兜底（与 Rust config_migrate_theme 的
+ * 失败兜底一致）。新格式直接读 themeMode / themeAccent / themeAccentCustom。
+ */
+function appearanceFromSettings(settings) {
+  const s = settings && typeof settings === 'object' ? settings : {};
+  const legacyMode = typeof s.theme === 'string' && s.theme
+    ? (s.theme.includes('dark') ? 'dark' : 'light')
+    : '';
+  const accentRaw = typeof s.themeAccent === 'string' ? s.themeAccent : '';
+  return {
+    themeMode: ['light', 'dark', 'system'].includes(s.themeMode) ? s.themeMode : (legacyMode || 'light'),
+    themeAccent: (accentRaw === 'custom' || ACCENT_PRESETS[accentRaw]) ? accentRaw : 'blue',
+    themeAccentCustom: ThemeManager.theme_normalize_hex(s.themeAccentCustom) || '#3b82f6',
+  };
+}
+
 async function importConfig() {
   try {
     const { open } = window.__TAURI__.dialog;
@@ -1041,6 +1116,13 @@ async function importConfig() {
     }
 
     state.importedSettings = settings;
+    // 导入的配置可能还是旧格式（只有 theme 键）：映射成新外观并立即预览，
+    // 不依赖 Rust 侧迁移是否已经跑过。
+    const appearance = appearanceFromSettings(settings);
+    state.themeMode = appearance.themeMode;
+    state.themeAccent = appearance.themeAccent;
+    state.themeAccentCustom = appearance.themeAccentCustom;
+    ThemeManager.theme_apply_settings(appearance);
     showImportStatus('success', _t('oobe.importSuccess'));
     setTimeout(() => doTransition(7), 800);
   } catch (err) {
@@ -1060,17 +1142,23 @@ function showImportStatus(type, msg) {
 function mergeSettings() {
   const base = state.importedSettings ? { ...state.importedSettings } : {
     language: 'zh-CN',
-    theme: 'com.viewstage.theme.simplify',
+    themeMode: 'light',
+    themeAccent: 'blue',
+    themeAccentCustom: '#3b82f6',
     defaultCamera: '',
     cameraWidth: null,
     cameraHeight: null,
     penColors: PEN_COLORS.map(c => ({ r: c.r, g: c.g, b: c.b })),
   };
+  // 旧 theme 键不再写回：导入的旧配置在 importConfig 时已映射成新键。
+  delete base.theme;
 
   return {
     ...base,
     language: state.language,
-    theme: state.theme,
+    themeMode: state.themeMode,
+    themeAccent: state.themeAccent,
+    themeAccentCustom: state.themeAccentCustom,
     penEffectMode: state.penEffectMode,
     dynamicDprEnabled: state.dynamicDprEnabled,
     frameRateMode: state.frameRateMode,
@@ -1085,13 +1173,36 @@ function mergeSettings() {
 }
 
 // ==================== Init ====================
+/**
+ * 初始外观：读取全量设置（oobe 未加载 settings_cache.js，优先用其全局封装，
+ * 否则走 IPC），同步 state 并立即套用。旧配置只有 theme 键时由
+ * appearanceFromSettings 做同样的映射。
+ */
+async function loadInitialAppearance() {
+  let settings = null;
+  try {
+    if (typeof window.getSettings === 'function') {
+      const res = await window.getSettings();
+      settings = res && res.settings ? res.settings : res;
+    } else if (invoke) {
+      const res = await invoke('settings_fetch_all');
+      settings = res && res.settings ? res.settings : res;
+    }
+  } catch (err) {
+    console.warn('[oobe] settings fetch failed:', err);
+  }
+  const appearance = appearanceFromSettings(settings);
+  state.themeMode = appearance.themeMode;
+  state.themeAccent = appearance.themeAccent;
+  state.themeAccentCustom = appearance.themeAccentCustom;
+  ThemeManager.theme_apply_settings(appearance);
+}
+
 async function init() {
   if (window.i18n) {
     await window.i18n.init_start();
   }
-  if (window.ThemeManager) {
-    await window.ThemeManager.init();
-  }
+  await loadInitialAppearance();
 
   render();
 
