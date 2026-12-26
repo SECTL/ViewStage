@@ -134,9 +134,9 @@ button, .btn-base, .btn-primary, .btn-secondary, .btn-action,
     gap: 6px;
     padding: var(--spacing-xs, 8px) var(--spacing-md, 16px);
     height: var(--btn-height-sm, 32px);
-    background: rgba(59, 130, 246, 0.1);
+    background: rgb(var(--color-brand-accent-rgb) / var(--tint-accent-bg));
     color: var(--color-brand-accent, #3b82f6);
-    border: 1px solid rgba(59, 130, 246, 0.2);
+    border: 1px solid rgb(var(--color-brand-accent-rgb) / var(--tint-accent-border));
     border-radius: var(--rounded-md, 8px);
     font-size: 13px;
     font-weight: 500;
@@ -147,12 +147,12 @@ button, .btn-base, .btn-primary, .btn-secondary, .btn-action,
 }
 
 .btn-action:hover {
-    background: rgba(59, 130, 246, 0.15);
-    border-color: rgba(59, 130, 246, 0.3);
+    background: rgb(var(--color-brand-accent-rgb) / var(--tint-accent-bg-hover));
+    border-color: rgb(var(--color-brand-accent-rgb) / var(--tint-accent-border-hover));
 }
 
 .btn-action:active {
-    background: rgba(59, 130, 246, 0.2);
+    background: rgb(var(--color-brand-accent-rgb) / var(--tint-accent-bg-hover-soft));
 }
 
 .btn-action:disabled {
@@ -162,18 +162,18 @@ button, .btn-base, .btn-primary, .btn-secondary, .btn-action,
 }
 
 .btn-action.delete {
-    background: rgba(239, 68, 68, 0.1);
-    border-color: rgba(239, 68, 68, 0.2);
+    background: rgb(var(--color-error-rgb) / var(--tint-error-bg));
+    border-color: rgb(var(--color-error-rgb) / var(--tint-error-border));
     color: var(--color-error, #ef4444);
 }
 
 .btn-action.delete:hover {
-    background: rgba(239, 68, 68, 0.15);
-    border-color: rgba(239, 68, 68, 0.3);
+    background: rgb(var(--color-error-rgb) / var(--tint-error-bg-hover));
+    border-color: rgb(var(--color-error-rgb) / var(--tint-error-border-hover));
 }
 
 .btn-action.delete:active {
-    background: rgba(239, 68, 68, 0.2);
+    background: rgb(var(--color-error-rgb) / var(--tint-error-bg-hover-soft));
 }
 
 .btn-danger {
@@ -211,7 +211,7 @@ button, .btn-base, .btn-primary, .btn-secondary, .btn-action,
     width: 36px;
     height: 36px;
     padding: 0;
-    border-radius: var(--rounded-full, 50%);
+    border-radius: var(--rounded-pill, 50%);
     background: var(--color-canvas, #1a1a1a);
     border: 1px solid var(--color-hairline, rgba(255, 255, 255, 0.1));
     color: var(--color-ink, #ffffff);
@@ -423,8 +423,8 @@ button, .btn-base, .btn-primary, .btn-secondary, .btn-action,
 }
 
 .sidebar-btn.active {
-    background: rgba(59, 130, 246, 0.1);
-    border-color: rgba(59, 130, 246, 0.2);
+    background: rgb(var(--color-brand-accent-rgb) / var(--tint-accent-bg));
+    border-color: rgb(var(--color-brand-accent-rgb) / var(--tint-accent-border));
     color: var(--color-brand-accent, #3b82f6);
 }
 
@@ -466,13 +466,13 @@ button, .btn-base, .btn-primary, .btn-secondary, .btn-action,
 }
 
 .btn-clear-cache:hover {
-    background: rgba(239, 68, 68, 0.1);
-    border-color: rgba(239, 68, 68, 0.2);
+    background: rgb(var(--color-error-rgb) / var(--tint-error-bg));
+    border-color: rgb(var(--color-error-rgb) / var(--tint-error-border));
     color: var(--color-error, #ef4444);
 }
 
 .btn-clear-cache:active {
-    background: rgba(239, 68, 68, 0.15);
+    background: rgb(var(--color-error-rgb) / var(--tint-error-bg-hover));
     transform: scale(0.98);
 }
 
@@ -690,7 +690,7 @@ button, .btn-base, .btn-primary, .btn-secondary, .btn-action,
     border-radius: 6px;
     border: 1px solid var(--color-hairline);
     background: var(--color-surface-card);
-    color: var(--color-text-primary);
+    color: var(--color-ink);
     font-size: 14px;
     outline: none;
     -moz-appearance: textfield;
@@ -1007,7 +1007,7 @@ button, .btn-base, .btn-primary, .btn-secondary, .btn-action,
 
 .setting-desc {
     font-size: 11px;
-    color: var(--color-body-secondary, #888);
+    color: var(--color-muted, #888);
     margin-top: 4px;
     line-height: 1.4;
 }
@@ -1122,7 +1122,7 @@ button, .btn-base, .btn-primary, .btn-secondary, .btn-action,
 }
 
 .select-option.selected {
-    background: rgba(59, 130, 246, 0.2);
+    background: rgb(var(--color-brand-accent-rgb) / var(--tint-accent-bg-hover-soft));
     color: var(--color-brand-accent, #4a9eff);
 }
 
@@ -1178,8 +1178,8 @@ button, .btn-base, .btn-primary, .btn-secondary, .btn-action,
     padding: var(--spacing-xs, 8px) var(--spacing-md, 16px);
     height: var(--btn-height-sm, 32px);
     width: 100%;
-    background: rgba(239, 68, 68, 0.1);
-    border: 1px solid rgba(239, 68, 68, 0.2);
+    background: rgb(var(--color-error-rgb) / var(--tint-error-bg));
+    border: 1px solid rgb(var(--color-error-rgb) / var(--tint-error-border));
     border-radius: var(--rounded-md, 8px);
     color: var(--color-error, #ef4444);
     font-size: 13px;
@@ -1189,12 +1189,12 @@ button, .btn-base, .btn-primary, .btn-secondary, .btn-action,
 }
 
 .btn-reset:hover {
-    background: rgba(239, 68, 68, 0.15);
-    border-color: rgba(239, 68, 68, 0.3);
+    background: rgb(var(--color-error-rgb) / var(--tint-error-bg-hover));
+    border-color: rgb(var(--color-error-rgb) / var(--tint-error-border-hover));
 }
 
 .btn-reset:active {
-    background: rgba(239, 68, 68, 0.2);
+    background: rgb(var(--color-error-rgb) / var(--tint-error-bg-hover-soft));
 }
 
 /* ===== 模态框 ===== */
@@ -1276,18 +1276,18 @@ button, .btn-base, .btn-primary, .btn-secondary, .btn-action,
 }
 
 .modal-btn-confirm {
-    background: rgba(239, 68, 68, 0.1);
+    background: rgb(var(--color-error-rgb) / var(--tint-error-bg));
     color: var(--color-error, #ef4444);
-    border-color: rgba(239, 68, 68, 0.2);
+    border-color: rgb(var(--color-error-rgb) / var(--tint-error-border));
 }
 
 .modal-btn-confirm:hover {
-    background: rgba(239, 68, 68, 0.15);
-    border-color: rgba(239, 68, 68, 0.3);
+    background: rgb(var(--color-error-rgb) / var(--tint-error-bg-hover));
+    border-color: rgb(var(--color-error-rgb) / var(--tint-error-border-hover));
 }
 
 .modal-btn-confirm:active {
-    background: rgba(239, 68, 68, 0.2);
+    background: rgb(var(--color-error-rgb) / var(--tint-error-bg-hover-soft));
 }
 
 /* ===== 设置弹窗 ===== */
@@ -1982,8 +1982,8 @@ button, .btn-base, .btn-primary, .btn-secondary, .btn-action,
 }
 
 .btn-cancel-download:hover {
-    color: var(--color-danger, #ef4444);
-    box-shadow: 0px 0px 0px 1px color-mix(in srgb, var(--color-danger, #ef4444) 40%, transparent);
+    color: var(--color-error, #ef4444);
+    box-shadow: 0px 0px 0px 1px color-mix(in srgb, var(--color-error, #ef4444) 40%, transparent);
 }
 
 /* 操作按钮区 */
@@ -2165,7 +2165,7 @@ button, .btn-base, .btn-primary, .btn-secondary, .btn-action,
     padding: 0;
     background: var(--color-canvas, #1a1a1a);
     border: 1px solid var(--color-hairline, rgba(255, 255, 255, 0.1));
-    border-radius: var(--rounded-full, 50%);
+    border-radius: var(--rounded-pill, 50%);
     color: var(--color-muted, rgba(255, 255, 255, 0.6));
     font-size: 18px;
     cursor: pointer;
@@ -2499,169 +2499,119 @@ button, .btn-base, .btn-primary, .btn-secondary, .btn-action,
     font-size: 11px;
 }
 
-/* ===== 主题卡片 ===== */
-.theme-grid {
-    display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
-    gap: 12px;
-    margin-bottom: 20px;
+
+/* ===== 外观（显示模式 / 强调色） ===== */
+#themeModeGroup[data-active="light"]::before {
+    transform: translateX(0);
 }
 
-.theme-card {
-    position: relative;
-    background: var(--color-surface-card, rgba(255, 255, 255, 0.08));
-    border: 2px solid var(--color-hairline, rgba(255, 255, 255, 0.1));
-    border-radius: var(--rounded-lg, 12px);
-    overflow: hidden;
-    cursor: pointer;
-    transition: all 0.15s ease;
+#themeModeGroup[data-active="dark"]::before {
+    transform: translateX(100%);
 }
 
-.theme-card:hover {
-    border-color: var(--color-muted, rgba(255, 255, 255, 0.3));
-    transform: translateY(-2px);
-    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.3);
+#themeModeGroup[data-active="system"]::before {
+    transform: translateX(200%);
 }
 
-.theme-card.selected {
-    border-color: var(--color-brand-accent, #3b82f6);
-    box-shadow: 0 0 0 1px var(--color-brand-accent, #3b82f6);
-}
-
-.theme-card-preview {
-    width: 100%;
-    height: 100px;
+.accent-picker {
     display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 8px;
+    flex: 1;
+}
+
+.accent-swatch {
+    width: 22px;
+    height: 22px;
+    padding: 0;
+    border: 2px solid transparent;
+    border-radius: 50%;
+    cursor: pointer;
+    background: var(--swatch-color, var(--color-surface-strong));
+    transition: transform 0.15s ease, box-shadow 0.15s ease, border-color 0.15s ease;
+    /* 豁免全局按钮灰度滤镜：色块必须显示真实颜色 */
+    filter: none;
+}
+
+.accent-swatch[data-accent="blue"] { --swatch-color: #3b82f6; }
+.accent-swatch[data-accent="green"] { --swatch-color: #10b981; }
+.accent-swatch[data-accent="orange"] { --swatch-color: #f59e0b; }
+.accent-swatch[data-accent="red"] { --swatch-color: #ef4444; }
+.accent-swatch[data-accent="violet"] { --swatch-color: #8b5cf6; }
+.accent-swatch[data-accent="cyan"] { --swatch-color: #06b6d4; }
+.accent-swatch[data-accent="pink"] { --swatch-color: #ec4899; }
+.accent-swatch[data-accent="slate"] { --swatch-color: #64748b; }
+
+.accent-swatch:hover {
+    transform: scale(1.12);
+}
+
+.accent-swatch.active {
+    border-color: var(--color-ink, #ffffff);
+    box-shadow: 0 0 0 2px rgb(var(--color-brand-accent-rgb) / var(--tint-accent-ring));
+}
+
+.accent-swatch-custom {
+    display: inline-flex;
     align-items: center;
     justify-content: center;
-    gap: 8px;
-    position: relative;
-    overflow: hidden;
+    background: conic-gradient(#ef4444, #f59e0b, #10b981, #06b6d4, #3b82f6, #8b5cf6, #ec4899, #ef4444);
 }
 
-.theme-card-preview-text {
-    font-size: 28px;
-    font-weight: 700;
-    font-family: 'Georgia', serif;
-    opacity: 0.8;
-}
-
-.theme-card-preview-bar {
-    position: absolute;
-    top: 0;
-    left: 0;
-    right: 0;
-    height: 4px;
-    opacity: 0.15;
-}
-
-.theme-card-preview-accent {
-    width: 40px;
-    height: 4px;
-    border-radius: 2px;
-    opacity: 0.3;
-    position: absolute;
-    bottom: 16px;
-}
-
-.theme-card-preview-dot {
+.accent-swatch-custom-dot {
     width: 8px;
     height: 8px;
     border-radius: 50%;
-    opacity: 0.4;
-    position: absolute;
-    bottom: 16px;
-    right: 16px;
+    background: var(--color-canvas, #ffffff);
+    box-shadow: 0 0 0 1px var(--color-hairline, rgba(0, 0, 0, 0.2));
 }
 
-.theme-card-info {
+.accent-custom-item[hidden] {
+    display: none;
+}
+
+.accent-custom-row {
     display: flex;
     align-items: center;
-    justify-content: space-between;
-    padding: 8px 12px;
-    background: var(--color-surface-soft, rgba(255, 255, 255, 0.03));
+    gap: 10px;
 }
 
-.theme-card-info-main {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    width: 100%;
-}
-
-.theme-card-actions {
-    display: flex;
-    gap: 4px;
-    padding: 6px 12px 8px;
-    background: var(--color-surface-soft, rgba(255, 255, 255, 0.03));
-    border-top: 1px solid var(--color-hairline-soft, rgba(255, 255, 255, 0.05));
-}
-
-.theme-card-btn {
-    flex: 1;
-    padding: 4px 8px;
-    border: 1px solid var(--color-hairline, rgba(255, 255, 255, 0.12));
-    border-radius: var(--rounded-sm, 6px);
-    font-size: 11px;
-    font-weight: 500;
+.accent-color-input {
+    width: 40px;
+    height: 32px;
+    padding: 2px;
+    border: 1px solid var(--color-hairline);
+    border-radius: var(--rounded-md, 8px);
+    background: var(--color-surface-card);
     cursor: pointer;
-    transition: all 0.15s ease;
-    background: transparent;
-    color: var(--color-muted, rgba(255, 255, 255, 0.6));
-    text-align: center;
 }
 
-.theme-card-btn:hover {
-    background: var(--color-surface-card, rgba(255, 255, 255, 0.08));
-    color: var(--color-ink, #fff);
-    border-color: var(--color-muted, rgba(255, 255, 255, 0.2));
+.accent-color-input::-webkit-color-swatch-wrapper {
+    padding: 0;
 }
 
-.theme-card-btn-apply {
-    color: var(--color-brand-accent, #3b82f6);
-    border-color: rgba(59, 130, 246, 0.2);
+.accent-color-input::-webkit-color-swatch {
+    border: none;
+    border-radius: 4px;
 }
 
-.theme-card-btn-apply:hover {
-    background: rgba(59, 130, 246, 0.1);
-    border-color: rgba(59, 130, 246, 0.3);
+.accent-hex-input {
+    width: 96px;
+    height: 32px;
+    padding: 0 10px;
+    border: 1px solid var(--color-hairline);
+    border-radius: var(--rounded-md, 8px);
+    background: var(--color-surface-card);
+    color: var(--color-ink);
+    font-size: 12px;
+    font-family: 'Courier New', monospace;
+    text-transform: lowercase;
+    outline: none;
+    transition: border-color 0.15s ease;
 }
 
-.theme-card-btn-delete {
-    color: var(--color-error, #ef4444);
-    border-color: rgba(239, 68, 68, 0.2);
+.accent-hex-input:focus {
+    border-color: var(--color-brand-accent);
 }
-
-.theme-card-btn-delete:hover {
-    background: rgba(239, 68, 68, 0.1);
-    border-color: rgba(239, 68, 68, 0.3);
-}
-
-.theme-card-name {
-    font-size: 13px;
-    font-weight: 500;
-    color: var(--color-ink, #ffffff);
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-}
-
-.theme-card-check {
-    font-size: 14px;
-    color: var(--color-brand-accent, #3b82f6);
-    opacity: 0;
-    transition: opacity 0.15s ease;
-}
-
-.theme-card-preview-img {
-    width: 100%;
-    height: 100%;
-    object-fit: cover;
-    display: block;
-}
-
-.theme-card.selected .theme-card-check {
-    opacity: 1;
-}
-
-

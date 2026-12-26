@@ -3,12 +3,30 @@
   ViewStage 设置窗口
   侧边栏导航：应用设置、存储、Canvas调节、展台及摄像头、主题、关于
 -->
-<html lang="zh-CN">
+<html lang="zh-CN" data-window="settings" data-mode="light" data-accent="blue">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
     <title data-i18n="settings.title">设置 - ViewStage</title>
+    <script>
+    // 防闪烁引导：同步读取上次外观并写 dataset（不依赖模块加载）。
+    (function () {
+      try {
+        var t = JSON.parse(localStorage.getItem('viewstage.theme.last') || 'null') || {};
+        var root = document.documentElement;
+        root.dataset.mode = (t.mode === 'dark') ? 'dark' : 'light';
+        root.dataset.accent = t.accent || 'blue';
+        if (t.accent === 'custom' && /^#[0-9a-fA-F]{6}$/.test(t.custom || '')) {
+          root.style.setProperty('--color-brand-accent', t.custom);
+          var n = t.custom.slice(1);
+          root.style.setProperty('--color-brand-accent-rgb',
+            [0,2,4].map(function (i) { return parseInt(n.slice(i, i+2), 16); }).join(' '));
+        }
+      } catch (_) {}
+    })();
+    </script>
     <link rel="stylesheet" href="settings.css">
+    <link rel="stylesheet" href="themes/theme.css">
     <script src="modules/i18n.js"></script>
     <script src="modules/renderMarkdown.js"></script>
     <script src="modules/settings_cache.js"></script>
@@ -474,7 +492,39 @@
 
                 <div class="page" id="pageTheme">
                     <h2 class="page-title" data-i18n="settings.theme">主题</h2>
-                    <div class="theme-grid" id="themeGrid"></div>
+                    <div class="setting-item flex-start">
+                        <span class="setting-label" data-i18n="settings.themeMode">显示模式</span>
+                        <div class="option-group" id="themeModeGroup" data-active="light">
+                            <button class="option-btn" type="button" data-value="light" data-i18n="settings.themeModeLight">浅色</button>
+                            <button class="option-btn" type="button" data-value="dark" data-i18n="settings.themeModeDark">深色</button>
+                            <button class="option-btn" type="button" data-value="system" data-i18n="settings.themeModeSystem">跟随系统</button>
+                        </div>
+                        <span class="setting-hint" data-i18n="settings.appearanceHint">外观会立即生效并自动保存</span>
+                    </div>
+                    <div class="setting-item flex-start">
+                        <span class="setting-label" data-i18n="settings.accentColor">强调色</span>
+                        <div class="accent-picker" id="accentPicker" role="radiogroup">
+                            <button class="accent-swatch" type="button" role="radio" aria-checked="false" data-accent="blue" data-i18n-title="settings.accentBlue" title="蓝色"></button>
+                            <button class="accent-swatch" type="button" role="radio" aria-checked="false" data-accent="green" data-i18n-title="settings.accentGreen" title="绿色"></button>
+                            <button class="accent-swatch" type="button" role="radio" aria-checked="false" data-accent="orange" data-i18n-title="settings.accentOrange" title="橙色"></button>
+                            <button class="accent-swatch" type="button" role="radio" aria-checked="false" data-accent="red" data-i18n-title="settings.accentRed" title="红色"></button>
+                            <button class="accent-swatch" type="button" role="radio" aria-checked="false" data-accent="violet" data-i18n-title="settings.accentViolet" title="紫色"></button>
+                            <button class="accent-swatch" type="button" role="radio" aria-checked="false" data-accent="cyan" data-i18n-title="settings.accentCyan" title="青色"></button>
+                            <button class="accent-swatch" type="button" role="radio" aria-checked="false" data-accent="pink" data-i18n-title="settings.accentPink" title="粉色"></button>
+                            <button class="accent-swatch" type="button" role="radio" aria-checked="false" data-accent="slate" data-i18n-title="settings.accentSlate" title="灰蓝"></button>
+                            <button class="accent-swatch accent-swatch-custom" type="button" role="radio" aria-checked="false" data-accent="custom" data-i18n-title="settings.accentCustom" title="自定义">
+                                <span class="accent-swatch-custom-dot"></span>
+                            </button>
+                        </div>
+                        <span class="setting-hint" data-i18n="settings.accentColorHint">用于按钮、选中项和高亮</span>
+                    </div>
+                    <div class="setting-item flex-start accent-custom-item" id="accentCustomItem" hidden>
+                        <span class="setting-label" data-i18n="settings.accentCustom">自定义颜色</span>
+                        <div class="accent-custom-row">
+                            <input type="color" class="accent-color-input" id="accentColorInput" value="#3b82f6">
+                            <input type="text" class="accent-hex-input" id="accentHexInput" maxlength="7" placeholder="#RRGGBB" spellcheck="false">
+                        </div>
+                    </div>
                     <div class="setting-item flex-start">
                         <span class="setting-label" data-i18n="settings.blur">界面模糊效果</span>
                         <div style="display:flex;flex-direction:column;align-items:flex-end;gap:4px;">
@@ -484,10 +534,6 @@
                             </label>
                             <span class="setting-hint" data-i18n="settings.blurHint" style="text-align:right;">为工具栏和侧边栏添加毛玻璃模糊效果</span>
                         </div>
-                    </div>
-                    <div class="setting-item">
-                        <span class="setting-label" data-i18n="settings.importTheme">导入主题</span>
-                        <button class="btn-action" id="btnImportTheme" data-i18n="settings.importThemeBtn">导入 .vst 主题</button>
                     </div>
                 </div>
                 

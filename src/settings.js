@@ -70,46 +70,6 @@ document.addEventListener('DOMContentLoaded', async () => {
         });
     }
     
-    /**
-     * 显示自定义确认弹窗（确定/取消）
-     * @param {string} title - 标题
-     * @param {string} message - 消息内容
-     * @returns {Promise<boolean>} true=确认, false=取消
-     */
-    function settings_show_confirm(title, message) {
-        return new Promise((resolve) => {
-            const existing = document.querySelector('.modal-overlay.confirm-dialog');
-            if (existing) existing.remove();
-            
-            const overlay = document.createElement('div');
-            overlay.className = 'modal-overlay confirm-dialog';
-            overlay.innerHTML = `
-                <div class="modal-dialog">
-                    <div class="modal-title">${title}</div>
-                    <div class="modal-message">${message}</div>
-                    <div class="modal-buttons">
-                        <button class="modal-btn modal-btn-cancel" id="confirmCancel">${window.i18n?.format_translate('common.cancel') || '取消'}</button>
-                        <button class="modal-btn modal-btn-confirm" id="confirmOk">${window.i18n?.format_translate('common.confirm') || '确认'}</button>
-                    </div>
-                </div>
-            `;
-            document.body.appendChild(overlay);
-            requestAnimationFrame(() => overlay.classList.add('active'));
-            
-            const cleanup = (result) => {
-                overlay.classList.remove('active');
-                setTimeout(() => overlay.remove(), 300);
-                resolve(result);
-            };
-            
-            overlay.querySelector('#confirmOk').addEventListener('click', () => cleanup(true));
-            overlay.querySelector('#confirmCancel').addEventListener('click', () => cleanup(false));
-            overlay.addEventListener('click', (e) => {
-                if (e.target === overlay) cleanup(false);
-            });
-        });
-    }
-    
     // ==================== DOM 元素引用 ====================
     const btnClose = document.getElementById('btnClose');
     const auroraBg = document.getElementById('auroraBg');
@@ -496,12 +456,19 @@ document.addEventListener('DOMContentLoaded', async () => {
                     }
                 }
 
-                // 主题设置 — 卡片模式
-                const savedTheme = settings.theme || 'com.viewstage.theme.simplify';
-                settings_load_user_themes(savedTheme);
-                if (window.ThemeManager) {
-                    window.ThemeManager.theme_update_active(savedTheme);
-                }
+                // 外观（显示模式 / 强调色）：统一走 ThemeManager，并回填控件。
+                // 配置键缺失时按 Rust 默认值（light / blue / #3b82f6）解析。
+                const appearance = {
+                    themeMode: THEME_MODE_KEYS.includes(settings.themeMode) ? settings.themeMode : APPEARANCE_DEFAULTS.themeMode,
+                    themeAccent: typeof settings.themeAccent === 'string' && settings.themeAccent ? settings.themeAccent : APPEARANCE_DEFAULTS.themeAccent,
+                    themeAccentCustom: window.ThemeManager?.theme_normalize_hex?.(settings.themeAccentCustom) || APPEARANCE_DEFAULTS.themeAccentCustom,
+                };
+                window.ThemeManager?.theme_apply_settings?.({
+                    ...appearance,
+                    showToolbarText: settings.showToolbarText === true,
+                });
+                settings_saved_appearance = settings_capture_appearance();
+                settings_update_appearance_ui();
                 
                 const defaultRotationSelected = document.getElementById('defaultRotationSelected');
                 const defaultRotationOptionsContainer = document.getElementById('defaultRotationOptions');
@@ -588,99 +555,88 @@ document.addEventListener('DOMContentLoaded', async () => {
         return false;
     }
 
-    function settings_load_user_themes(savedTheme) {
-        if (!window.__TAURI__) return;
+    // ==================== 外观（显示模式 / 强调色） ====================
+    // 主题包机制已退役：模式与强调色全部由 ThemeManager 写到 <html> 上，
+    // 本页只负责控件回显、即时预览与增量保存（settings_save_all 按 key 合并）。
+    const THEME_MODE_KEYS = ['light', 'dark', 'system'];
+    const ACCENT_PRESET_KEYS = ['blue', 'green', 'orange', 'red', 'violet', 'cyan', 'pink', 'slate'];
+    const APPEARANCE_DEFAULTS = { themeMode: 'light', themeAccent: 'blue', themeAccentCustom: '#3b82f6' };
 
-        const { invoke } = window.__TAURI__.core;
+    /** 最近一次「已落盘」的外观：保存失败时回滚到它。 */
+    let settings_saved_appearance = { ...APPEARANCE_DEFAULTS };
 
-        invoke('theme_list_user').then(themes => {
-            const builtinSuffix = window.i18n?.format_translate('settings.themeBuiltinSuffix') || '（内置主题）';
-            const allThemes = [
-                {
-                    name: 'com.viewstage.theme.dark',
-                    display_name: (window.i18n?.format_translate('settings.themeDark') || '深色') + builtinSuffix,
-                    canvas_bg: '#1a1a1a',
-                    text_color: '#ffffff'
-                },
-                {
-                    name: 'com.viewstage.theme.simplify',
-                    display_name: (window.i18n?.format_translate('settings.themeSimplify') || '浅色') + builtinSuffix,
-                    canvas_bg: '#ffffff',
-                    text_color: '#1a1a1a'
-                },
-                ...themes
-            ];
-            settings_render_all_themes(allThemes, savedTheme);
-        }).catch(e => {
-            console.error('Failed to load user themes:', e);
-        });
+    function settings_capture_appearance() {
+        const tm = window.ThemeManager;
+        return {
+            themeMode: tm?.theme_fetch_mode?.() || APPEARANCE_DEFAULTS.themeMode,
+            themeAccent: tm?.theme_fetch_accent?.() || APPEARANCE_DEFAULTS.themeAccent,
+            themeAccentCustom: tm?.theme_fetch_accent_hex?.() || APPEARANCE_DEFAULTS.themeAccentCustom,
+        };
     }
 
-    function settings_render_all_themes(themes, selectedName) {
-        const grid = document.getElementById('themeGrid');
-        if (!grid) return;
+    /** 控件回填：模式按钮 / 色块选中态 / 自定义色输入行。 */
+    function settings_update_appearance_ui() {
+        const appearance = settings_capture_appearance();
 
-        grid.innerHTML = '';
-
-        const builtinNames = ['com.viewstage.theme.dark', 'com.viewstage.theme.simplify'];
-        const userThemes = [];
-
-        themes.forEach(({ name, display_name, canvas_bg, text_color }) => {
-            const card = document.createElement('div');
-            card.className = 'theme-card' + (name === selectedName ? ' selected' : '');
-            card.dataset.value = name;
-
-            const isLight = canvas_bg === '#ffffff' || canvas_bg === '#fff';
-            const dotColor = isLight ? '#1a1a1a' : canvas_bg;
-
-            const isBuiltin = builtinNames.includes(name);
-            const previewImg = isBuiltin
-                ? `<img class="theme-card-preview-img" src="themes/${name}/preview.png" alt="${display_name}" loading="lazy">`
-                : '';
-
-            const fallbackHtml = !previewImg ? `
-                <div class="theme-card-preview-bar" style="background: ${text_color}"></div>
-                <span class="theme-card-preview-text" style="color: ${text_color}">Aa</span>
-                <div class="theme-card-preview-dot" style="background: ${dotColor}"></div>
-            ` : '';
-
-            card.innerHTML = `
-                <div class="theme-card-preview" style="background: ${canvas_bg}">
-                    ${previewImg}
-                    ${fallbackHtml}
-                </div>
-                <div class="theme-card-info">
-                    <div class="theme-card-info-main">
-                        <span class="theme-card-name">${display_name}</span>
-                        <span class="theme-card-check">✓</span>
-                    </div>
-                </div>
-                <div class="theme-card-actions">
-                    <button class="theme-card-btn theme-card-btn-apply" data-action="apply">${window.i18n?.format_translate('settings.apply') || '应用'}</button>
-                    ${isBuiltin ? '' : `<button class="theme-card-btn theme-card-btn-delete" data-action="delete">${window.i18n?.format_translate('settings.delete') || '删除'}</button>`}
-                </div>
-            `;
-
-            grid.appendChild(card);
-
-            if (!isBuiltin) {
-                userThemes.push({ card, name });
-            }
-        });
-
-        // 异步加载用户主题预览图
-        if (userThemes.length > 0 && window.__TAURI__) {
-            const { invoke } = window.__TAURI__.core;
-            userThemes.forEach(({ card, name }) => {
-                invoke('theme_get_preview', { name }).then(b64 => {
-                    if (!b64) return;
-                    const preview = card.querySelector('.theme-card-preview');
-                    if (!preview) return;
-                    preview.style.background = '';
-                    preview.innerHTML = `<img class="theme-card-preview-img" src="${b64}" alt="" loading="lazy">`;
-                }).catch(e => console.warn('加载主题预览失败:', e));
+        const modeGroup = document.getElementById('themeModeGroup');
+        if (modeGroup) {
+            modeGroup.dataset.active = appearance.themeMode;
+            modeGroup.querySelectorAll('.option-btn').forEach(btn => {
+                btn.classList.toggle('active', btn.dataset.value === appearance.themeMode);
             });
         }
+
+        const accentPicker = document.getElementById('accentPicker');
+        if (accentPicker) {
+            accentPicker.querySelectorAll('.accent-swatch').forEach(swatch => {
+                const active = swatch.dataset.accent === appearance.themeAccent;
+                swatch.classList.toggle('active', active);
+                swatch.setAttribute('aria-checked', active ? 'true' : 'false');
+            });
+        }
+
+        const customItem = document.getElementById('accentCustomItem');
+        if (customItem) customItem.hidden = appearance.themeAccent !== 'custom';
+
+        const colorInput = document.getElementById('accentColorInput');
+        if (colorInput && colorInput.value !== appearance.themeAccentCustom) {
+            colorInput.value = appearance.themeAccentCustom;
+        }
+        const hexInput = document.getElementById('accentHexInput');
+        if (hexInput) hexInput.value = appearance.themeAccentCustom;
+    }
+
+    /** 只做即时预览，不落盘。 */
+    function settings_preview_mode(mode) {
+        window.ThemeManager?.theme_apply_mode?.(mode);
+        settings_update_appearance_ui();
+    }
+
+    function settings_preview_accent(accent, hex) {
+        window.ThemeManager?.theme_apply_accent?.(accent, hex);
+        settings_update_appearance_ui();
+    }
+
+    /**
+     * 落盘外观补丁；失败时回滚到最近一次已保存状态并报错。
+     * 保存成功后才更新回滚基准（预览值不会污染它）。
+     */
+    async function settings_save_appearance(patch) {
+        const rollbackTo = { ...settings_saved_appearance };
+        const saved = await settings_save_all_local(patch);
+        if (saved) {
+            settings_saved_appearance = settings_capture_appearance();
+            settings_update_appearance_ui();
+            return true;
+        }
+        window.ThemeManager?.theme_apply_settings?.(rollbackTo);
+        settings_update_appearance_ui();
+        settings_show_dialog(
+            window.i18n?.format_translate('settings.saveFailed') || '保存失败',
+            window.i18n?.format_translate('settings.saveFailedRetry') || '保存设置失败，请重试',
+            'error'
+        );
+        return false;
     }
 
     async function settings_fetch_supported_resolutions(deviceId) {
@@ -1587,61 +1543,78 @@ document.addEventListener('DOMContentLoaded', async () => {
         });
     }
 
-    // 主题卡片选择
-    const themeGrid = document.getElementById('themeGrid');
-    if (themeGrid) {
-        themeGrid.addEventListener('click', async (e) => {
-            const btn = e.target.closest('.theme-card-btn');
-            const card = e.target.closest('.theme-card');
-            if (!card) return;
+    // 外观：显示模式（点击立即生效，再增量保存）
+    const themeModeGroup = document.getElementById('themeModeGroup');
+    if (themeModeGroup) {
+        themeModeGroup.querySelectorAll('.option-btn').forEach(btn => {
+            btn.addEventListener('click', async () => {
+                const mode = btn.dataset.value;
+                if (!THEME_MODE_KEYS.includes(mode)) return;
+                if (window.ThemeManager?.theme_fetch_mode?.() === mode) return;
+                settings_preview_mode(mode);
+                await settings_save_appearance({ themeMode: mode });
+            });
+        });
+    }
 
-            // 处理删除
-            if (btn?.dataset.action === 'delete') {
-                const name = card.dataset.value;
-                const displayName = card.querySelector('.theme-card-name')?.textContent || name;
-                if (!await settings_show_confirm(
-                    window.i18n?.format_translate('settings.deleteTheme') || '删除主题',
-                    window.i18n?.format_translate('settings.deleteThemeConfirm')?.replace('{name}', displayName) || `确定要删除主题"${displayName}"吗？`
-                )) return;
-
-                const { invoke } = window.__TAURI__.core;
-                try {
-                    await invoke('theme_delete', { name });
-                    card.remove();
-                    // 如果删除的是当前选中的主题，切回 simplify
-                    const selectedCard = themeGrid.querySelector('.theme-card.selected');
-                    if (!selectedCard) {
-                        const simplifyCard = themeGrid.querySelector('.theme-card[data-value="com.viewstage.theme.simplify"]');
-                        if (simplifyCard) {
-                            themeGrid.querySelectorAll('.theme-card').forEach(c => c.classList.remove('selected'));
-                            simplifyCard.classList.add('selected');
-                            await settings_save_all_local({ theme: 'com.viewstage.theme.simplify' });
-                        }
-                    }
-                } catch (e) {
-                    console.error('Failed to delete theme:', e);
-                    settings_show_dialog(
-                        window.i18n?.format_translate('settings.deleteFailed') || '删除失败',
-                        window.i18n?.format_translate('settings.deleteThemeError')?.replace('{error}', e) || `删除主题失败: ${e}`,
-                        'error'
-                    );
-                }
+    // 外观：强调色色块（自定义色块只展开输入行，落盘交给输入框 change）
+    const accentPicker = document.getElementById('accentPicker');
+    if (accentPicker) {
+        accentPicker.addEventListener('click', async (e) => {
+            const swatch = e.target.closest('.accent-swatch');
+            if (!swatch) return;
+            const key = swatch.dataset.accent;
+            if (key === 'custom') {
+                const hexInput = document.getElementById('accentHexInput');
+                const hex = window.ThemeManager?.theme_normalize_hex?.(hexInput?.value)
+                    || settings_saved_appearance.themeAccentCustom;
+                settings_preview_accent('custom', hex);
                 return;
             }
+            if (!ACCENT_PRESET_KEYS.includes(key)) return;
+            if (window.ThemeManager?.theme_fetch_accent?.() === key) return;
+            settings_preview_accent(key);
+            await settings_save_appearance({ themeAccent: key });
+        });
+    }
 
-            // 处理应用 — 仅点击"应用"按钮
-            if (!btn || btn.dataset.action !== 'apply') return;
-            if (card.classList.contains('selected')) return;
+    // 外观：自定义强调色（input 只预览，change 才落盘；非法 Hex 还原不保存）
+    const accentColorInput = document.getElementById('accentColorInput');
+    const accentHexInput = document.getElementById('accentHexInput');
 
-            const value = card.dataset.value;
+    function settings_sync_custom_accent_inputs(hex) {
+        if (accentColorInput && accentColorInput.value !== hex) accentColorInput.value = hex;
+        if (accentHexInput && accentHexInput.value !== hex) accentHexInput.value = hex;
+    }
 
-            themeGrid.querySelectorAll('.theme-card').forEach(c => c.classList.remove('selected'));
-            card.classList.add('selected');
+    function settings_preview_custom_accent(hex) {
+        if (!hex) return;
+        settings_sync_custom_accent_inputs(hex);
+        settings_preview_accent('custom', hex);
+    }
 
-            const saved = await settings_save_all_local({ theme: value });
-            if (!saved) {
-                settings_show_dialog(window.i18n?.format_translate('settings.saveFailed') || '保存失败', '', 'error');
+    if (accentColorInput) {
+        accentColorInput.addEventListener('input', () => {
+            settings_preview_custom_accent(window.ThemeManager?.theme_normalize_hex?.(accentColorInput.value));
+        });
+        accentColorInput.addEventListener('change', async () => {
+            const hex = window.ThemeManager?.theme_normalize_hex?.(accentColorInput.value);
+            if (!hex) return;
+            await settings_save_appearance({ themeAccent: 'custom', themeAccentCustom: hex });
+        });
+    }
+
+    if (accentHexInput) {
+        accentHexInput.addEventListener('input', () => {
+            settings_preview_custom_accent(window.ThemeManager?.theme_normalize_hex?.(accentHexInput.value));
+        });
+        accentHexInput.addEventListener('change', async () => {
+            const hex = window.ThemeManager?.theme_normalize_hex?.(accentHexInput.value);
+            if (!hex) {
+                settings_sync_custom_accent_inputs(settings_capture_appearance().themeAccentCustom);
+                return;
             }
+            await settings_save_appearance({ themeAccent: 'custom', themeAccentCustom: hex });
         });
     }
     
@@ -1720,130 +1693,6 @@ document.addEventListener('DOMContentLoaded', async () => {
             } catch (error) {
                 console.error('导入设置失败:', error);
                 settings_show_dialog(window.i18n?.format_translate('settings.importFailed') || '导入失败', String(error), 'error');
-            }
-        });
-    }
-
-    // 导入 .vst 主题
-    const btnImportTheme = document.getElementById('btnImportTheme');
-    if (btnImportTheme && window.__TAURI__) {
-        btnImportTheme.addEventListener('click', async () => {
-            try {
-                const { invoke } = window.__TAURI__.core;
-                const { open } = window.__TAURI__.dialog;
-
-                const filePath = await open({
-                    filters: [{ name: 'ViewStage Theme', extensions: ['vst'] }]
-                });
-
-                if (filePath) {
-                    let themeResult;
-                    try {
-                        themeResult = await invoke('theme_import_vst', { filePath, force: false });
-                    } catch (err) {
-                        // 主题已存在，询问是否覆盖
-                        if (String(err).includes('already exists')) {
-                            if (!await settings_show_confirm(
-                                window.i18n?.format_translate('settings.importTheme') || '导入主题',
-                                window.i18n?.format_translate('settings.themeOverwriteConfirm') || '主题已存在，是否覆盖？'
-                            )) {
-                                return;
-                            }
-                            themeResult = await invoke('theme_import_vst', { filePath, force: true });
-                        } else {
-                            throw err;
-                        }
-                    }
-
-                    const themeName = themeResult.name;
-                    const displayName = themeResult.display_name;
-                    const canvasBg = themeResult.canvas_bg || '#1a1a1a';
-                    const textColor = themeResult.text_color || '#ffffff';
-                    console.log('主题已导入:', themeName);
-
-                    // 刷新所有主题卡片
-                    const savedTheme = themeName;
-                    invoke('theme_list_user').then(themes => {
-                        const builtinSuffix = window.i18n?.format_translate('settings.themeBuiltinSuffix') || '（内置主题）';
-                        const allThemes = [
-                            {
-                            name: 'com.viewstage.theme.dark',
-                            display_name: (window.i18n?.format_translate('settings.themeDark') || '深色') + builtinSuffix,
-                            canvas_bg: '#1a1a1a',
-                            text_color: '#ffffff'
-                        },
-                        {
-                            name: 'com.viewstage.theme.simplify',
-                                display_name: (window.i18n?.format_translate('settings.themeSimplify') || '浅色') + builtinSuffix,
-                                canvas_bg: '#ffffff',
-                                text_color: '#1a1a1a'
-                            },
-                            ...themes
-                        ];
-                        settings_render_all_themes(allThemes, savedTheme);
-                    }).catch(() => {
-                        // 失败时至少添加当前导入的主题卡片，并尝试加载预览图
-                        const grid = document.getElementById('themeGrid');
-                        if (grid) {
-                            const existing = grid.querySelector(`.theme-card[data-value="${themeName}"]`);
-                            if (!existing) {
-                                const card = document.createElement('div');
-                                card.className = 'theme-card selected';
-                                card.dataset.value = themeName;
-                                card.innerHTML = `
-                                    <div class="theme-card-preview" style="background: ${canvasBg}">
-                                        <div class="theme-card-preview-bar" style="background: ${textColor}"></div>
-                                        <span class="theme-card-preview-text" style="color: ${textColor}">Aa</span>
-                                        <div class="theme-card-preview-dot" style="${canvasBg === '#ffffff' ? 'background: #1a1a1a' : 'background: ' + canvasBg}"></div>
-                                    </div>
-                                    <div class="theme-card-info">
-                                        <div class="theme-card-info-main">
-                                            <span class="theme-card-name">${displayName}</span>
-                                            <span class="theme-card-check">✓</span>
-                                        </div>
-                                    </div>
-                                    <div class="theme-card-actions">
-                                        <button class="theme-card-btn theme-card-btn-apply" data-action="apply">${window.i18n?.format_translate('settings.apply') || '应用'}</button>
-                                        <button class="theme-card-btn theme-card-btn-delete" data-action="delete">${window.i18n?.format_translate('settings.delete') || '删除'}</button>
-                                    </div>
-                                `;
-                                grid.appendChild(card);
-                                // 异步加载预览图
-                                invoke('theme_get_preview', { name: themeName }).then(b64 => {
-                                    if (!b64) return;
-                                    const preview = card.querySelector('.theme-card-preview');
-                                    if (!preview) return;
-                                    preview.style.background = '';
-                                    preview.innerHTML = `<img class="theme-card-preview-img" src="${b64}" alt="" loading="lazy">`;
-                                }).catch(e => console.warn('加载主题预览失败:', e));
-                            }
-                            grid.querySelectorAll('.theme-card').forEach(c => c.classList.remove('selected'));
-                            if (existing) existing.classList.add('selected');
-                        }
-                    });
-
-                    // 自动选中并提示重启
-                    await settings_save_all_local({ theme: themeName });
-                    const restartModal = document.getElementById('restartModal');
-                    const modalMessage = restartModal?.querySelector('.modal-message');
-                    if (modalMessage) {
-                        modalMessage.textContent = window.i18n?.format_translate('settings.themeChanged') || 'Theme changed, restart to apply.';
-                    }
-                    if (restartModal) restartModal.classList.add('active');
-
-                    settings_show_dialog(
-                        window.i18n?.format_translate('settings.themeImportSuccess') || '主题导入成功，重启后生效。',
-                        '',
-                        'success'
-                    );
-                }
-            } catch (error) {
-                console.error('导入主题失败:', error);
-                settings_show_dialog(
-                    window.i18n?.format_translate('settings.themeImportFailed') || '主题导入失败',
-                    String(error),
-                    'error'
-                );
             }
         });
     }
