@@ -3,9 +3,7 @@
 
 use tauri::{Manager, Emitter};
 
-use base64::{Engine as _, engine::general_purpose};
-use zip::ZipArchive;
-use std::io::{Read, Write};
+use std::io::Write;
 
 mod image_processing;
 #[cfg(target_os = "windows")]
@@ -49,6 +47,7 @@ struct AppPaths {
     config_dir: std::path::PathBuf,
     cache_dir: std::path::PathBuf,
     log_dir: std::path::PathBuf,
+    /// 旧用户主题目录：主题包机制已退役，仅保留给 config_migrate_theme 只读迁移
     themes_dir: std::path::PathBuf,
     updates_dir: std::path::PathBuf,
     config_path: std::path::PathBuf,
@@ -357,421 +356,6 @@ fn dir_fetch_pictures_viewstage() -> Result<String, String> {
     }
     
     Ok(cds_dir.to_string_lossy().to_string())
-}
-
-/// Tauri IPC 命令：获取用户主题目录，不存在则创建
-#[tauri::command]
-fn dir_fetch_theme(app: tauri::AppHandle) -> Result<String, String> {
-    let paths = AppPaths::new(&app)?;
-    
-    if !paths.themes_dir.exists() {
-        std::fs::create_dir_all(&paths.themes_dir)
-            .map_err(|e| format!("Failed to create theme dir: {}", e))?;
-    }
-    
-    Ok(paths.themes_dir.to_string_lossy().to_string())
-}
-
-#[derive(Serialize)]
-struct ThemeInfo {
-    name: String,
-    display_name: String,
-    canvas_bg: String,
-    text_color: String,
-}
-
-/// Tauri IPC 命令：获取用户主题目录下所有已安装的主题信息
-#[tauri::command]
-fn theme_list_user(app: tauri::AppHandle) -> Result<Vec<ThemeInfo>, String> {
-    let paths = AppPaths::new(&app)?;
-    let theme_dir = &paths.themes_dir;
-
-    if !theme_dir.exists() {
-        return Ok(Vec::new());
-    }
-
-    let mut themes = Vec::new();
-    let entries = std::fs::read_dir(&theme_dir)
-        .map_err(|e| format!("Failed to read theme dir: {}", e))?;
-
-    for entry in entries {
-        let entry = entry.map_err(|e| format!("Failed to read entry: {}", e))?;
-        let path = entry.path();
-        if !path.is_dir() {
-            continue;
-        }
-
-        let dir_name = path.file_name()
-            .map(|n| n.to_string_lossy().to_string())
-            .unwrap_or_default();
-
-        // 优先从 config.json 读取身份信息，回退到 theme.json
-        let identity_paths = [path.join("config.json"), path.join("theme.json")];
-        let mut found = false;
-
-        for identity_path in &identity_paths {
-            if identity_path.exists() {
-                let content = match std::fs::read_to_string(identity_path) {
-                    Ok(c) => c,
-                    Err(_) => continue,
-                };
-                let json: serde_json::Value = match serde_json::from_str(&content) {
-                    Ok(v) => v,
-                    Err(_) => continue,
-                };
-
-                let pkg = json["packageName"].as_str().filter(|s| !s.is_empty());
-                let disp = json["displayName"].as_str().filter(|s| !s.is_empty());
-                let theme_name = pkg.unwrap_or(&dir_name);
-
-                let theme_json_path = path.join("theme.json");
-                let (canvas_bg, text_color) = if theme_json_path.exists() {
-                    if let Ok(tc) = std::fs::read_to_string(&theme_json_path) {
-                        if let Ok(tj) = serde_json::from_str::<serde_json::Value>(&tc) {
-                            let bg = tj["canvasBgColor"].as_str().unwrap_or("#1a1a1a").to_string();
-                            let txt = tj["noCameraMessage"]["textColor"].as_str().unwrap_or("#ffffff").to_string();
-                            (bg, txt)
-                        } else {
-                            ("#1a1a1a".to_string(), "#ffffff".to_string())
-                        }
-                    } else {
-                        ("#1a1a1a".to_string(), "#ffffff".to_string())
-                    }
-                } else {
-                    ("#1a1a1a".to_string(), "#ffffff".to_string())
-                };
-
-                themes.push(ThemeInfo {
-                    name: theme_name.to_string(),
-                    display_name: disp.unwrap_or(theme_name).to_string(),
-                    canvas_bg,
-                    text_color,
-                });
-                found = true;
-                break;
-            }
-        }
-
-        if !found {
-            let (canvas_bg, text_color) = if path.join("theme.json").exists() {
-                if let Ok(tc) = std::fs::read_to_string(path.join("theme.json")) {
-                    if let Ok(tj) = serde_json::from_str::<serde_json::Value>(&tc) {
-                        let bg = tj["canvasBgColor"].as_str().unwrap_or("#1a1a1a").to_string();
-                        let txt = tj["noCameraMessage"]["textColor"].as_str().unwrap_or("#ffffff").to_string();
-                        (bg, txt)
-                    } else {
-                        ("#1a1a1a".to_string(), "#ffffff".to_string())
-                    }
-                } else {
-                    ("#1a1a1a".to_string(), "#ffffff".to_string())
-                }
-            } else {
-                ("#1a1a1a".to_string(), "#ffffff".to_string())
-            };
-            themes.push(ThemeInfo {
-                name: dir_name.clone(),
-                display_name: dir_name,
-                canvas_bg,
-                text_color,
-            });
-        }
-    }
-
-    themes.sort_by(|a, b| a.display_name.to_lowercase().cmp(&b.display_name.to_lowercase()));
-    Ok(themes)
-}
-
-/// Tauri IPC 命令：删除用户安装的主题
-///
-/// # 参数
-/// * `app` — Tauri 应用句柄
-/// * `name` — 主题名称（packageName）
-///
-/// # 异常
-/// * 主题名为空
-/// * 路径遍历检测失败
-/// * 主题不存在或不是用户主题
-/// * 删除目录失败
-#[tauri::command]
-fn theme_delete(app: tauri::AppHandle, name: String) -> Result<(), String> {
-    if name.is_empty() {
-        return Err("Theme name cannot be empty".to_string());
-    }
-
-    let paths = AppPaths::new(&app)?;
-    let theme_base = &paths.themes_dir;
-
-    // 规范化路径防止路径遍历
-    let theme_base_canonical = std::fs::canonicalize(&theme_base)
-        .map_err(|_| "Themes directory not found".to_string())?;
-    let theme_dir = theme_base.join(&name);
-    let theme_dir_canonical = std::fs::canonicalize(&theme_dir)
-        .map_err(|_| format!("Theme '{}' not found", name))?;
-
-    if !theme_dir_canonical.starts_with(&theme_base_canonical) {
-        return Err("Invalid theme name".to_string());
-    }
-
-    // 确保不是内置主题（内置主题不在 themes/ 目录下）
-    if !theme_dir_canonical.join("theme.json").exists() && !theme_dir_canonical.join("config.json").exists() {
-        return Err(format!("'{}' is not a valid user theme", name));
-    }
-
-    std::fs::remove_dir_all(&theme_dir_canonical)
-        .map_err(|e| format!("Failed to delete theme '{}': {}", name, e))?;
-
-    log::info!("Theme '{}' deleted", name);
-    Ok(())
-}
-
-/// 在 ZIP 中按文件名模糊匹配条目索引（忽略路径前缀差异）
-fn zip_find_entry(archive: &mut ZipArchive<std::fs::File>, target: &str) -> Option<usize> {
-    for i in 0..archive.len() {
-        if let Ok(entry) = archive.by_index(i) {
-            let name = entry.name().replace('\\', "/");
-            if name.ends_with(target) && (name == target || name.ends_with(&format!("/{}", target))) {
-                return Some(i);
-            }
-        }
-    }
-    None
-}
-
-/// 从 ZIP 中读取指定文件名的文本内容
-fn zip_read_text(archive: &mut ZipArchive<std::fs::File>, target: &str) -> Result<String, String> {
-    let idx = zip_find_entry(archive, target)
-        .ok_or_else(|| format!("Missing {} in .vst file", target))?;
-    let mut entry = archive.by_index(idx)
-        .map_err(|e| format!("Failed to read {}: {}", target, e))?;
-    let mut content = String::new();
-    entry.read_to_string(&mut content)
-        .map_err(|e| format!("Failed to read {}: {}", target, e))?;
-    Ok(content)
-}
-
-/// Tauri IPC 命令：从 .vst 文件导入主题
-///
-/// .vst 是重命名的 ZIP 压缩包，包含 theme.json / config.json / theme.css 等文件
-///
-/// # 参数
-/// * `app` — Tauri 应用句柄
-/// * `file_path` — .vst 文件的本地路径
-/// * `force` — 是否允许覆盖已存在的同名主题
-///
-/// # 返回值
-/// * `Ok(ThemeInfo)` — 导入成功的主题信息
-///
-/// # 异常
-/// * 文件打开或 ZIP 解析失败
-/// * 缺少必需文件（theme.json / config.json / theme.css）
-/// * config.json 校验失败（缺少字段或 packageName 格式非法）
-/// * theme.json 字段校验失败
-/// * 主题已存在且 force 为 false
-/// * 解压写入磁盘失败
-#[tauri::command]
-fn theme_import_vst(app: tauri::AppHandle, file_path: String, force: Option<bool>) -> Result<ThemeInfo, String> {
-    let paths = AppPaths::new(&app)?;
-    let theme_base = &paths.themes_dir;
-
-    if !theme_base.exists() {
-        std::fs::create_dir_all(&theme_base)
-            .map_err(|e| format!("Failed to create theme dir: {}", e))?;
-    }
-
-    let file = std::fs::File::open(&file_path)
-        .map_err(|e| format!("Failed to open file: {}", e))?;
-    let mut archive = ZipArchive::new(file)
-        .map_err(|e| format!("Invalid .vst file: {}", e))?;
-
-    // 检测 ZIP 中是否包含公共根目录前缀（用于解压时剥离）
-    let common_prefix = {
-        let mut names = Vec::new();
-        for i in 0..archive.len() {
-            if let Ok(entry) = archive.by_index(i) {
-                if !entry.is_dir() {
-                    names.push(entry.name().replace('\\', "/").to_string());
-                }
-            }
-        }
-
-        if names.is_empty() {
-            return Err("Empty .vst file".to_string());
-        }
-
-        let first = names[0].clone();
-        let prefix = first.find('/').map(|i| &first[..=i]).unwrap_or("");
-        if !prefix.is_empty() && names.iter().all(|n| n.starts_with(prefix)) {
-            prefix.to_string()
-        } else {
-            String::new()
-        }
-    };
-
-    if zip_find_entry(&mut archive, "theme.json").is_none() {
-        return Err("Missing theme.json in .vst file (visual config)".to_string());
-    }
-    if zip_find_entry(&mut archive, "config.json").is_none() {
-        return Err("Missing config.json in .vst file (identity)".to_string());
-    }
-    if zip_find_entry(&mut archive, "theme.css").is_none() {
-        return Err("Missing theme.css in .vst file".to_string());
-    }
-
-    let config_json_content = zip_read_text(&mut archive, "config.json")?;
-    let config_json: serde_json::Value = serde_json::from_str(&config_json_content)
-        .map_err(|e| format!("Invalid config.json: {}", e))?;
-
-    let _theme_name = config_json["name"]
-        .as_str()
-        .ok_or_else(|| "config.json: 'name' is required (string)".to_string())?;
-
-    let package_name = config_json["packageName"]
-        .as_str()
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| "config.json: 'packageName' is required (non-empty string)".to_string())?;
-
-    if !package_name.chars().all(|c| c.is_ascii_lowercase() || c == '.' || c == '_')
-        || package_name.starts_with('.')
-        || package_name.ends_with('.')
-        || !package_name.contains('.')
-    {
-        return Err("config.json: 'packageName' must be a reverse-domain name, e.g. com.example.mytheme".to_string());
-    }
-
-    let display_name = config_json["displayName"]
-        .as_str()
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| "config.json: 'displayName' is required (non-empty string)".to_string())?;
-
-    let theme_json_content = zip_read_text(&mut archive, "theme.json")?;
-    let theme_json: serde_json::Value = serde_json::from_str(&theme_json_content)
-        .map_err(|e| format!("Invalid theme.json: {}", e))?;
-
-    if theme_json["showToolbarText"].as_bool().is_none() {
-        return Err("theme.json: 'showToolbarText' is required (bool)".to_string());
-    }
-
-    if theme_json["showAuroraEffect"].as_bool().is_none() {
-        return Err("theme.json: 'showAuroraEffect' is required (bool)".to_string());
-    }
-
-    {
-        let bg = theme_json["canvasBgColor"].as_str().filter(|s| !s.is_empty());
-        if bg.is_none() {
-            return Err("theme.json: 'canvasBgColor' is required (non-empty string)".to_string());
-        }
-    }
-
-    {
-        let no_cam = theme_json.get("noCameraMessage")
-            .and_then(|v| v.as_object())
-            .ok_or_else(|| "theme.json: 'noCameraMessage' is required (object)".to_string())?;
-
-        for key in &["textColor", "secondaryTextColor", "tertiaryTextColor", "textShadow"] {
-            if !no_cam.contains_key(*key) {
-                return Err(format!("theme.json: 'noCameraMessage.{}' is required", key));
-            }
-        }
-    }
-
-    // 校验 icons 字段并验证 SVG 文件存在
-    let icons = theme_json.get("icons")
-        .and_then(|v| v.as_object())
-        .ok_or_else(|| "theme.json: 'icons' is required (object)".to_string())?;
-
-    let required_icons = [
-        "menu", "minimize", "move", "pen", "eraser", "undo", "clear",
-        "camera", "camera-fill", "settings", "image", "file", "folder",
-        "close", "collapse", "addFile", "scan",
-        "app-settings", "doc-scan", "canvas", "source", "theme-icon", "about"
-    ];
-
-    for key in &required_icons {
-        if !icons.contains_key(*key) {
-            return Err(format!("theme.json: 'icons.{}' is required", key));
-        }
-    }
-
-    // 不强制，仅警告：引用的图标 SVG 在 ZIP 中不存在
-    for (_key, val) in icons.iter() {
-        if let Some(icon_name) = val.as_str() {
-            let svg_path = format!("icons/{}.svg", icon_name);
-            if zip_find_entry(&mut archive, &svg_path).is_none() {
-                log::warn!("Icon file 'icons/{}.svg' referenced in theme.json but not found in .vst", icon_name);
-            }
-        }
-    }
-
-    let target_dir = theme_base.join(package_name);
-    if target_dir.exists() {
-        if force.unwrap_or(false) {
-            std::fs::remove_dir_all(&target_dir)
-                .map_err(|e| format!("Failed to remove existing theme '{}': {}", package_name, e))?;
-        } else {
-            return Err(format!("Theme '{}' already exists", package_name));
-        }
-    }
-
-    let prefix_len = common_prefix.len();
-    for i in 0..archive.len() {
-        let mut entry = archive.by_index(i)
-            .map_err(|e| format!("Failed to read zip entry {}: {}", i, e))?;
-
-        if entry.is_dir() {
-            continue;
-        }
-
-        let entry_name = entry.name().replace('\\', "/");
-        let relative = if prefix_len > 0 && entry_name.starts_with(&common_prefix) {
-            entry_name[prefix_len..].to_string()
-        } else {
-            entry_name.clone()
-        };
-
-        let target_path = target_dir.join(&relative);
-
-        if let Some(parent) = target_path.parent() {
-            std::fs::create_dir_all(parent)
-                .map_err(|e| format!("Failed to create directory {:?}: {}", parent, e))?;
-        }
-
-        let mut buffer = Vec::new();
-        entry.read_to_end(&mut buffer)
-            .map_err(|e| format!("Failed to read entry '{}': {}", entry_name, e))?;
-
-        let mut out_file = std::fs::File::create(&target_path)
-            .map_err(|e| format!("Failed to create file {:?}: {}", target_path, e))?;
-        out_file.write_all(&buffer)
-            .map_err(|e| format!("Failed to write file {:?}: {}", target_path, e))?;
-    }
-
-    log::info!("Theme imported successfully: packageName='{}', displayName='{}'", package_name, display_name);
-
-    let canvas_bg = theme_json["canvasBgColor"].as_str().unwrap_or("#1a1a1a").to_string();
-    let text_color = theme_json["noCameraMessage"]["textColor"].as_str().unwrap_or("#ffffff").to_string();
-
-    Ok(ThemeInfo {
-        name: package_name.to_string(),
-        display_name: display_name.to_string(),
-        canvas_bg,
-        text_color,
-    })
-}
-
-/// Tauri IPC 命令：获取用户主题的预览图片（Base64 编码）
-#[tauri::command]
-fn theme_get_preview(app: tauri::AppHandle, name: String) -> Result<Option<String>, String> {
-    let paths = AppPaths::new(&app)?;
-    let preview_path = paths.themes_dir.join(&name).join("preview.png");
-
-    if !preview_path.exists() {
-        return Ok(None);
-    }
-
-    let bytes = std::fs::read(&preview_path)
-        .map_err(|e| format!("Failed to read preview: {}", e))?;
-    let b64 = general_purpose::STANDARD.encode(&bytes);
-    Ok(Some(format!("data:image/png;base64,{}", b64)))
 }
 
 // ==================== 图片保存 ====================
@@ -1342,7 +926,11 @@ fn config_fetch_default() -> serde_json::Value {
         ],
         "autoClearCacheDays": 15,
         "lastCacheClearDate": "",
-        "theme": "com.viewstage.theme.simplify",
+        // 2026-12 主题重构：三维度改为 mode + accent（旧 "theme" 键由 config_migrate_theme 迁移）
+        "themeMode": "light",
+        "themeAccent": "blue",
+        "themeAccentCustom": "#3b82f6",
+        "showToolbarText": false,
         "eraserSpeedEnabled": false,
         "eraserSizePresets": [5, 15, 25, 38, 50],
         "penEffectMode": "limited",
@@ -1376,6 +964,131 @@ fn config_migrate_pinch_zoom_v2(config: &mut serde_json::Value) {
             obj.insert("pinchZoomV2Migrated".to_string(), serde_json::Value::Bool(true));
         }
     }
+}
+
+// ==================== 主题配置迁移（2026-12 重构） ====================
+
+/// 解析 `#RRGGBB` / `RRGGBB` 形式的颜色为 (r, g, b)，非法输入返回 None
+fn theme_legacy_parse_hex(value: &str) -> Option<(u8, u8, u8)> {
+    let mut chars = value.trim().trim_start_matches('#').chars();
+    let mut rgb = [0u8; 3];
+    for byte in rgb.iter_mut() {
+        let mut pair = String::with_capacity(2);
+        for _ in 0..2 {
+            let c = chars.next()?;
+            if !c.is_ascii_hexdigit() {
+                return None;
+            }
+            pair.push(c);
+        }
+        *byte = u8::from_str_radix(&pair, 16).ok()?;
+    }
+    Some((rgb[0], rgb[1], rgb[2]))
+}
+
+/// WCAG 相对亮度（0 = 全黑，1 = 全白），用于判断旧主题画布底色是深还是浅
+fn theme_legacy_luminance((r, g, b): (u8, u8, u8)) -> f64 {
+    fn channel(c: u8) -> f64 {
+        let c = c as f64 / 255.0;
+        if c <= 0.03928 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+    }
+    0.2126 * channel(r) + 0.7152 * channel(g) + 0.0722 * channel(b)
+}
+
+/// 从旧主题 CSS 中提取 `--color-brand-accent: #RRGGBB`。
+/// 跳过 `--color-brand-accent-rgb` / `-light` 变体与非颜色值（如 var()）。
+fn theme_legacy_find_accent(css: &str) -> Option<String> {
+    const PROPERTY: &str = "--color-brand-accent";
+    let mut rest = css;
+    while let Some(idx) = rest.find(PROPERTY) {
+        let after = &rest[idx + PROPERTY.len()..];
+        if let Some(value) = after.trim_start().strip_prefix(':') {
+            if let Some((r, g, b)) = theme_legacy_parse_hex(value.trim_start()) {
+                return Some(format!("#{:02x}{:02x}{:02x}", r, g, b));
+            }
+        }
+        rest = after;
+    }
+    None
+}
+
+/// 解析旧用户主题目录：拒绝路径遍历，且 canonicalize 后必须位于 themes_dir 之下
+fn theme_legacy_resolve_dir(
+    name: &str,
+    themes_dir: &std::path::Path,
+) -> Option<std::path::PathBuf> {
+    if name.is_empty() || name.contains('/') || name.contains('\\') || name.contains("..") {
+        return None;
+    }
+    let base = std::fs::canonicalize(themes_dir).ok()?;
+    let dir = std::fs::canonicalize(base.join(name)).ok()?;
+    if dir.starts_with(&base) { Some(dir) } else { None }
+}
+
+/// 旧 `theme`（主题包名）→ (themeMode, themeAccent, themeAccentCustom)。
+///
+/// 名字含 dark / simplify 的内置包直接映射；其它名字按用户主题目录尽力而为：
+/// theme.json 的 canvasBgColor 相对亮度决定深浅，theme.css 的 --color-brand-accent
+/// 决定自定义强调色。任何读取失败都回退 light / blue。只读，不删除用户主题目录。
+fn theme_legacy_to_appearance(
+    old: &str,
+    themes_dir: &std::path::Path,
+) -> (String, String, String) {
+    let lowered = old.to_ascii_lowercase();
+    if lowered.contains("dark") {
+        return ("dark".to_string(), "blue".to_string(), "#3b82f6".to_string());
+    }
+    if lowered.contains("simplify") {
+        return ("light".to_string(), "blue".to_string(), "#3b82f6".to_string());
+    }
+
+    let Some(theme_dir) = theme_legacy_resolve_dir(old, themes_dir) else {
+        return ("light".to_string(), "blue".to_string(), "#3b82f6".to_string());
+    };
+
+    let mode = std::fs::read_to_string(theme_dir.join("theme.json"))
+        .ok()
+        .and_then(|content| serde_json::from_str::<serde_json::Value>(&content).ok())
+        .and_then(|json| {
+            json.get("canvasBgColor")
+                .and_then(|v| v.as_str())
+                .and_then(theme_legacy_parse_hex)
+        })
+        .map(|rgb| if theme_legacy_luminance(rgb) < 0.5 { "dark" } else { "light" })
+        .unwrap_or("light");
+
+    match std::fs::read_to_string(theme_dir.join("theme.css"))
+        .ok()
+        .and_then(|css| theme_legacy_find_accent(&css))
+    {
+        Some(hex) => (mode.to_string(), "custom".to_string(), hex),
+        None => (mode.to_string(), "blue".to_string(), "#3b82f6".to_string()),
+    }
+}
+
+/// 2026-12 主题重构：旧 `theme`（主题包名）→ themeMode + themeAccent(+themeAccentCustom)。
+///
+/// 必须在读取路径（settings_fetch_all）与写入路径（settings_save_all 叠加传入设置之前）
+/// 都执行，否则"迁移前保存一次设置"会把旧键带回来。
+/// 返回是否处理了旧键，调用方据此决定是否回写配置文件。
+/// 迁移只读用户主题目录，绝不删除磁盘上的自定义主题。
+fn config_migrate_theme(config: &mut serde_json::Value, themes_dir: &std::path::Path) -> bool {
+    let old = match config.get("theme").and_then(|v| v.as_str()) {
+        Some(s) => s.to_string(),
+        None => return false,
+    };
+
+    let Some(obj) = config.as_object_mut() else { return false };
+
+    if !obj.contains_key("themeMode") {
+        let (mode, accent, custom) = theme_legacy_to_appearance(&old, themes_dir);
+        obj.insert("themeMode".to_string(), serde_json::json!(mode));
+        obj.insert("themeAccent".to_string(), serde_json::json!(accent));
+        obj.insert("themeAccentCustom".to_string(), serde_json::json!(custom));
+        log::info!("配置迁移: theme={} → themeMode={}, themeAccent={}", old, mode, accent);
+    }
+    obj.remove("theme");
+    true
 }
 
 /// 校验并合并配置：类型不匹配的字段跳过现有值，保留默认值，并将字段名加入 recovered
@@ -1460,6 +1173,14 @@ fn config_sanitize_value(key: &str, value: &serde_json::Value) -> bool {
         "penTailDuration" => {
             value.as_f64().is_some_and(|n| n >= 0.0 && n <= 2000.0)
         }
+        "themeMode" => matches!(value.as_str(), Some("light" | "dark" | "system")),
+        "themeAccent" => matches!(
+            value.as_str(),
+            Some("blue" | "green" | "orange" | "red" | "violet" | "cyan" | "pink" | "slate" | "custom")
+        ),
+        "themeAccentCustom" => value.as_str().is_some_and(|s| {
+            s.len() == 7 && s.starts_with('#') && s[1..].chars().all(|c| c.is_ascii_hexdigit())
+        }),
         _ => true,
     }
 }
@@ -1506,7 +1227,7 @@ async fn settings_fetch_all(app: tauri::AppHandle) -> Result<SettingsResult, Str
         }
     };
     
-    let existing_config = match serde_json::from_str::<serde_json::Value>(&config_content) {
+    let mut existing_config = match serde_json::from_str::<serde_json::Value>(&config_content) {
         Ok(v) => v,
         Err(e) => {
             log::warn!("解析配置文件失败: {}，使用默认配置", e);
@@ -1516,13 +1237,16 @@ async fn settings_fetch_all(app: tauri::AppHandle) -> Result<SettingsResult, Str
     };
     
     let mut recovered: Vec<String> = Vec::new();
+    // 一次性迁移：旧 theme（主题包名）→ themeMode/themeAccent/themeAccentCustom。
+    // 必须在合并默认值之前执行；保存路径同样执行（见 settings_save_all）。
+    let theme_migrated = config_migrate_theme(&mut existing_config, &paths.themes_dir);
     let mut merged_config = config_validate_and_merge(&existing_config, &default_config, &mut recovered);
 
     // 一次性迁移：旧配置中已固化的 pinchZoomV2:false 强制翻转为 true，
     // 用户之后仍可在 Canvas 设置页手动切回经典算法
     config_migrate_pinch_zoom_v2(&mut merged_config);
     
-    if merged_config != existing_config {
+    if theme_migrated || merged_config != existing_config {
         let merged_str = serde_json::to_string_pretty(&merged_config)
             .map_err(|e| format!("序列化配置失败: {}", e))?;
         std::fs::write(&config_path, merged_str)
@@ -1580,7 +1304,9 @@ async fn settings_save_all(app: tauri::AppHandle, settings: serde_json::Value) -
             match serde_json::from_str::<serde_json::Value>(&content) {
                 Ok(mut existing) => {
                     // 先对存量配置执行一次性迁移，再叠加传入设置：
-                    // 保证"首会话内显式关闭 V2"不会被迁移覆盖
+                    // - 主题迁移必须在这里做，否则传入设置会把旧 theme 键带回来
+                    // - 保证"首会话内显式关闭 V2"不会被迁移覆盖
+                    config_migrate_theme(&mut existing, &paths.themes_dir);
                     config_migrate_pinch_zoom_v2(&mut existing);
                     if let Some(obj) = existing.as_object_mut() {
                         if let Some(new_obj) = settings.as_object() {
@@ -2890,11 +2616,6 @@ pub fn app_init_run() {
             dir_fetch_config, 
             dir_fetch_log,
             dir_fetch_pictures_viewstage,
-            dir_fetch_theme,
-            theme_list_user,
-            theme_delete,
-            theme_import_vst,
-            theme_get_preview,
             image_update_rotation,
             image_save_file,
             window_show_settings,
@@ -3080,7 +2801,12 @@ mod tests {
         assert_eq!(d["defaultRotation"], 0);
         assert_eq!(d["autoClearCacheDays"], 15);
         assert_eq!(d["lastCacheClearDate"], "");
-        assert_eq!(d["theme"], "com.viewstage.theme.simplify");
+        // 2026-12 主题重构：旧 "theme" 键已删除
+        assert!(d.get("theme").is_none());
+        assert_eq!(d["themeMode"], "light");
+        assert_eq!(d["themeAccent"], "blue");
+        assert_eq!(d["themeAccentCustom"], "#3b82f6");
+        assert_eq!(d["showToolbarText"], false);
         assert_eq!(d["eraserSpeedEnabled"], false);
         assert_eq!(d["penEffectMode"], "limited");
         assert_eq!(d["developerMode"], false);
@@ -3145,6 +2871,172 @@ mod tests {
         assert_eq!(cfg["pinchZoomV2Migrated"], true);
     }
 
+    // ---------- config_migrate_theme ----------
+
+    /// 每个测试用独立的临时主题目录，避免并行测试互相干扰
+    fn theme_test_dir(tag: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("vst_theme_{}_{}", tag, std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn theme_migration_maps_dark_package() {
+        let mut cfg = json!({ "theme": "com.viewstage.theme.dark" });
+        assert!(config_migrate_theme(&mut cfg, std::path::Path::new(".")));
+        assert_eq!(cfg["themeMode"], "dark");
+        assert_eq!(cfg["themeAccent"], "blue");
+        assert_eq!(cfg["themeAccentCustom"], "#3b82f6");
+        assert!(cfg.get("theme").is_none(), "旧键迁移后必须删除");
+    }
+
+    #[test]
+    fn theme_migration_maps_simplify_package() {
+        let mut cfg = json!({ "theme": "com.viewstage.theme.simplify" });
+        assert!(config_migrate_theme(&mut cfg, std::path::Path::new(".")));
+        assert_eq!(cfg["themeMode"], "light");
+        assert_eq!(cfg["themeAccent"], "blue");
+        assert!(cfg.get("theme").is_none());
+    }
+
+    #[test]
+    fn theme_migration_unknown_value_defaults() {
+        let base = theme_test_dir("unknown");
+        let mut cfg = json!({ "theme": "com.example.not-installed" });
+        assert!(config_migrate_theme(&mut cfg, &base));
+        assert_eq!(cfg["themeMode"], "light");
+        assert_eq!(cfg["themeAccent"], "blue");
+        assert_eq!(cfg["themeAccentCustom"], "#3b82f6");
+        assert!(cfg.get("theme").is_none());
+        std::fs::remove_dir_all(&base).ok();
+    }
+
+    #[test]
+    fn theme_migration_missing_key_is_noop() {
+        let base = theme_test_dir("noop");
+        let mut cfg = json!({ "themeMode": "dark", "themeAccent": "green" });
+        assert!(!config_migrate_theme(&mut cfg, &base));
+        assert_eq!(cfg, json!({ "themeMode": "dark", "themeAccent": "green" }));
+        std::fs::remove_dir_all(&base).ok();
+    }
+
+    #[test]
+    fn theme_migration_keeps_existing_theme_mode() {
+        let base = theme_test_dir("existing");
+        let mut cfg = json!({
+            "theme": "com.viewstage.theme.dark",
+            "themeMode": "system",
+            "themeAccent": "violet",
+            "themeAccentCustom": "#8b5cf6"
+        });
+        assert!(config_migrate_theme(&mut cfg, &base));
+        assert_eq!(cfg["themeMode"], "system", "已有新键不得被旧键覆盖");
+        assert_eq!(cfg["themeAccent"], "violet");
+        assert_eq!(cfg["themeAccentCustom"], "#8b5cf6");
+        assert!(cfg.get("theme").is_none());
+        std::fs::remove_dir_all(&base).ok();
+    }
+
+    #[test]
+    fn theme_migration_idempotent() {
+        let base = theme_test_dir("idem");
+        let mut cfg = json!({ "theme": "com.viewstage.theme.dark" });
+        assert!(config_migrate_theme(&mut cfg, &base));
+        let once = cfg.clone();
+        // 第二次：旧键已不存在，不得再改动任何值
+        assert!(!config_migrate_theme(&mut cfg, &base));
+        assert_eq!(cfg, once);
+        std::fs::remove_dir_all(&base).ok();
+    }
+
+    #[test]
+    fn theme_migration_non_string_legacy_value_is_ignored() {
+        let base = theme_test_dir("nonstr");
+        let mut cfg = json!({ "theme": 42 });
+        assert!(!config_migrate_theme(&mut cfg, &base));
+        assert_eq!(cfg, json!({ "theme": 42 }));
+        std::fs::remove_dir_all(&base).ok();
+    }
+
+    #[test]
+    fn theme_migration_reads_custom_package() {
+        let base = theme_test_dir("custom");
+        let dir = base.join("com.example.fancy");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("theme.json"),
+            r##"{"canvasBgColor": "#1a1a1a", "showToolbarText": false}"##,
+        ).unwrap();
+        std::fs::write(
+            dir.join("theme.css"),
+            ":root { --color-brand-accent: #FF5500; --color-brand-accent-rgb: 255 85 0; }",
+        ).unwrap();
+
+        let mut cfg = json!({ "theme": "com.example.fancy" });
+        assert!(config_migrate_theme(&mut cfg, &base));
+        assert_eq!(cfg["themeMode"], "dark", "深色画布底色应映射为 dark");
+        assert_eq!(cfg["themeAccent"], "custom");
+        assert_eq!(cfg["themeAccentCustom"], "#ff5500", "强调色统一为小写");
+        // 迁移只读：用户主题目录必须保留
+        assert!(dir.join("theme.json").exists());
+        assert!(dir.join("theme.css").exists());
+        std::fs::remove_dir_all(&base).ok();
+    }
+
+    #[test]
+    fn theme_migration_custom_package_light_canvas_without_accent() {
+        let base = theme_test_dir("customlight");
+        let dir = base.join("com.example.light");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("theme.json"), r##"{"canvasBgColor": "#ffffff"}"##).unwrap();
+        std::fs::write(dir.join("theme.css"), ":root { --color-primary: #111111; }").unwrap();
+
+        let mut cfg = json!({ "theme": "com.example.light" });
+        config_migrate_theme(&mut cfg, &base);
+        assert_eq!(cfg["themeMode"], "light");
+        assert_eq!(cfg["themeAccent"], "blue", "无强调色时回退 blue");
+        assert_eq!(cfg["themeAccentCustom"], "#3b82f6");
+        std::fs::remove_dir_all(&base).ok();
+    }
+
+    #[test]
+    fn theme_migration_rejects_path_traversal() {
+        let base = theme_test_dir("traversal");
+        // themes_dir 之外的同级目录
+        let outside = base.parent().unwrap().join(format!("vst_theme_outside_{}", std::process::id()));
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("theme.json"), r##"{"canvasBgColor": "#000000"}"##).unwrap();
+
+        for name in ["../".to_string() + outside.file_name().unwrap().to_str().unwrap(), "..\\x".to_string()] {
+            let mut cfg = json!({ "theme": name });
+            config_migrate_theme(&mut cfg, &base);
+            assert_eq!(cfg["themeMode"], "light", "路径遍历必须被拒绝");
+            assert_eq!(cfg["themeAccent"], "blue");
+        }
+        std::fs::remove_dir_all(&base).ok();
+        std::fs::remove_dir_all(&outside).ok();
+    }
+
+    #[test]
+    fn theme_migration_fetch_path_is_idempotent() {
+        // 模拟读路径：迁移 → 合并默认值 → 再次迁移，结果必须稳定
+        let base = theme_test_dir("fetchpath");
+        let mut existing = json!({ "theme": "com.viewstage.theme.dark", "pinchZoomV2Migrated": true });
+        config_migrate_theme(&mut existing, &base);
+        let defaults = config_fetch_default();
+        let mut recovered = Vec::new();
+        let merged = config_validate_and_merge(&existing, &defaults, &mut recovered);
+        assert!(recovered.is_empty());
+        assert_eq!(merged["themeMode"], "dark");
+        assert!(merged.get("theme").is_none());
+        // 再次经过迁移函数必须无变化（幂等）
+        let before = merged.clone();
+        let mut again = merged.clone();
+        assert!(!config_migrate_theme(&mut again, &base));
+        assert_eq!(again, before);
+        std::fs::remove_dir_all(&base).ok();
+    }
+
     // ---------- config_sanitize_value ----------
 
     #[test]
@@ -3205,8 +3097,26 @@ mod tests {
     fn sanitize_unknown_keys_pass() {
         assert!(config_sanitize_value("someUnknownKey", &json!("whatever")));
         assert!(config_sanitize_value("language", &json!("en-US")));
-        assert!(config_sanitize_value("theme", &json!("com.viewstage.theme.dark")));
         assert!(config_sanitize_value("penColors", &json!([])));
+    }
+
+    #[test]
+    fn sanitize_theme_values() {
+        assert!(config_sanitize_value("themeMode", &json!("light")));
+        assert!(config_sanitize_value("themeMode", &json!("dark")));
+        assert!(config_sanitize_value("themeMode", &json!("system")));
+        assert!(!config_sanitize_value("themeMode", &json!("auto")));
+        assert!(!config_sanitize_value("themeMode", &json!(1)));
+
+        assert!(config_sanitize_value("themeAccent", &json!("slate")));
+        assert!(config_sanitize_value("themeAccent", &json!("custom")));
+        assert!(!config_sanitize_value("themeAccent", &json!("magenta")));
+
+        assert!(config_sanitize_value("themeAccentCustom", &json!("#3b82f6")));
+        assert!(config_sanitize_value("themeAccentCustom", &json!("#A1B2C3")));
+        assert!(!config_sanitize_value("themeAccentCustom", &json!("#12345")));
+        assert!(!config_sanitize_value("themeAccentCustom", &json!("3b82f6")));
+        assert!(!config_sanitize_value("themeAccentCustom", &json!("#zzzzzz")));
     }
 
     #[test]
@@ -3228,7 +3138,8 @@ mod tests {
         assert_eq!(merged["cameraWidth"], 1920);
         assert_eq!(merged["blurEnabled"], true);
         // 未提供的字段回退默认
-        assert_eq!(merged["theme"], "com.viewstage.theme.simplify");
+        assert_eq!(merged["themeMode"], "light");
+        assert_eq!(merged["themeAccent"], "blue");
         assert!(recovered.is_empty());
     }
 
@@ -3328,7 +3239,7 @@ mod tests {
         let merged = config_apply_settings_to_defaults(&defaults, &settings);
         assert_eq!(merged["language"], "ko-KR");
         assert_eq!(merged["cameraWidth"], "not-a-number", "紧急恢复路径不做类型校验");
-        assert_eq!(merged["theme"], "com.viewstage.theme.simplify");
+        assert_eq!(merged["themeMode"], "light");
     }
 
     #[test]
