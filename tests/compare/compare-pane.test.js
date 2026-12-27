@@ -108,6 +108,33 @@ function createDragRecorder() {
     return { sources, factory };
 }
 
+/**
+ * 追踪型画布：记录 width/height 重写次数（赋值即清空位图 → 全量重栅格化，
+ * 回退表面「仅跨量化步才重写位图」断言用）。
+ */
+function makeTrackedCanvas() {
+    const canvas = makeCanvasElement();
+    let w = 0;
+    let h = 0;
+    const stats = { wWrites: 0, hWrites: 0 };
+    Object.defineProperty(canvas, 'width', {
+        get: () => w,
+        set: (v) => { stats.wWrites += 1; w = v; },
+        configurable: true,
+    });
+    Object.defineProperty(canvas, 'height', {
+        get: () => h,
+        set: (v) => { stats.hWrites += 1; h = v; },
+        configurable: true,
+    });
+    return { canvas, stats };
+}
+
+/** 等待越过滚轮 settle 防抖窗口（compare-pane ZOOM_SETTLE_DEBOUNCE_MS = 150ms） */
+function waitForZoomSettle() {
+    return new Promise((r) => setTimeout(r, 220));
+}
+
 describe('窗格创建与调度器隔离', () => {
     test('两个窗格各自创建一个调度器实例（工厂计数为 2）', async () => {
         const fixture = createCompareFixture();
@@ -507,23 +534,9 @@ describe('多指与并发手势仲裁（每窗格独立）', () => {
     });
 });
 
-describe('回退画布位图尺寸（仅实际变化才重写）', () => {
-    test('wheel 在 dpr 未变时不重写 width/height（不清空位图），dpr 变化时更新', async () => {
-        const tracked = makeCanvasElement();
-        let w = 0;
-        let h = 0;
-        let wWrites = 0;
-        let hWrites = 0;
-        Object.defineProperty(tracked, 'width', {
-            get: () => w,
-            set: (v) => { wWrites += 1; w = v; },
-            configurable: true,
-        });
-        Object.defineProperty(tracked, 'height', {
-            get: () => h,
-            set: (v) => { hWrites += 1; h = v; },
-            configurable: true,
-        });
+describe('回退画布位图尺寸（量化 DPR + 缩放 settle，仅跨步才重写）', () => {
+    test('wheel 缩放：进行中位图/dpr 完全不动（延后），settle 后一次性更新为量化目标', async () => {
+        const { canvas: tracked, stats } = makeTrackedCanvas();
         const fixture = createCompareFixture();
         const pane = makePane(fixture, {
             root: fixture.domElements.compareView,
@@ -535,34 +548,150 @@ describe('回退画布位图尺寸（仅实际变化才重写）', () => {
         await pane.rasterize_own_surface([makeStroke()]);
         assert.equal(tracked.width, 1000);
         assert.equal(tracked.height, 600);
-        const w0 = wWrites;
-        const h0 = hWrites;
+        const w0 = stats.wWrites;
+        const h0 = stats.hWrites;
         pane.attach_input();
         const el = fixture.domElements.comparePaneLeft;
-        // 1.0 → 1.1：dpr 1 → 1.1、像素尺寸变化 → 必须重写 width/height
+        // 3 个 wheel 事件 1.0 → 1.3：缩放进行中仅 CSS transform 承担视觉，
+        // 位图/dpr/调度器同步全部延后到 settle（旧实现每事件都清位图+全量重栅格化）
         el.emit('wheel', makeWheelEv({ deltaY: -100, clientX: 100, clientY: 100 }));
-        approx(pane.view.scale, 1.1, 1e-9);
-        assert.ok(Math.abs(pane.view.dpr - 1.1) < 1e-9);
-        assert.ok(wWrites > w0, 'dpr/尺寸变化时重写 width');
-        assert.equal(tracked.width, 1100);
-        // 继续放大到 dpr 上限 2.0
-        for (let i = 0; i < 9; i += 1) {
-            el.emit('wheel', makeWheelEv({ deltaY: -100, clientX: 100, clientY: 100 }));
-        }
-        approx(pane.view.scale, 2.0, 1e-9);
-        approx(pane.view.dpr, 2.0, 1e-9);
-        assert.equal(tracked.width, 2000);
-        assert.equal(tracked.height, 1200);
-        const wCap = wWrites;
-        const hCap = hWrites;
-        // 2.0 → 2.1：dpr 被 dprLimit=2 封顶、像素尺寸不变 → 不得重写 width/height（位图不被清空）
         el.emit('wheel', makeWheelEv({ deltaY: -100, clientX: 100, clientY: 100 }));
-        approx(pane.view.scale, 2.1, 1e-9);
-        approx(pane.view.dpr, 2.0, 1e-9);
-        assert.equal(wWrites, wCap, 'dpr/尺寸未变不重写 width（避免清空位图）');
-        assert.equal(hWrites, hCap, 'dpr/尺寸未变不重写 height');
-        assert.equal(tracked.width, 2000);
-        assert.equal(tracked.height, 1200);
+        el.emit('wheel', makeWheelEv({ deltaY: -100, clientX: 100, clientY: 100 }));
+        approx(pane.view.scale, 1.3, 1e-9);
+        assert.equal(pane.view.dpr, 1, '缩放进行中 view.dpr 不更新（延后到 settle）');
+        assert.equal(stats.wWrites, w0, '缩放进行中不重写 width（位图不被清空）');
+        assert.equal(stats.hWrites, h0, '缩放进行中不重写 height');
+        assert.equal(tracked.width, 1000);
+        // settle（150ms 防抖停稳）：dpr = ceil(1.3/0.25)*0.25 = 1.5 → 位图一次性重写
+        await waitForZoomSettle();
+        approx(pane.view.dpr, 1.5, 1e-9);
+        assert.equal(tracked.width, 1500);
+        assert.equal(tracked.height, 900);
+        assert.equal(stats.wWrites, w0 + 1, 'settle 仅一次重写 width');
+        assert.equal(stats.hWrites, h0 + 1, 'settle 仅一次重写 height');
+    });
+
+    test('回退表面 DPR 量化到 0.25 步（向上取整）：跨步才重写位图，dprLimit 封顶保留', async () => {
+        const { canvas: tracked, stats } = makeTrackedCanvas();
+        const fixture = createCompareFixture();
+        const pane = makePane(fixture, {
+            root: fixture.domElements.compareView,
+            fallbackCanvasFactory: () => tracked,
+        });
+        fixture.domElements.compareView._rect = DEFAULT_ROOT;
+        fixture.domElements.comparePaneLeft._rect = DEFAULT_LEFT;
+        pane.load_image('blob:left');   // cover scale=1
+        await pane.rasterize_own_surface([makeStroke()]);   // 建表面：dpr=1 → 1000×600
+        assert.equal(tracked.width, 1000);
+        assert.equal(tracked.height, 600);
+        // 经 handle_resize 驱动 _size_fallback_canvas（无需等待 settle 防抖）
+        const stepThrough = (scale, expectDpr, expectW, expectH, shouldChange) => {
+            pane.view.scale = scale;
+            const wBefore = stats.wWrites;
+            pane.handle_resize();
+            approx(pane.view.dpr, expectDpr, 1e-9, `scale=${scale} → dpr`);
+            assert.equal(tracked.width, expectW, `scale=${scale} → width`);
+            assert.equal(tracked.height, expectH, `scale=${scale} → height`);
+            assert.equal(stats.wWrites > wBefore, shouldChange,
+                `scale=${scale} 位图重写=${shouldChange}`);
+        };
+        // 1.1 跨步（1.0 → 1.25）：重写；同一步内 1.2 / 1.25：dpr 不变 → 不重写
+        stepThrough(1.1, 1.25, 1250, 750, true);
+        stepThrough(1.2, 1.25, 1250, 750, false);
+        stepThrough(1.25, 1.25, 1250, 750, false);
+        // 跨步：1.26 → 1.5
+        stepThrough(1.26, 1.5, 1500, 900, true);
+        // dprLimit=2 封顶：2.0 → 2.0 跨步重写；2.5 → 仍 2.0（既有上限约束保留）
+        stepThrough(2.0, 2.0, 2000, 1200, true);
+        stepThrough(2.5, 2.0, 2000, 1200, false);
+        // 向上取整（非向下）：dpr 恒不低于理想值 scale×baseDpr，清晰度不回归
+        //（2.0 → 1.25 为向下跨步、同样重写；关键是 dpr=1.25 ≥ 理想值 1.01）
+        stepThrough(1.01, 1.25, 1250, 750, true);
+    });
+
+    test('pinch 收尾同样走量化 DPR：手势中位图不动，onPinchCompleted 一次性更新', async () => {
+        const { canvas: tracked, stats } = makeTrackedCanvas();
+        const pinch = createPinchRecorder();
+        const fixture = createCompareFixture();
+        const pane = makePane(fixture, {
+            root: fixture.domElements.compareView,
+            fallbackCanvasFactory: () => tracked,
+            createPinchSource: pinch.factory,
+        });
+        fixture.domElements.compareView._rect = DEFAULT_ROOT;
+        fixture.domElements.comparePaneLeft._rect = DEFAULT_LEFT;
+        pane.load_image('blob:left');
+        // 建回退表面（dpr=1 → 1000×600）
+        await pane.rasterize_own_surface([makeStroke()]);
+        const w0 = stats.wWrites;
+        pane.attach_input();
+        const src = pinch.sources[0];
+        src.onPinchStarted({ centerX: 400, centerY: 300 });
+        src.onPinchDelta({ scale: 1.5, centerX: 400, centerY: 300 });
+        approx(pane.view.scale, 1.5, 1e-9);
+        assert.equal(pane.view.dpr, 1, 'pinch 进行中 dpr 不更新');
+        assert.equal(stats.wWrites, w0, 'pinch 进行中不重写位图');
+        assert.equal(tracked.width, 1000);
+        src.onPinchCompleted();
+        approx(pane.view.dpr, 1.5, 1e-9);
+        assert.equal(tracked.width, 1500);
+        assert.equal(tracked.height, 900);
+        assert.equal(stats.wWrites, w0 + 1, '收尾仅一次重写 width');
+    });
+
+    test('wheel settle 防抖被 pinch 接管：pinch 开始即取消（手势中不清位图），收尾由 pinch 完成', async () => {
+        const { canvas: tracked, stats } = makeTrackedCanvas();
+        const pinch = createPinchRecorder();
+        const fixture = createCompareFixture();
+        const pane = makePane(fixture, {
+            root: fixture.domElements.compareView,
+            fallbackCanvasFactory: () => tracked,
+            createPinchSource: pinch.factory,
+        });
+        fixture.domElements.compareView._rect = DEFAULT_ROOT;
+        fixture.domElements.comparePaneLeft._rect = DEFAULT_LEFT;
+        pane.load_image('blob:left');
+        await pane.rasterize_own_surface([makeStroke()]);
+        const w0 = stats.wWrites;
+        pane.attach_input();
+        const el = fixture.domElements.comparePaneLeft;
+        // wheel 放大 1.0 → 1.1 → settle 防抖挂起；随即 pinch 接管 → 防抖取消
+        el.emit('wheel', makeWheelEv({ deltaY: -100, clientX: 100, clientY: 100 }));
+        const src = pinch.sources[0];
+        src.onPinchStarted({ centerX: 400, centerY: 300 });
+        // V1 累積語義：相對於 pinch 起點（wheel 後的 1.1）× 1.5 = 1.65
+        src.onPinchDelta({ scale: 1.5, centerX: 400, centerY: 300 });
+        // 越过原防抖窗口：被取消的 settle 不得在捏合中途执行（位图/dpr 不动）
+        await waitForZoomSettle();
+        approx(pane.view.scale, 1.65, 1e-9);
+        assert.equal(pane.view.dpr, 1, '被接管的 wheel settle 不得执行');
+        assert.equal(stats.wWrites, w0, '捏合中途位图不被清空');
+        // pinch 收尾一次性更新：ceil(1.65/0.25)*0.25 = 1.75
+        src.onPinchCompleted();
+        approx(pane.view.dpr, 1.75, 1e-9);
+        assert.equal(tracked.width, 1750);
+        assert.equal(stats.wWrites, w0 + 1);
+    });
+
+    test('destroy 取消滚轮 settle 防抖：销毁后收尾不执行、不抛错', async () => {
+        const { canvas: tracked, stats } = makeTrackedCanvas();
+        const fixture = createCompareFixture();
+        const pane = makePane(fixture, {
+            root: fixture.domElements.compareView,
+            fallbackCanvasFactory: () => tracked,
+        });
+        fixture.domElements.compareView._rect = DEFAULT_ROOT;
+        fixture.domElements.comparePaneLeft._rect = DEFAULT_LEFT;
+        pane.load_image('blob:left');
+        await pane.rasterize_own_surface([makeStroke()]);
+        pane.attach_input();
+        fixture.domElements.comparePaneLeft.emit('wheel', makeWheelEv({ deltaY: -100, clientX: 100, clientY: 100 }));
+        const w0 = stats.wWrites;
+        pane.destroy();
+        await waitForZoomSettle();   // 原防抖窗口已过
+        assert.equal(pane.destroyed, true);
+        assert.equal(pane.view.dpr, 1, '销毁后 settle 收尾不得执行（dpr 停留销毁前值）');
+        assert.equal(stats.wWrites, w0, '销毁后不得再重写位图');
     });
 
     test('wheel 上限对齐主路径 maxScaleImage（优先于 maxScale 回退）', () => {
@@ -583,6 +712,74 @@ describe('回退画布位图尺寸（仅实际变化才重写）', () => {
             el.emit('wheel', makeWheelEv({ deltaY: -100, clientX: 100, clientY: 100 }));
         }
         approx(pane.view.scale, 4, 1e-9, 'maxScaleImage=4 对齐主路径上限');
+    });
+});
+
+describe('渲染调度（rAF 帧合并）', () => {
+    test('schedule_render 同帧多次调用合并为一次渲染（一帧最多一次，最近视图赢）', async () => {
+        const queued = [];
+        globalThis.requestAnimationFrame = (cb) => { queued.push(cb); return queued.length; };
+        try {
+            const fixture = createCompareFixture();
+            const pane = makePane(fixture);
+            await pane.get_scheduler();   // 预建调度器，隔离工厂计数
+            const sched = fixture.scheduler.instances[0];
+            pane.add_stroke(makeStroke());
+            pane.add_stroke(makeStroke({ color: '#111111' }));
+            pane.add_stroke(makeStroke({ color: '#222222' }));
+            assert.equal(queued.length, 1, '同帧 3 次 schedule_render 只排一帧 rAF');
+            queued[0]();   // 帧回调触发
+            await new Promise((r) => setTimeout(r, 0));
+            assert.equal(sched.renderCalls.length, 1, '一帧只渲染一次');
+            assert.equal(sched.renderCalls[0].strokes.length, 3, '渲染携带最新笔迹历史');
+            // 帧后再次调度 → 新的 rAF（不被上一帧的 pending 标志卡死）
+            pane.add_stroke(makeStroke({ color: '#333333' }));
+            assert.equal(queued.length, 2);
+            queued[1]();
+            await new Promise((r) => setTimeout(r, 0));
+            assert.equal(sched.renderCalls.length, 2);
+            assert.equal(sched.renderCalls[1].strokes.length, 4);
+        } finally {
+            delete globalThis.requestAnimationFrame;
+        }
+    });
+
+    test('无 rAF 环境（Node 测试默认）退化为微任务合并：连续调用仍只渲染一次', async () => {
+        assert.equal(typeof globalThis.requestAnimationFrame, 'undefined',
+            '本用例依赖无 rAF 环境（与浏览器帧合并路径互补）');
+        const fixture = createCompareFixture();
+        const pane = makePane(fixture);
+        await pane.get_scheduler();
+        const sched = fixture.scheduler.instances[0];
+        pane.add_stroke(makeStroke());
+        pane.add_stroke(makeStroke({ color: '#111111' }));
+        await new Promise((r) => setTimeout(r, 0));
+        assert.equal(sched.renderCalls.length, 1, '微任务合并：同 tick 两次调用只渲染一次');
+        assert.equal(sched.renderCalls[0].strokes.length, 2);
+    });
+
+    test('destroy 取消待执行渲染帧：销毁后帧回调不再触达渲染', async () => {
+        const queued = [];
+        const cancelled = [];
+        globalThis.requestAnimationFrame = (cb) => { queued.push(cb); return queued.length; };
+        globalThis.cancelAnimationFrame = (id) => { cancelled.push(id); };
+        try {
+            const fixture = createCompareFixture();
+            const pane = makePane(fixture);
+            await pane.get_scheduler();
+            const sched = fixture.scheduler.instances[0];
+            pane.add_stroke(makeStroke());
+            assert.equal(queued.length, 1);
+            pane.destroy();
+            assert.equal(cancelled.length, 1, 'destroy 取消待执行 rAF');
+            // 即使帧回调仍被触发（替身未真正取消），destroyed 守卫也使渲染为空路径
+            queued[0]();
+            await new Promise((r) => setTimeout(r, 0));
+            assert.equal(sched.renderCalls.length, 0, '销毁后不渲染');
+        } finally {
+            delete globalThis.requestAnimationFrame;
+            delete globalThis.cancelAnimationFrame;
+        }
     });
 });
 

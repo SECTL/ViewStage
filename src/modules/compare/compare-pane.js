@@ -50,6 +50,13 @@ function _default_input_factory(element) {
 const MIN_SEGMENT_DIST_SQ = 1;
 
 /**
+ * 滾輪縮放 settle 防抖（ms）：與主路徑 main_handle_wheel 的 wheel_smooth_timer
+ * 同窗口。縮放進行中僅 wrapper CSS transform 承擔視覺；停穩後才一次性更新
+ * 回退表面 DPR / 同步調度器視圖 / 重柵格化筆跡（見 _finish_zoom）。
+ */
+const ZOOM_SETTLE_DEBOUNCE_MS = 150;
+
+/**
  * 創建一個對照窗格。
  * @param {Object} options
  * @param {'left'|'right'} options.id 窗格標識
@@ -154,6 +161,8 @@ export function create_compare_pane(options = {}) {
     let pinchStartMidCY = 0;
     /** 每窗格獨立縮放邊界阻尼器（絕不與主路徑或對側窗格共享） */
     const zoomDamper = new ZoomWallDamper();
+    let zooming = false;          // 縮放進行中（滾輪事件流未 settle；視覺僅由 CSS transform 承擔）
+    let zoomSettleTimer = null;   // 滾輪 settle 防抖計時器（pinch 接管/銷燬時取消）
 
     // ---------- 內部：表面與變換 ----------
 
@@ -272,12 +281,29 @@ export function create_compare_pane(options = {}) {
         return fallbackCanvas;
     }
 
-    function _size_fallback_canvas() {
-        if (!fallbackCanvas) return;
-        const cfg = getConfig();
+    /**
+     * 回退表面目標 DPR —— 與主路徑同公式的量化版（tile-renderer._calc_target_dpr /
+     * wgpu-integration.calc_annotation_dpr）：向上取整到 dprStep（缺省 0.25）整步，
+     * 再夾在 [1, dprLimit]（保留本窗格既有上下限約束）。
+     *
+     * 向上取整保證 DPR 恆不低於理想值 scale×baseDpr，筆跡清晰度不回歸；量化保證
+     * 縮放過程中位圖尺寸只在跨步時更新——canvas.width/height 賦值會清空整個位圖
+     * （隨後必須全量重柵格化所有筆跡），連續 DPR 下滾輪/捏合幾乎每個事件都要
+     * 重寫位圖並全量重柵格化，是對照模式縮放卡頓的主要來源。
+     */
+    function _calc_fallback_dpr(scale) {
+        const cfg = getConfig() || {};
         const base = (typeof cfg.baseDpr === 'number' && cfg.baseDpr > 0) ? cfg.baseDpr : 1;
         const limit = Number(cfg.dprLimit) > 0 ? Number(cfg.dprLimit) : 2;
-        const nextDpr = Math.min(Math.max(view.scale * base, 1), limit);
+        const step = (Number(cfg.dprStep) > 0) ? Number(cfg.dprStep) : 0.25;
+        let dpr = (Number.isFinite(scale) ? Number(scale) : 1) * base;
+        dpr = Math.ceil(dpr / step) * step;
+        return Math.min(Math.max(dpr, 1), limit);
+    }
+
+    function _size_fallback_canvas() {
+        if (!fallbackCanvas) return;
+        const nextDpr = _calc_fallback_dpr(view.scale);
         const nextW = Math.max(1, Math.round(view.canvasW * nextDpr));
         const nextH = Math.max(1, Math.round(view.canvasH * nextDpr));
         const changed = nextDpr !== view.dpr
@@ -528,19 +554,34 @@ export function create_compare_pane(options = {}) {
         _notify_history_change();
     }
 
-    /** 渲染調度：異步、連續調用合併（最近一次贏） */
+    /**
+     * 渲染調度：異步、**按幀合併**（一幀最多一次渲染，幀內多次調用共享同一幀，
+     * 以最近一次的視圖為準）。rAF 為幀界；無 rAF 環境（Node 測試）退化為微任務
+     * 合併（舊版語義）。配合縮放 settle：滾輪/捏合期間不觸發渲染，高頻筆劃段
+     * （Canvas2D 預覽不可用時的逐段 schedule_render）同幀也只全量重柵格化一次。
+     */
     let renderPending = false;
+    let renderRafId = null;
     function schedule_render() {
         if (destroyed || renderPending) return;
         renderPending = true;
-        Promise.resolve().then(() => {
-            renderPending = false;
-            return render_strokes();
-        }).catch((err) => {
+        const onFailure = (err) => {
             if (logger && typeof logger.warn === 'function') {
                 logger.warn(`[compare] 窗格 ${id} 渲染失敗：`, err);
             }
-        });
+        };
+        if (typeof requestAnimationFrame === 'function') {
+            renderRafId = requestAnimationFrame(() => {
+                renderRafId = null;
+                renderPending = false;
+                render_strokes().catch(onFailure);
+            });
+        } else {
+            Promise.resolve().then(() => {
+                renderPending = false;
+                return render_strokes();
+            }).catch(onFailure);
+        }
     }
 
     /**
@@ -858,6 +899,39 @@ export function create_compare_pane(options = {}) {
         return name === 'PinchZoomSourceV2';
     }
 
+    // ---------- 內部：縮放 settle（滾輪延後 / pinch 收尾共用收口） ----------
+
+    /** 取消滾輪 settle 防抖（pinch 接管縮放、銷燬時調用） */
+    function _cancel_zoom_settle() {
+        if (zoomSettleTimer !== null) {
+            clearTimeout(zoomSettleTimer);
+            zoomSettleTimer = null;
+        }
+    }
+
+    /**
+     * 縮放收尾（settle）：縮放進行中僅 wrapper CSS transform 承擔視覺（主路徑
+     * state.isZooming 同語義）；停穩後才一次性更新回退表面（量化 DPR，僅跨步才
+     * 重寫位圖）→ 同步調度器視圖（WebGPU 按量化 DPR 去重，Canvas2D 經 dpr 鉤子）
+     * → 全量重柵格化一次。避免每個滾輪事件都清空位圖 + 全量重柵格化（卡頓源）。
+     */
+    function _finish_zoom() {
+        if (destroyed || !zooming) return;
+        zooming = false;
+        _size_fallback_canvas();
+        _sync_view();
+        schedule_render();
+    }
+
+    /** 滾輪事件：重置 settle 防抖（連續滾動只由最後一個事件觸發收尾） */
+    function _schedule_zoom_settle() {
+        _cancel_zoom_settle();
+        zoomSettleTimer = setTimeout(() => {
+            zoomSettleTimer = null;
+            _finish_zoom();
+        }, ZOOM_SETTLE_DEBOUNCE_MS);
+    }
+
     /** 滾輪 / 觸控板縮放（以指針為錨點，只改本窗格 view） */
     function _on_wheel(ev) {
         if (destroyed || !ev) return;
@@ -879,9 +953,12 @@ export function create_compare_pane(options = {}) {
         view.scale = next;
         _clamp_view_to_pane();
         _apply_transform();
-        _size_fallback_canvas();
-        _sync_view();
-        schedule_render();
+        // 縮放進行中：回退表面 resize / 調度器同步 / 筆跡重柵格化全部延後到
+        // settle 防抖收口（_finish_zoom）一次性執行——舊實現每個事件都做
+        // _size_fallback_canvas + schedule_render，連續 DPR 幾乎每個事件都清空
+        // 位圖並全量重柵格化所有筆跡，即滾輪縮放卡頓的主因。
+        zooming = true;
+        _schedule_zoom_settle();
     }
 
     /** 掛載本窗格輸入與手勢（幂等；可卸載） */
@@ -947,6 +1024,9 @@ export function create_compare_pane(options = {}) {
                 const useV2 = _is_pinch_v2(pinchSource);
                 pinchSource.onPinchStarted = (ev) => {
                     pinchActive = true;
+                    // 滾輪 settle 防抖未觸發即被 pinch 接管：取消之，收尾點改由
+                    // onPinchCompleted 承擔（避免防抖在捏合中途清空回退位圖）
+                    _cancel_zoom_settle();
                     // 主路徑語義：pinch 開始先 flush 進行中筆畫（保留已畫內容不丟失）
                     if (currentStroke) {
                         const f0 = ev && ev.finger0;
@@ -1026,6 +1106,10 @@ export function create_compare_pane(options = {}) {
                 };
                 pinchSource.onPinchCompleted = () => {
                     pinchActive = false;
+                    // pinch 同為縮放：滾輪防抖（若有）已由 onPinchStarted 取消，
+                    // 此處即收尾點——量化 DPR 更新位圖 + 同步視圖 + 一次性重柵格化
+                    _cancel_zoom_settle();
+                    zooming = false;
                     _size_fallback_canvas();
                     _sync_view();
                     schedule_render();
@@ -1096,6 +1180,13 @@ export function create_compare_pane(options = {}) {
     function destroy() {
         if (destroyed) return;
         destroyed = true;
+        // 取消縮放 settle 防抖與待執行渲染幀（銷燬後回調不得再觸達窗格狀態）
+        _cancel_zoom_settle();
+        if (renderRafId !== null && typeof cancelAnimationFrame === 'function') {
+            try { cancelAnimationFrame(renderRafId); } catch { /* 替身可能無此事實 */ }
+            renderRafId = null;
+        }
+        renderPending = false;
         detach_input();
         if (previewStage && typeof previewStage.destroy === 'function') {
             try { previewStage.destroy(); } catch { /* 設備可能已失效 */ }
