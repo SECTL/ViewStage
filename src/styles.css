@@ -970,6 +970,9 @@ body {
 }
 
 /* ===== 双图对照（Compare） ===== */
+/* 颜色约定：品牌色一律走 --color-brand-accent / --color-brand-accent-rgb +
+   --tint-* 透明度 token（跟随外观设置的强调色与深浅模式），浮层底色走
+   --blur-bg（浅色/深色各有定义）——本区块不得硬编码具体色值。 */
 /* 叠在单图路径之上的整屏容器（初始隐藏，进入对照时显示） */
 .compare-view {
     position: absolute;
@@ -984,6 +987,20 @@ body {
     background-color: var(--color-canvas);
     overflow: hidden;
     touch-action: none;
+    opacity: 1;
+    transition: opacity 160ms ease;
+}
+
+/* 进入淡入起始帧：set_visible(true) 先置本类（opacity:0），下一帧移除 →
+   opacity 0→1 过渡（见 compare-dom.js apply_visible；reduced-motion 下禁用） */
+.compare-view.compare-fade-start {
+    opacity: 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .compare-view {
+        transition: none;
+    }
 }
 
 /* 初始隐藏（DOM 同时带 hidden 属性，双保险；避免 FOUC） */
@@ -1004,10 +1021,38 @@ body {
     transition: outline-color 120ms ease;
 }
 
-/* 活动窗格可视指示：品牌色边框高亮 */
+/* 活动窗格指示：激活时短暂闪烁品牌色边框（~1.2s 淡出），**不常驻**。
+   常驻高亮曾被反馈视觉嘈杂；路由正确性由「落笔/点击即成活动窗格」的交互契约
+   保证，闪烁本身即是「笔会落在这一侧」的反馈。颜色全部走 token（强调色/模式）。
+   类切换驱动：左→右→左来回切换时类移除再添加，动画自动重新触发。 */
 .compare-pane.compare-pane-active {
-    outline-color: var(--color-brand-accent);
-    box-shadow: inset 0 0 0 1px rgba(59, 130, 246, 0.35);
+    animation: compare-pane-active-flash 1.2s ease-out;
+}
+
+@keyframes compare-pane-active-flash {
+    0% {
+        outline-color: transparent;
+        box-shadow: none;
+    }
+    12% {
+        outline-color: var(--color-brand-accent);
+        box-shadow: inset 0 0 0 1px rgb(var(--color-brand-accent-rgb) / var(--tint-accent-ring));
+    }
+    55% {
+        outline-color: var(--color-brand-accent);
+        box-shadow: inset 0 0 0 1px rgb(var(--color-brand-accent-rgb) / var(--tint-accent-ring));
+    }
+    100% {
+        outline-color: transparent;
+        box-shadow: none;
+    }
+}
+
+/* reduced-motion：不闪烁（活动窗格信息不依赖此动画传达） */
+@media (prefers-reduced-motion: reduce) {
+    .compare-pane.compare-pane-active {
+        animation: none;
+    }
 }
 
 /* 窗格 wrapper：CSS transform 独家承担平移/缩放（与主路径视图约定一致） */
@@ -1035,7 +1080,8 @@ body {
     pointer-events: none;
 }
 
-/* 空窗格提示（右侧打开图片 / 左侧重新打开） */
+/* 空窗格提示（右侧打开图片 / 左侧重新打开）：毛玻璃浮层（与工具栏同底色约定，
+   浅色/深色自动适配），虚线描边 + 投影保持「可放置」的卡片感 */
 .compare-pane-hint {
     position: absolute;
     left: 50%;
@@ -1046,8 +1092,11 @@ body {
     padding: 12px 20px;
     border: 1px dashed var(--color-hairline);
     border-radius: var(--rounded-md);
-    background: rgba(26, 26, 26, 0.72);
-    color: var(--color-muted);
+    background: var(--blur-bg);
+    backdrop-filter: blur(6px);
+    -webkit-backdrop-filter: blur(6px);
+    box-shadow: var(--shadow-md);
+    color: var(--color-body);
     font-size: 14px;
     white-space: nowrap;
     pointer-events: none;
@@ -1058,46 +1107,47 @@ body {
     display: block;
 }
 
-/* ---- 中间分隔线（明显：粗线 + 把手 + 对比色） ---- */
+/* ---- 中间分隔线（12px 热区；中性轨道 + 品牌色把手保证可发现性） ---- */
 .compare-divider {
     position: relative;
     flex: 0 0 12px;
     width: 12px;
     cursor: col-resize;
     background: var(--color-surface-strong);
-    border-left: 2px solid var(--color-brand-accent);
-    border-right: 2px solid var(--color-brand-accent);
+    border-left: 1px solid var(--color-hairline);
+    border-right: 1px solid var(--color-hairline);
     touch-action: none;
     z-index: 9;
 }
 
-/* 拖动手把：枕形胶囊，悬停/拖动态放大 */
+/* 拖动手把：品牌色胶囊（静态即可识别为可拖动），悬停/拖动态放大 + 柔光晕 */
 .compare-divider-grip {
     position: absolute;
     left: 50%;
     top: 50%;
     transform: translate(-50%, -50%);
-    width: 6px;
-    height: 56px;
+    width: 4px;
+    height: 48px;
     border-radius: var(--rounded-pill);
-    background: var(--color-primary);
-    box-shadow: var(--shadow-md);
-    transition: width 120ms ease, height 120ms ease;
+    background: var(--color-brand-accent);
+    box-shadow: var(--shadow-sm);
+    transition: width 120ms ease, height 120ms ease, box-shadow 120ms ease;
 }
 
-/* 悬停/拖动热区（ pads 点击命中区） */
+/* 悬停/拖动热区（pads 点击命中区）：放大 + 强调色柔光晕 */
 .compare-divider:hover .compare-divider-grip,
 .compare-divider.compare-divider-dragging .compare-divider-grip {
-    width: 10px;
-    height: 72px;
-    background: var(--color-brand-accent);
+    width: 8px;
+    height: 64px;
+    box-shadow: 0 0 0 4px rgb(var(--color-brand-accent-rgb) / var(--tint-accent-soft)),
+                var(--shadow-md);
 }
 
 .compare-divider.compare-divider-dragging {
     background: var(--color-surface-elevated);
 }
 
-/* ---- 退出控件 ---- */
+/* ---- 退出控件（毛玻璃浮层，与工具栏底色约定一致；悬停转危险色） ---- */
 .compare-exit-btn {
     position: absolute;
     top: 56px;
@@ -1107,21 +1157,44 @@ body {
     height: 36px;
     border: 1px solid var(--color-hairline);
     border-radius: var(--rounded-md);
-    background: rgba(26, 26, 26, 0.78);
+    background: var(--blur-bg);
+    backdrop-filter: blur(6px);
+    -webkit-backdrop-filter: blur(6px);
+    box-shadow: var(--shadow-sm);
     color: var(--color-body);
     font-size: 16px;
     line-height: 1;
     cursor: pointer;
+    transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
 }
 
 .compare-exit-btn:hover {
     background: var(--color-error);
+    border-color: var(--color-error);
     color: var(--color-on-primary);
+}
+
+/* btnCompare 内联图标与兄弟按钮（<img data-icon>）视觉对齐：
+   - 18×18：.toolbar-btn img 的实际显示尺寸（HTML 的 16 属性被主题 CSS 覆盖），
+     ID 级锁定防主题漂移；
+   - 颜色 --color-ink：兄弟图标经 <img> 渲染，SVG 内 currentColor 解析为黑
+     （深色模式再经 --icon-filter: invert(1) 反白）；内联 svg 不受 invert 影响，
+     用 ink token 等效复刻（浅色 #111 近黑 / 深色 #fff 纯白），比跟随按钮文字
+     的 --color-body 灰更接近兄弟图标；
+   - 激活态（品牌色底）改用 --color-on-primary，与按钮文字一致。 */
+.toolbar-btn#btnCompare svg {
+    width: 18px;
+    height: 18px;
+    color: var(--color-ink);
 }
 
 /* 工具栏对照按钮激活态（对照模式中高亮，与其它 function-btn 一致） */
 .toolbar-btn#btnCompare.active {
     background: var(--color-brand-accent);
+    color: var(--color-on-primary);
+}
+
+.toolbar-btn#btnCompare.active svg {
     color: var(--color-on-primary);
 }
 
@@ -1137,8 +1210,8 @@ body {
     inset: 0;
     z-index: 6;
     pointer-events: none;
-    background-color: rgba(59, 130, 246, 0.16);
-    box-shadow: inset 0 0 0 2px var(--color-brand-accent, #3b82f6);
+    background-color: rgb(var(--color-brand-accent-rgb) / var(--tint-accent-bg));
+    box-shadow: inset 0 0 0 2px var(--color-brand-accent);
 }
 
 /* 拖影：fixed 跟随指针（transform 由 JS 实时写入），层级高于侧边栏（z-index 100） */

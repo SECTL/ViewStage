@@ -27,6 +27,36 @@ export const COMPARE_DOM_IDS = Object.freeze({
 });
 
 /**
+ * 顯隱切換（兩條骨架路徑共用）：
+ *  - 顯示：先置 compare-fade-start（opacity:0 起始幀）→ 強制 reflow 提交起始幀
+ *    → 下一 rAF 移除 → opacity 0→1 過渡（CSS .compare-view transition）。
+ *    環境無 requestAnimationFrame（測試）時同步移除，類状态無殘留。
+ *  - 隱藏：直接清理淡入幀（display:none 接管，無過渡殘留）。
+ * @param {Object} root compare-view 根節點
+ * @param {boolean} on
+ */
+function apply_visible(root, on) {
+    root.hidden = !on;
+    if (root.classList) {
+        root.classList.toggle('compare-visible', on);
+        root.classList.toggle('compare-hidden', !on);
+        if (on) {
+            root.classList.add('compare-fade-start');
+            if (typeof requestAnimationFrame === 'function' && typeof root.offsetHeight === 'number') {
+                void root.offsetHeight;   // 強制 reflow：提交 opacity:0 起始幀
+                requestAnimationFrame(() => root.classList.remove('compare-fade-start'));
+            } else {
+                root.classList.remove('compare-fade-start');
+            }
+        } else {
+            root.classList.remove('compare-fade-start');
+        }
+    }
+    if (on && root.removeAttribute) root.removeAttribute('hidden');
+    else if (!on && root.setAttribute) root.setAttribute('hidden', '');
+}
+
+/**
  * 從文檔中查找靜態對照骨架。
  * @param {Document} doc
  * @returns {Object|null} 句柄；骨架不完整時 null
@@ -57,14 +87,7 @@ export function find_compare_dom(doc) {
         grip: divider ? divider.querySelector ? divider.querySelector('.compare-divider-grip') : null : null,
         exitButton,
         set_visible(visible) {
-            const on = !!visible;
-            root.hidden = !on;
-            if (root.classList) {
-                root.classList.toggle('compare-visible', on);
-                root.classList.toggle('compare-hidden', !on);
-            }
-            if (on && root.removeAttribute) root.removeAttribute('hidden');
-            else if (!on && root.setAttribute) root.setAttribute('hidden', '');
+            apply_visible(root, !!visible);
         },
         is_visible() {
             return root.hidden === false || (root.classList && root.classList.contains('compare-visible'));
@@ -137,10 +160,7 @@ export function create_compare_view(options = {}) {
     return {
         root, left, right, divider, grip, exitButton,
         set_visible(visible) {
-            const on = !!visible;
-            root.hidden = !on;
-            root.classList.toggle('compare-visible', on);
-            root.classList.toggle('compare-hidden', !on);
+            apply_visible(root, !!visible);
         },
         is_visible() { return root.hidden === false; },
     };

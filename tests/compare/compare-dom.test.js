@@ -79,10 +79,28 @@ describe('程序化创建对照骨架', () => {
         dom.set_visible(true);
         assert.equal(dom.root.hidden, false);
         assert.equal(dom.root.classList.contains('compare-visible'), true);
+        assert.equal(dom.root.classList.contains('compare-fade-start'), false,
+            '无 rAF 环境：淡入起始帧同步清理，无类残留');
         assert.equal(dom.is_visible(), true);
         dom.set_visible(false);
         assert.equal(dom.root.hidden, true);
         assert.equal(dom.is_visible(), false);
+    });
+
+    test('淡入起始帧：有 rAF 时置 compare-fade-start 并于帧回调移除', async () => {
+        const queued = [];
+        globalThis.requestAnimationFrame = (cb) => { queued.push(cb); return queued.length; };
+        try {
+            const dom = create_compare_view({ doc: makeDocument(), container: makeElement('div') });
+            dom.root.offsetHeight = 100;   // 浏览器形态：offsetHeight 可读 → 走 reflow+rAF 分支
+            dom.set_visible(true);
+            assert.equal(dom.root.classList.contains('compare-fade-start'), true, '显示时置淡入起始帧');
+            assert.equal(queued.length, 1, '注册一帧回调');
+            queued[0]();
+            assert.equal(dom.root.classList.contains('compare-fade-start'), false, '帧回调移除起始帧');
+        } finally {
+            delete globalThis.requestAnimationFrame;
+        }
     });
 
     test('挂载到宿主容器', () => {

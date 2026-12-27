@@ -44,6 +44,30 @@ describe('index.html：对照入口与视图 DOM', () => {
         assert.ok(HTML.includes('data-i18n="compare.label"'));
     });
 
+    test('btnCompare 图标为内联 SVG（Table Split 旋转 90°，与兄弟按钮 18px/ink 色对齐）', () => {
+        const at = HTML.indexOf('id="btnCompare"');
+        assert.ok(at >= 0);
+        const btn = HTML.slice(at, HTML.indexOf('</button>', at));
+        assert.ok(!btn.includes('data-icon'), '内联图标不得带 data-icon（避免 theme.js 给 <svg> 写 src）');
+        assert.ok(!btn.includes('<img'), '旧 <img data-icon="file-earmark-break"> 已移除');
+        assert.ok(btn.includes('<svg') && btn.includes('width="18"') && btn.includes('height="18"'), '18×18 声明');
+        assert.ok(btn.includes('viewBox="0 0 20 20"'), 'Fluent Table Split 20 网格');
+        assert.ok(btn.includes('fill="currentColor"'), 'currentColor 继承 CSS color 设定');
+        assert.ok(btn.includes('transform="rotate(90 10 10)"'), '绕 viewBox 中心顺时针旋转 90°');
+        assert.ok(btn.includes('stroke-width="0.25"'), '补线宽对齐 24 网格兄弟图标的视觉重量');
+        assert.ok(btn.includes('aria-hidden="true"'), '装饰性图标对辅助技术隐藏');
+        // 实际显示：18×18（与 .toolbar-btn img 一致）+ ink 色（复刻 <img> 黑/反白管线）
+        const cssAt = CSS.indexOf('.toolbar-btn#btnCompare svg');
+        assert.ok(cssAt >= 0, 'styles.css 有 #btnCompare svg 样式块');
+        const cssBlock = CSS.slice(cssAt, CSS.indexOf('}', cssAt));
+        assert.ok(cssBlock.includes('width: 18px') && cssBlock.includes('height: 18px'), '锁定 18×18');
+        assert.ok(cssBlock.includes('color: var(--color-ink)'), 'ink 色对齐兄弟图标（浅色近黑/深色纯白）');
+        const activeAt = CSS.indexOf('.toolbar-btn#btnCompare.active svg');
+        assert.ok(activeAt >= 0, '激活态图标样式存在');
+        const activeBlock = CSS.slice(activeAt, CSS.indexOf('}', activeAt));
+        assert.ok(activeBlock.includes('color: var(--color-on-primary)'), '激活态（品牌色底）用 on-primary');
+    });
+
     test('对照视图骨架齐备：两窗格（wrapper+image+hint）+ 分隔线 + 退出控件', () => {
         for (const id of [
             'compareView', 'compareExitBtn', 'compareDivider',
@@ -485,12 +509,50 @@ describe('styles.css：对照布局与活动高亮', () => {
         assert.ok(CSS.includes('.compare-pane.compare-pane-active'));
     });
 
-    test('分隔线明显：粗线 + 把手 + 对比色 + 悬停热区', () => {
+    test('活动窗格高亮为短暂闪烁（非常驻）：动画驱动 + 末帧透明 + reduced-motion 关闭', () => {
+        const at = CSS.indexOf('.compare-pane.compare-pane-active');
+        assert.ok(at >= 0);
+        const block = CSS.slice(at, CSS.indexOf('}', at));
+        assert.ok(block.includes('animation: compare-pane-active-flash'), '类切换驱动闪烁动画');
+        assert.ok(!block.includes('outline-color') && !block.includes('box-shadow'), '规则本体不得常驻描边/投影');
+        assert.ok(CSS.includes('@keyframes compare-pane-active-flash'), 'keyframes 存在');
+        const kfAt = CSS.indexOf('@keyframes compare-pane-active-flash');
+        const kf = CSS.slice(kfAt, CSS.indexOf('\n}', kfAt));
+        assert.ok(kf.includes('outline-color: transparent'), '首末帧透明（闪烁后不残留高亮）');
+        assert.ok(kf.includes('var(--color-brand-accent)'), '闪烁色走品牌 token');
+        assert.ok(/@media \(prefers-reduced-motion: reduce\)[\s\S]{0,160}?compare-pane-active/.test(CSS),
+            'reduced-motion 下关闭闪烁');
+    });
+
+    test('分隔线：12px 热区 + 品牌色把手 + 悬停/拖动态（中性轨道精致化后契约不变）', () => {
         assert.ok(CSS.includes('.compare-divider {'));
         assert.ok(CSS.includes('.compare-divider-grip'));
         assert.ok(CSS.includes('col-resize'), '拖拽光标');
         assert.ok(CSS.includes('.compare-divider:hover .compare-divider-grip'));
         assert.ok(CSS.includes('.compare-divider.compare-divider-dragging'));
+    });
+
+    test('样式 token 一致性：对照区块无硬编码蓝/深色（跟随强调色与深浅模式）', () => {
+        const start = CSS.indexOf('===== 双图对照（Compare） =====');
+        const end = CSS.indexOf('===== 小黑板面板');
+        assert.ok(start >= 0 && end > start, '对照区块可定位');
+        const block = CSS.slice(start, end);
+        assert.ok(!block.includes('rgba(59, 130, 246'), '不得硬编码品牌蓝');
+        assert.ok(!block.includes('#3b82f6'), '不得硬编码品牌蓝 hex');
+        assert.ok(!block.includes('rgba(26, 26, 26'), '浮层底色走 --blur-bg，不得硬编码深色');
+        assert.ok(block.includes('--color-brand-accent-rgb'), '品牌色透明度走 accent-rgb token');
+        assert.ok(block.includes('--blur-bg'), '毛玻璃底色走 --blur-bg（浅色/深色自适应）');
+        assert.ok(block.includes('--tint-accent-'), '透明度走 tint token');
+    });
+
+    test('进入淡入：fade-start 起始帧 + opacity 过渡 + reduced-motion 禁用', () => {
+        assert.ok(CSS.includes('.compare-view.compare-fade-start'), '淡入起始帧类');
+        const viewBlock = CSS.slice(CSS.indexOf('.compare-view {'), CSS.indexOf('}', CSS.indexOf('.compare-view {')));
+        assert.ok(viewBlock.includes('transition: opacity'), '视图容器 opacity 过渡');
+        assert.ok(CSS.includes('prefers-reduced-motion'), 'reduced-motion 下禁用过渡');
+        const DOM = read('src/modules/compare/compare-dom.js');
+        assert.ok(DOM.includes('compare-fade-start'), 'set_visible 置/清淡入起始帧');
+        assert.ok(/requestAnimationFrame/.test(DOM), 'rAF 后移除起始帧');
     });
 
     test('布局契约：pane 默认 flex 允许收缩，分隔线占 12px，内联 flexShrink 覆盖样式表', () => {
