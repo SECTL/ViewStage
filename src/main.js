@@ -29,6 +29,8 @@ import { create_preview_sink } from './modules/canvas/preview-sink.js'; // 实�
 import { create_webgpu_backend } from './modules/canvas/render-backend/webgpu-backend.js'; // 导出 GPU 读回注入（包一层工厂加 readbackPng）
 import { createHistoryCompactor } from './modules/canvas/history-compactor.js';
 import { create_compare_manager } from './modules/compare/index.js'; // 双图对照（Compare）：模式进入/退出 + 窗格隔离
+import { resolve_pane_image_entry, merge_pane_strokes_record } from './modules/compare/compare-persist.js'; // 退出回存：窗格快照 → imageList 条目 / sourceDataStore 记录（纯函数）
+import { create_sidebar_image_drag } from './modules/compare/compare-drag.js'; // 侧边栏图片 → 对照窗格拖拽（进入对照时惰性接线）
 import { create_auto_update_controller } from './modules/update/auto-update.js';
 
 // === 全局变量 ===
@@ -112,6 +114,17 @@ function main_wgpu_bypasses_tiles() {
  */
 async function main_wgpu_init() {
     return main_get_render_backend().init();
+}
+
+/**
+ * 启动预热：WebGPU 已接管后急切创建 GPU 表面并完成设备初始化
+ * （requestDevice/管线编译），首笔批注不再支付初始化开销。
+ * 未接管 / 预热失败 → false（零副作用；首笔走正常惰性创建/回退路径）。
+ * @returns {Promise<boolean>}
+ */
+async function main_wgpu_prewarm() {
+    if (!main_wgpu_bypasses_tiles()) return false;
+    return main_get_render_backend().prewarm();
 }
 
 /**
@@ -302,6 +315,9 @@ function main_cancel_zoom_debounce() {
     state.isZooming = false;
     // 立即恢复 overlay
     if (window.batchDrawManager) window.batchDrawManager.show_overlay();
+    // 缩放收尾同步批注层视图：取消路径不再走 300ms 延迟分支（doTileUpdate 内含
+    // sync_view），此处补齐，防 WebGPU 接管时 DPR 滞留（仅 DPR 变化才重绘，零开销）
+    main_wgpu_sync_view();
 }
 
 /** 取消缓动动画，移除 CSS transition，防止与新手势冲突 */
@@ -422,6 +438,9 @@ function main_momentum_tick(mode) {
 
     // 更新渲染
     main_update_canvas_transform();
+    // 惯性收尾同步批注层视图（pinch→惯性→停止后 DPR 滞留修复）：sync_view 内部
+    // 按 DPR/尺寸去重，平移期间 scale 不变 → 近零开销
+    main_wgpu_sync_view();
 
     if (Math.abs(vx) > MOMENTUM_STOP_THRESHOLD || Math.abs(vy) > MOMENTUM_STOP_THRESHOLD) {
         state._momentumRaf = requestAnimationFrame(() => main_momentum_tick(mode));
@@ -947,9 +966,16 @@ function main_load_source_data(sourceId) {
     
     const data = sourceDataStore[sourceId];
     if (data) {
-        state.scale = data.scale || 1;
-        state.canvasX = data.canvasX || -(DRAW_CONFIG.canvasW - DRAW_CONFIG.screenW) / 2;
-        state.canvasY = data.canvasY || -(DRAW_CONFIG.canvasH - DRAW_CONFIG.screenH) / 2;
+        // 每张图记住各自的缩放/位置（按 sourceId 隔离）：还原时必须用 Number.isFinite
+        // 判断——旧写法用 || 做回退会把**恰好为 0 的合法坐标**当 falsy 丢掉，
+        // 导致切回图片时视图跳回默认偏移（缩放/位置「还原不了」的根因之一）。
+        const savedScale = Number(data.scale);
+        state.scale = (Number.isFinite(savedScale) && savedScale > 0)
+            ? savedScale : main_default_scale();
+        state.canvasX = Number.isFinite(Number(data.canvasX))
+            ? Number(data.canvasX) : -(DRAW_CONFIG.canvasW - DRAW_CONFIG.screenW) / 2;
+        state.canvasY = Number.isFinite(Number(data.canvasY))
+            ? Number(data.canvasY) : -(DRAW_CONFIG.canvasH - DRAW_CONFIG.screenH) / 2;
         state.strokeHistory = main_main_stroke_clone_deep(data.strokeHistory || []);
         state.baseImageURL = data.baseImageURL || null;
         state.baseImageObj = null;
@@ -986,14 +1012,22 @@ async function main_update_source(newSourceId) {
         main_update_canvas_position();
         main_update_canvas_transform();
         main_update_history_button_status();
+        // 纵深防御：若某路径漏绑 sourceId 落入本分支，常驻 GPU 表面可能与当前历史不一致
+        // —— WGPU 下重渲染对齐（空历史 + 无表面 → render_all([]) 隐藏 no-op）；
+        // Canvas2D 路径逐字零变化（不进本分支）。
+        if (main_wgpu_bypasses_tiles()) {
+            await main_render_all_strokes();
+        }
         return;
     }
     main_save_current_source_data();
     main_load_source_data(newSourceId);
     main_delete_draw_canvas();
-    if (state.strokeHistory.length > 0) {
-        await main_render_all_strokes();
-    }
+    // 无条件全量重绘：WGPU 下 main_delete_draw_canvas 对常驻 GPU 画布无效，
+    // 空历史 → render_all([]) 隐藏表面（保留设备/管线热态；无表面时零开销 no-op）；Canvas2D 走
+    // main_render_tiles 空历史分支清瓦片，与 delete_draw_canvas 结果等效。
+    // （旧守卫 strokeHistory.length > 0 会跳过清空 → 上一源的笔画残留到新源。）
+    await main_render_all_strokes();
     main_update_move_bound();
     main_update_canvas_position();
     main_update_canvas_transform();
@@ -1024,6 +1058,9 @@ const cameraManager = new CameraManager({
     deleteDrawCanvas: () => main_delete_draw_canvas(),
     historyDeleteAll: () => history_delete_all(),
     resetSourceId: () => { currentSourceId = null; },
+    // 摄像头关闭（无图片）清空画布后同步常驻 GPU 表面：deleteDrawCanvas 对
+    // GPU 画布无效，空历史走全量渲染入口隐藏表面（见 camera.js close()）
+    renderAllStrokes: () => main_render_all_strokes(),
     showErrorDialog: (t, d) => main_show_error_dialog(t, d),
     showSidebarIfHidden: () => main_show_sidebar_if_hidden(),
     saveImageToList: (img, name, filter) => main_save_image_to_list_no_highlight(img, name, filter),
@@ -2514,7 +2551,12 @@ function main_setup_pen_control_events() {
             clearSlider.style.setProperty('--fill', pct + '%');
             if (hintText) hintText.classList.toggle('hidden', pct !== '0');
             if (pct === '100') {
-                if (window.blackboardManager?.is_open) {
+                if (main_compare_active()) {
+                    // 双图对照模式：清空路由到活动窗格——绝不能落到
+                    // main_delete_all_drawings()（会清掉旁路中的单图历史并保存空状态，
+                    // 退出对照回存时污染/丢失底层图片的批注）
+                    compareManager.handle_clear();
+                } else if (window.blackboardManager?.is_open) {
                     window.blackboardManager.handle_clear();
                 } else {
                     main_delete_all_drawings();
@@ -3166,8 +3208,14 @@ window.main_render_strokes_to_context = main_render_strokes_to_context;
 function main_init_compact() { historyCompactor.initCompaction(); }
 
 async function main_handle_undo() {
-    // 双图对照模式：撤銷路由到活動窗格（單圖歷史零影響）
-    if (main_compare_handle_undo()) return;
+    // 双图对照模式：撤销**完全**由对照管理器吸收（单图历史零影响）。
+    // 注意不能用 handle_undo() 的返回值做穿透判断：活动窗格无可撤销笔画时它返回
+    // false，若据此落到单图 history_handle_undo，会把底层图片的笔画撤掉——而
+    // sourceDataStore 仍保留旧记录，切换图片再切回时笔画又「回流」出现（回流异常根因）。
+    if (main_compare_active()) {
+        compareManager.handle_undo();
+        return;
+    }
     historyCompactor.cancelCompaction();
     state.baseImageLoadId++;
     state.compactSnapshotId = (state.compactSnapshotId || 0) + 1;
@@ -3752,6 +3800,19 @@ function main_handle_sidebar_toggle() {
     }
 }
 
+/**
+ * 幂等绑定侧边栏「导入图片」按钮点击。
+ * 按钮由 main_show_sidebar 模板生成；dataset 标记防重复绑定，可安全重入——
+ * main_update_sidebar_content 内容更新后也会调用兜底，防任何侧边栏重建
+ * 路径遗漏绑定（按钮「点击无反应」的一类成因）。
+ */
+function main_bind_sidebar_import_button() {
+    const btn = document.getElementById('btnImportImageSidebar');
+    if (!btn || btn.dataset.importBound === '1') return;
+    btn.dataset.importBound = '1';
+    btn.addEventListener('click', main_load_image);
+}
+
 function main_show_sidebar() {
     const sidebarElement = document.createElement('div');
     sidebarElement.classList.add('sidebar');
@@ -3772,7 +3833,7 @@ function main_show_sidebar() {
             const filterStyle = imgData.captureFilter ? ` style="filter: ${imgData.captureFilter.replace(/"/g, '&quot;')}"` : '';
             imageListHTML += `
                 <div class="sidebar-image-item ${isActive}" data-index="${index}">
-                    <img src="${imgData.thumbnail}" class="sidebar-thumbnail" alt="${imageAlt}" loading="lazy"${filterStyle}>
+                    <img src="${imgData.thumbnail}" class="sidebar-thumbnail" alt="${imageAlt}" loading="lazy" width="160" height="90" draggable="false"${filterStyle}>
                     <div class="sidebar-image-actions">
                         <button class="sidebar-btn-delete" title="${deleteText}">✕</button>
                     </div>
@@ -3793,7 +3854,7 @@ function main_show_sidebar() {
     `;
     dom.canvasContainer.appendChild(sidebarElement);
     
-    document.getElementById('btnImportImageSidebar')?.addEventListener('click', main_load_image);
+    main_bind_sidebar_import_button();
     
     document.querySelectorAll('.sidebar-image-item').forEach(item => {
         const index = parseInt(item.dataset.index);
@@ -3820,6 +3881,8 @@ function main_show_sidebar() {
 }
 
 async function main_update_image_selection(index) {
+    // 侧边栏图片拖拽收尾后的伴随 click 由拖拽控制器抑制（恰好消费一次，防误触切换）
+    if (sidebarImageDrag && sidebarImageDrag.consumeSuppressedClick()) return;
     if (index < 0 || index >= state.imageList.length) return;
     
     if (index === state.currentImageIndex && state.currentImage) {
@@ -3829,7 +3892,12 @@ async function main_update_image_selection(index) {
                 
                 state.currentImageIndex = -1;
                 state.currentImage = null;
-                currentSourceId = null;
+                // 注意：**不得**把 currentSourceId 置 null——置 null 会让下面的
+                // main_update_source('cam') 落入「首源接管」分支（保留现有笔画），
+                // 图片的批注会泄漏进摄像头源并被写进 record['cam']（切回摄像头时
+                // 图片笔画「回流」重现，且污染摄像头源）。保持 sourceId 绑定走正常
+                // 切换分支：保存图片源 → 加载摄像头源记录（无记录则干净默认），
+                // 按 sourceId 严格隔离。
                 main_delete_image_layer();
                 main_delete_draw_canvas();
                 
@@ -3905,6 +3973,11 @@ function main_delete_image(index) {
     if (imgData.thumbnail && imgData.thumbnail.startsWith('blob:')) {
         URL.revokeObjectURL(imgData.thumbnail);
     }
+    // 按编号（sourceId）严格隔离：删除图片同时删除其源记录（批注/缩放/位置缓存），
+    // 孤儿数据不残留（否则缓存淘汰前一直占用，且与同编号新数据概念混淆）
+    if (imgData.sourceId) {
+        delete sourceDataStore[imgData.sourceId];
+    }
     
     state.imageList.splice(index, 1);
     
@@ -3919,6 +3992,12 @@ function main_delete_image(index) {
             main_delete_image_layer();
             main_delete_draw_canvas();
             main_update_photo_button_state();
+            // 防已删图片的笔画存进孤儿槽 + 源绑定残留：重开摄像头前清空历史与绑定
+            // （否则 main_init_camera → updateSource('cam') 落入首源接管分支，
+            //  旧笔画被当作 cam 源的首笔保留下来）
+            state.strokeHistory = [];
+            history_delete_all();
+            currentSourceId = null;
             main_init_camera();
         }
     } else if (state.currentImageIndex > index) {
@@ -3976,7 +4055,7 @@ function main_update_sidebar_content() {
             const filterStyle = imgData.captureFilter ? ` style="filter: ${imgData.captureFilter.replace(/"/g, '&quot;')}"` : '';
             imageListHTML += `
                 <div class="sidebar-image-item ${isActive}" data-index="${index}">
-                    <img src="${imgData.thumbnail}" class="sidebar-thumbnail" alt="${imageAlt}" loading="lazy"${filterStyle}>
+                    <img src="${imgData.thumbnail}" class="sidebar-thumbnail" alt="${imageAlt}" loading="lazy" width="160" height="90" draggable="false"${filterStyle}>
                     <div class="sidebar-image-actions">
                         <button class="sidebar-btn-delete" title="${deleteText}">✕</button>
                     </div>
@@ -4005,6 +4084,10 @@ function main_update_sidebar_content() {
             activeItem.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
         }
     }
+    
+    // 兜底：导入按钮在 .sidebar-content 之外、正常不受内容重建影响，
+    // 但幂等重绑可覆盖任何未来把按钮纳入重建模板的改动（防绑定缺口）
+    main_bind_sidebar_import_button();
 }
 
 function main_hide_sidebar() {
@@ -4159,58 +4242,183 @@ function main_show_sidebar_if_hidden() {
 // === 图像导入功能 ===
 // 图片导入、拍照保存
 
+/** 原生文件对话框的图片过滤器（与 input accept="image/*" 同语义） */
+const IMAGE_DIALOG_FILTERS = [
+    { name: '图片', extensions: ['jpg', 'jpeg', 'png', 'gif', 'bmp', 'webp'] },
+];
+
 /**
- * 导入图片文件（支持多选，批量导入时用 Rust 并行生成缩略图）
+ * Tauri 原生文件对话框（tauri-plugin-dialog：rfd 渲染、绑定父窗口置顶）。
+ * 完全绕开 WebView2 的 input[type=file]——部分 WebView2 版本对 input.click()
+ * 静默抑制（前端日志正常但对话框不弹出，参见 chromium#330663542 同类问题）。
+ * @param {Object} [opts] { multiple:boolean, title:string, filters:Array }
+ * @returns {Promise<string|string[]|null>} 选中路径（单选 string / 多选数组）；取消 → null
+ */
+async function main_open_native_file_dialog(opts = {}) {
+    const { invoke } = window.__TAURI__.core;
+    const options = { multiple: opts.multiple === true };
+    if (opts.title) options.title = opts.title;
+    if (opts.filters) options.filters = opts.filters;
+    const res = await invoke('plugin:dialog|open', { options });
+    return (res === undefined) ? null : res;
+}
+
+/** Rust 侧读取图片文件 → data URL（原生对话框路径专用；命令见 image_processing.rs） */
+async function main_read_image_data_url(path) {
+    const { invoke } = window.__TAURI__.core;
+    return invoke('image_read_data_url', { path });
+}
+
+/** 从路径取文件名（兼容 Windows \ 与 /） */
+function main_path_basename(p) {
+    const s = String(p == null ? '' : p);
+    const i = Math.max(s.lastIndexOf('\\'), s.lastIndexOf('/'));
+    return i >= 0 ? s.slice(i + 1) : s;
+}
+
+/**
+ * 导入图片文件（支持多选）。
+ * Tauri 环境优先走**原生文件对话框**：路径 → Rust 读成 data URL → 与 blob URL
+ * 等价进入共享导入管线（main_import_images）。非 Tauri 环境（浏览器 dev）与
+ * 原生对话框调用失败时回退 input 方式。
  */
 async function main_load_image() {
+    console.log('[导入] 按钮触发');
+    if (window.__TAURI__) {
+        try {
+            const picked = await main_open_native_file_dialog({
+                multiple: true,
+                title: window.i18n?.format_translate('sidebar.importImage') || '导入图片',
+                filters: IMAGE_DIALOG_FILTERS,
+            });
+            if (!picked || (Array.isArray(picked) && picked.length === 0)) {
+                console.log('[导入] 用户取消');
+                return;
+            }
+            const paths = Array.isArray(picked) ? picked : [picked];
+            console.log(`[导入] 原生对话框已选择 ${paths.length} 个文件`);
+            const items = [];
+            for (let i = 0; i < paths.length; i++) {
+                const p = paths[i];
+                try {
+                    const dataUrl = await main_read_image_data_url(p);
+                    items.push({
+                        url: dataUrl,
+                        name: main_path_basename(p)
+                            || window.i18n?.format_translate('sidebar.imageAlt', { n: state.imageList.length + items.length + 1 })
+                            || `图片${state.imageList.length + items.length + 1}`,
+                        // data URL 长度反推字节数（×3/4），仅用于加载遮罩阈值判断
+                        size: Math.floor(String(dataUrl).length * 3 / 4),
+                    });
+                } catch (err) {
+                    console.error(`[导入] 读取图片文件失败，跳过：${p}`, err);
+                }
+            }
+            if (items.length === 0) {
+                main_show_error_dialog(
+                    window.i18n?.format_translate('common.error') || '错误',
+                    '图片文件读取失败'
+                );
+                return;
+            }
+            await main_import_images(items);
+            return;
+        } catch (err) {
+            console.error('[导入] 原生对话框失败，回退 input 方式:', err);
+        }
+    }
+    main_load_image_via_input();
+}
+
+/**
+ * input 方式：浏览器 dev 环境 / 原生对话框调用失败时的回退路径。
+ */
+function main_load_image_via_input() {
+    console.log('[导入] input 方式：创建文件选择 input');
     const input = document.createElement('input');
     input.type = 'file';
     input.accept = 'image/*';
     input.multiple = true;
-    
+    // 挂载到文档（隐藏）后再 click：部分 WebView2/宿主环境对**脱离文档**的 input
+    // 触发文件对话框存在兼容性问题（点击后对话框不弹出且无任何报错）；
+    // 挂载体是最标准形态。取消/完成后移除，避免残留节点。
+    input.style.display = 'none';
+    document.body.appendChild(input);
+    const removeInput = () => {
+        try {
+            window.removeEventListener('focus', onWindowFocus);
+            if (input.parentNode) input.parentNode.removeChild(input);
+        } catch (_) { /* 已移除 */ }
+    };
+    // 取消兜底：对话框关闭且未选中文件（focus 回来）→ 移除 input（无 Promise 需收口，
+    // 本函数即发即弃；清理仅为防节点残留）
+    const onWindowFocus = () => {
+        if (!input.files || input.files.length === 0) removeInput();
+    };
+    window.addEventListener('focus', onWindowFocus);
+
     input.onchange = async (e) => {
+        window.removeEventListener('focus', onWindowFocus);
         const files = Array.from(e.target.files);
-        if (files.length === 0) return;
-        
+        console.log(`[导入] 已选择 ${files.length} 个文件`);
+        if (files.length === 0) { removeInput(); return; }
+        try {
+            // blob URL 与原生对话框路径的 data URL 在共享管线里完全等价
+            const items = files.map((file, idx) => ({
+                url: URL.createObjectURL(file),
+                name: file.name
+                    || window.i18n?.format_translate('sidebar.imageAlt', { n: state.imageList.length + idx + 1 })
+                    || `图片${state.imageList.length + idx + 1}`,
+                size: file.size,
+            }));
+            await main_import_images(items);
+        } finally {
+            removeInput();
+        }
+    };
+
+    console.log('[导入] 调用 input.click() 打开文件选择框');
+    input.click();
+}
+
+/**
+ * 共享导入管线：把 { url, name, size } 条目（blob: 或 data: URL）逐个建成
+ * imageList 条目并刷新视图。原生对话框路径与 input 回退路径共用。
+ * 错误边界：任何一步抛错 → 错误对话框 + finally 收回加载遮罩（遮罩是 fixed
+ * 全屏 z-index 9999，一旦卡在 DOM 会吞掉全应用后续所有点击——「导入失败一次
+ * 之后按钮就死」的根因形态）。
+ * @param {Array<{url:string, name:string, size:number}>} items
+ */
+async function main_import_images(items) {
+    if (!Array.isArray(items) || items.length === 0) return;
+    // 是否显示过加载遮罩：finally 保证任何一步抛错都收回。
+    let overlayShown = false;
+    try {
         // 保存当前源数据，确保切换前批注不丢失
         if (currentSourceId) {
             main_save_current_source_data();
         }
-        
+
         if (state.isCameraOpen) {
             await main_update_camera_state(false);
         }
-        
-        const hasLargeImage = files.some(file => file.size > 2.5 * 1024 * 1024);
-        
+
+        const hasLargeImage = items.some((it) => Number(it.size) > 2.5 * 1024 * 1024);
+
         // 如果有大图片或者多个文件，显示加载动画
-        if (files.length > 1 || hasLargeImage) {
+        if (items.length > 1 || hasLargeImage) {
+            overlayShown = true;
             main_show_loading_overlay(window.i18n?.format_translate('loading.readingImages') || '正在读取图片...');
         }
-        
-        const imageDataList = [];
-        
-        for (let i = 0; i < files.length; i++) {
-            const file = files[i];
-            
-            if (files.length > 1 || file.size > 2.5 * 1024 * 1024) {
-                main_update_loading_progress(window.i18n?.format_translate('loading.readingImage', { current: i + 1, total: files.length }) || `正在读取图片 ${i + 1}/${files.length}...`);
+
+        for (let i = 0; i < items.length; i++) {
+            const imgData = items[i];
+            const isLast = (i === items.length - 1);
+
+            if (items.length > 1 || Number(imgData.size) > 2.5 * 1024 * 1024) {
+                main_update_loading_progress(window.i18n?.format_translate('loading.readingImage', { current: i + 1, total: items.length }) || `正在读取图片 ${i + 1}/${items.length}...`);
             }
-            
-            const blobUrl = URL.createObjectURL(file);
-            
-            const imageName = file.name || window.i18n?.format_translate('sidebar.imageAlt', { n: state.imageList.length + imageDataList.length + 1 }) || `图片${state.imageList.length + imageDataList.length + 1}`;
-            imageDataList.push({
-                data: blobUrl,
-                blob: file,
-                name: imageName
-            });
-        }
-        
-        for (let i = 0; i < imageDataList.length; i++) {
-            const imgData = imageDataList[i];
-            const isLast = (i === imageDataList.length - 1);
-            
+
             const img = new Image();
             await new Promise((resolve) => {
                 img.onload = () => resolve();
@@ -4218,12 +4426,12 @@ async function main_load_image() {
                     console.error(`加载图片失败: ${imgData.name}`);
                     resolve();
                 };
-                img.src = imgData.data;
+                img.src = imgData.url;
             });
-            
+
             const newImgData = {
-                full: imgData.data,
-                thumbnail: imgData.data,
+                full: imgData.url,
+                thumbnail: imgData.url,
                 name: imgData.name,
                 width: img.width,
                 height: img.height,
@@ -4236,11 +4444,15 @@ async function main_load_image() {
                 },
                 sourceId: main_create_source_id('pic')
             };
-            
+
             state.imageList.push(newImgData);
             state.currentImageIndex = state.imageList.length - 1;
             state.currentImage = img;
-            
+            // 重绑当前源：否则 currentSourceId 滞留旧值（摄像头关闭路径已置 null），
+            // 下次切换会落入「首源接管」分支（跳过保存/加载/清空/重绘），
+            // 本图上画出的批注笔画被带进下一张图（双模式串源根因）
+            currentSourceId = newImgData.sourceId;
+
             main_delete_draw_canvas();
             state.strokeHistory = [];
             state.baseImageURL = null;
@@ -4252,23 +4464,30 @@ async function main_load_image() {
             main_update_move_bound();
             main_update_canvas_transform();
             main_update_history_button_status();
-            
+            // 清空常驻 GPU 画布：WGPU 下 delete_draw_canvas 对 GPU 表面无效，
+            // 空历史 render_all → 隐藏表面（保留设备/管线热态；无表面时零开销 no-op）
+            await main_render_all_strokes();
+
             if (isLast) {
                 main_render_image_centered(img);
                 main_update_sidebar_content();
                 main_update_photo_button_state();
             }
         }
-        
-        // 如果显示了加载动画，无论文件数量多少，都需要隐藏
-        if (files.length > 1 || hasLargeImage) {
-            main_hide_loading_overlay();
-        }
-        
-        console.log(`已导入 ${imageDataList.length} 张图片`);
-    };
-    
-    input.click();
+
+        console.log(`已导入 ${items.length} 张图片`);
+    } catch (err) {
+        // 导入流程错误边界：不再以未处理 rejection 静默死亡。
+        // 标题复用 common.error 键（专属「导入失败」i18n 键可后续补充）
+        console.error('导入图片失败:', err);
+        main_show_error_dialog(
+            window.i18n?.format_translate('common.error') || '错误',
+            `图片导入失败：${(err && err.message) || err}`
+        );
+    } finally {
+        // 加载遮罩异常安全收回（仅当显示过时；hide 自身幂等）
+        if (overlayShown) main_hide_loading_overlay();
+    }
 }
 
 async function main_save_image_to_list_no_highlight(img, name, captureFilter) {
@@ -4292,6 +4511,8 @@ async function main_save_image_to_list_no_highlight(img, name, captureFilter) {
 
 window.main_save_image_to_list_no_highlight = main_save_image_to_list_no_highlight;
 window.main_update_sidebar_content = main_update_sidebar_content;
+// 调试导出：devtools 控制台可直接调用（导入链路排查用）
+window.main_load_image = main_load_image;
 window.main_light_off = main_light_off;
 window.main_delete_all_drawings = main_delete_all_drawings;
 
@@ -4380,6 +4601,7 @@ window.main_render_image_centered = main_render_image_centered;
 window.main_render_all_strokes = main_render_all_strokes;
 // 渲染后端调度（默认 Canvas2D，零副作用）：供 init.js / settings 路径查询
 window.main_wgpu_init = main_wgpu_init;
+window.main_wgpu_prewarm = main_wgpu_prewarm;
 window.main_wgpu_render_all = main_wgpu_render_all;
 window.main_wgpu_bypasses_tiles = main_wgpu_bypasses_tiles;
 window.main_fetch_visible_rect = main_fetch_visible_rect;
@@ -4420,6 +4642,8 @@ window.sync_all_overlay_dpr = function () {
 // 主手勢實例——對照視圖只是疊加遮蓋（旁路不拆除），退出時原樣恢復。
 
 let compareManager = null;   // 對照管理器（惰性創建）
+let sidebarImageDrag = null; // 側邊欄圖片拖拽控制器（惰性創建，進入對照時 attach）
+const compareBlobUrls = new Set(); // 對照會話登記的 blob URL（退出時統一收回防洩漏）
 
 /**
  * 惰性創建對照管理器（主窗口全部依賴在此注入）。
@@ -4455,8 +4679,12 @@ function main_get_compare_manager() {
             }),
             openImage: (paneId) => main_compare_open_image(paneId),
             downloadPhoto: (dataUrl, filename) => main_compare_download(dataUrl, filename),
-            confirmExit: (paneId) => main_compare_confirm_exit(paneId),
-            onExit: (snapshot) => main_compare_restore_single(snapshot),
+            // 撤销按钮状态跟随活动窗格（单图历史栈在对照模式不可用/切图即清空，
+            // 不同步会导致对照中按钮恒禁用、窗格笔画无法撤销）
+            onHistoryChange: () => main_compare_update_undo_button(),
+            // 退出：主線程把兩窗格批注分別回存到對應圖片（sourceDataStore 合併），
+            // 並把活動窗格圖片/批注接回單圖視圖（await 完成後 manager.exit 才 resolve）
+            onExit: (snapshot, paneSnapshots) => main_compare_restore_single(snapshot, paneSnapshots),
             onActiveChange: () => main_compare_update_button_state(),
         });
     }
@@ -4484,24 +4712,164 @@ function main_compare_handle_photo() {
 }
 
 /**
- * 對照窗格打開圖片（右側窗格文件選擇器 / 左側重新打開）。
- * 獨立的臨時 input：不寫入側邊欄圖片列表（對照窗格是瞬態會話）。
+ * 對照窗格打開圖片（空窗格點擊文件選擇器 / 左側重新打開）。
+ * Tauri 環境優先走**原生文件对话框**（tauri-plugin-dialog）：部分 WebView2 版本
+ * 對 input[type=file].click() 靜默抑制（日誌正常但对话框不彈出），原生对话框由
+ * rfd 渲染、綁定父窗口，完全繞開該問題；路徑由 Rust 側讀成 data URL，後續流程
+ * 與 blob URL 完全等價。原生对话框失敗時回退 input 方式。
+ * 選中的圖片會**加入側邊欄圖片列表**（新建 imageList 條目 + sourceId）：
+ * 退出對照時該窗格的批注才能回存到「相應圖片」（sourceDataStore[entry.sourceId]），
+ * 之後在側邊欄打開仍可見。blob URL 所有權轉交 imageList（由 main_delete_image
+ * 負責 revoke），因此加入列表後即移出 compareBlobUrls 會話登記（退出收回時跳過）。
  * @param {'left'|'right'} paneId
- * @returns {Promise<string|null>} blob URL；取消/失敗時 null
+ * @returns {Promise<{src:string, meta:{imageIndex:number, sourceId:string}}|null>}；取消/失敗時 null
  */
 function main_compare_open_image(paneId) {
+    // Tauri 環境優先原生对话框；非 Tauri（瀏覽器 dev）走 input 方式
+    if (window.__TAURI__) {
+        return main_compare_open_image_native(paneId);
+    }
+    return main_compare_open_image_via_input(paneId);
+}
+
+/**
+ * 共用：把選中的圖片登記進 imageList（探測寬高 → 建條目 → 刷新側邊欄）。
+ * src 可為 blob: 或 data:；探測失敗返回 null（調用方負責清理自己的 URL）。
+ * @param {string} src 圖片 URL（blob: 或 data:）
+ * @param {string} [name] 文件名（可選，缺省按 i18n 默認名）
+ * @returns {Promise<{imageIndex:number, sourceId:string}|null>}
+ */
+async function main_compare_register_picked_image(src, name) {
+    // 讀取真實寬高（imageList 條目需要）；加載失敗 → null
+    const img = await new Promise((res) => {
+        const probe = new Image();
+        probe.onload = () => res(probe);
+        probe.onerror = () => res(null);
+        probe.src = src;
+    });
+    if (!img || !img.naturalWidth || !img.naturalHeight) return null;
+    const imageName = name
+        || window.i18n?.format_translate('sidebar.imageAlt', { n: state.imageList.length + 1 })
+        || `图片${state.imageList.length + 1}`;
+    const imgData = {
+        full: src,
+        thumbnail: src,
+        name: imageName,
+        width: img.naturalWidth,
+        height: img.naturalHeight,
+        strokeHistory: [],
+        baseImageURL: null,
+        viewState: {
+            scale: main_default_scale(),
+            canvasX: -(DRAW_CONFIG.canvasW - DRAW_CONFIG.screenW) / 2,
+            canvasY: -(DRAW_CONFIG.canvasH - DRAW_CONFIG.screenH) / 2,
+        },
+        sourceId: main_create_source_id('pic'),
+    };
+    state.imageList.push(imgData);
+    const index = state.imageList.length - 1;
+    main_update_sidebar_content();
+    return { imageIndex: index, sourceId: imgData.sourceId };
+}
+
+/** 原生对话框路径：路徑 → data URL → 登記進 imageList（繞開 WebView2 input[file] 抑制） */
+async function main_compare_open_image_native(paneId) {
+    try {
+        console.log(`[對照] 窗格 ${paneId} 打開圖片：原生对话框…`);
+        const picked = await main_open_native_file_dialog({ filters: IMAGE_DIALOG_FILTERS });
+        if (!picked || typeof picked !== 'string') {
+            console.log('[對照] 用戶取消或未選擇');
+            return null;
+        }
+        console.log(`[對照] 已選擇文件：${picked}`);
+        const dataUrl = await main_read_image_data_url(picked);
+        const meta = await main_compare_register_picked_image(dataUrl, main_path_basename(picked));
+        if (!meta) {
+            console.error('[對照] 圖片解碼失敗，視為取消');
+            return null;
+        }
+        return { src: dataUrl, meta };
+    } catch (err) {
+        console.error('[對照] 原生对话框失敗，回退 input 方式:', err);
+        return main_compare_open_image_via_input(paneId);
+    }
+}
+
+/** input 方式：瀏覽器 dev 環境 / 原生对话框調用失敗時的回退路徑 */
+function main_compare_open_image_via_input(paneId) {
     return new Promise((resolve) => {
+        console.log(`[對照] 窗格 ${paneId} 打開圖片：創建文件選擇 input`);
         const input = document.createElement('input');
         input.type = 'file';
         input.accept = 'image/*';
-        input.onchange = () => {
-            const file = input.files && input.files[0];
-            if (!file) { resolve(null); return; }
-            resolve(URL.createObjectURL(file));
+        // 掛載到文檔（隱藏）后再 click：與 main_load_image 同理由——規避部分宿主
+        // 環境對脫離文檔 input 彈对话框的兼容性問題；settle 時移除節點
+        input.style.display = 'none';
+        document.body.appendChild(input);
+        // 單次收口：onchange / oncancel / 窗口 focus 兜底互斥，此處統一清理監聽
+        let settled = false;
+        const settle = (value) => {
+            if (settled) return;
+            settled = true;
+            window.removeEventListener('focus', onWindowFocus);
+            try {
+                if (input.parentNode) input.parentNode.removeChild(input);
+            } catch (_) { /* 已移除 */ }
+            resolve(value);
         };
-        input.oncancel = () => resolve(null);
+        // 舊運行時对话框關閉後不派發 cancel：focus 回來且未選中文件時視為取消，
+        // 防 Promise 永掛（窗格點擊路徑會因此永久無反應）。
+        // 注意：已選中文件時 files.length > 0，focus 兜底不會誤判取消（異步加圖期間安全）。
+        const onWindowFocus = () => {
+            if (!input.files || input.files.length === 0) settle(null);
+        };
+        input.onchange = async () => {
+            const file = input.files && input.files[0];
+            console.log(`[對照] 窗格 ${paneId} 已選擇文件：${file ? file.name : '(無)'}`);
+            if (!file) { settle(null); return; }
+            const url = URL.createObjectURL(file);
+            compareBlobUrls.add(url);   // 先登記：任何失敗路徑統一收回；加入列表成功後轉交所有权
+            try {
+                const meta = await main_compare_register_picked_image(url, file.name);
+                if (!meta) {
+                    // 解碼失敗 → 收回 URL 並視為取消
+                    compareBlobUrls.delete(url);
+                    try { URL.revokeObjectURL(url); } catch (_) { /* 收回失敗忽略 */ }
+                    settle(null);
+                    return;
+                }
+                // 所有權轉交 imageList：不再是瞬態會話 URL（main_delete_image 負責 revoke）
+                compareBlobUrls.delete(url);
+                settle({ src: url, meta });
+            } catch (err) {
+                console.error('對照窗格圖片加入列表失敗:', err);
+                compareBlobUrls.delete(url);
+                try { URL.revokeObjectURL(url); } catch (_) { /* 收回失敗忽略 */ }
+                settle(null);
+            }
+        };
+        input.oncancel = () => settle(null);
+        window.addEventListener('focus', onWindowFocus);
+        console.log(`[對照] 窗格 ${paneId} 調用 input.click() 打開文件選擇框`);
         input.click();
     });
+}
+
+/** 對照退出收回：撤銷全部登記的 blob URL（被單圖路徑接管的 URL 已由 restore_single 移出登記） */
+function main_compare_revoke_blob_urls() {
+    for (const url of compareBlobUrls) {
+        try { URL.revokeObjectURL(url); } catch (_) { /* 收回失敗忽略 */ }
+    }
+    compareBlobUrls.clear();
+}
+
+/** 對照退出公共封裝：manager.exit() → 成功退出時收回會話 blob URL（工具欄按鈕/退出控件共用） */
+async function main_compare_exit_with_revoke() {
+    const result = await compareManager.exit();
+    if (result && result.exited) {
+        main_compare_revoke_blob_urls();
+    }
+    return result;
 }
 
 /** 下載窗格照片（與主路徑拍照導出一致的 a[download] 形態） */
@@ -4512,17 +4880,129 @@ function main_compare_download(dataUrl, filename) {
     link.click();
 }
 
+/** 回存用的默認源記錄（與 main_load_source_data 新源分支默認一致；既有記錄缺失時兜底） */
+function main_compare_default_source_record() {
+    return {
+        scale: main_default_scale(),
+        canvasX: -(DRAW_CONFIG.canvasW - DRAW_CONFIG.screenW) / 2,
+        canvasY: -(DRAW_CONFIG.canvasH - DRAW_CONFIG.screenH) / 2,
+        strokeHistory: [],
+        baseImageURL: null,
+        timestamp: Date.now(),
+    };
+}
+
 /**
- * 退出對照時的單圖恢復：保留活動窗格的圖片與批注。
- *  - 圖片：與進入時不同則經主路徑 main_load_base_image 載入（單圖路徑自身邏輯）；
- *  - 批注：活動窗格筆跡追加進單圖 strokeHistory 後全量重繪一次。
- * 非活動窗格的調度器/表面/狀態已在管理器 exit() 中銷燬丟棄，此處不觸達。
- * @param {Object} snapshot
+ * 把窗格快照逐個回存到對應圖片的源記錄（sourceDataStore[entry.sourceId]）：
+ * 以既有記錄為基底**追加合併**窗格筆跡（deep clone），視圖字段保留既有值，
+ * 不覆蓋、不丢失該圖片原來的批注。imageSrc 匹配不到 imageList 條目的快照
+ * （遗留 baseImageURL 路徑）跳過——由 restore 的 fallback 處理。
+ * @param {Array<Object>} paneSnapshots 兩窗格快照（compare-pane snapshot() 形狀）
  */
-async function main_compare_restore_single(snapshot) {
-    if (!snapshot) return;
+function main_compare_persist_pane_snapshots(paneSnapshots) {
+    const list = Array.isArray(paneSnapshots) ? paneSnapshots : [];
+    for (const snap of list) {
+        try {
+            if (!snap || !snap.imageSrc) continue;
+            const resolved = resolve_pane_image_entry(state.imageList, snap);
+            if (!resolved) continue;   // 非 imageList 圖片：fallback 路徑處理
+            const entry = resolved.entry;
+            if (!entry.sourceId) entry.sourceId = main_create_source_id('pic');
+            const strokes = Array.isArray(snap.strokes) ? snap.strokes : [];
+            const existing = sourceDataStore[entry.sourceId] || null;
+            const record = merge_pane_strokes_record(existing, strokes, main_compare_default_source_record());
+            record.strokeHistory = main_main_stroke_clone_deep(record.strokeHistory);
+            sourceDataStore[entry.sourceId] = record;
+        } catch (err) {
+            console.error('[對照] 窗格快照回存失敗:', err);
+        }
+    }
+}
+
+/**
+ * 退出對照後把活動窗格對應的 imageList 條目激活為單圖視圖
+ * （鏡像 main_update_image_selection 的圖片分支：載入源 → 載入圖片元素 →
+ *  重繪批注 → 刷新側邊欄/按鈕）。
+ * 調用方已把合併後的記錄寫入 sourceDataStore；本函數**不得**調用
+ * main_update_source / main_save_current_source_data（否則舊 live 狀態會
+ * 覆蓋剛合併好的目標源記錄）。
+ * @param {number} index state.imageList 索引
+ * @param {Object} entry 圖片條目
+ */
+async function main_compare_activate_image_entry(index, entry) {
+    if (!entry) return;
+    // 攝像頭打開時先關閉（camera.close 會保存 cam 源並清屏/解綁 currentSourceId，
+    // 之後再載入目標圖源，避免 close 的 restores 路徑覆蓋合併記錄）
+    if (state.isCameraOpen) {
+        await main_update_camera_state(false);
+    }
+    if (!entry.sourceId) entry.sourceId = main_create_source_id('pic');
+    state.currentImageIndex = index;
+    // 直接載入合併後的源記錄到 live 狀態（currentSourceId 隨之指向目標源）
+    main_load_source_data(entry.sourceId);
+    main_delete_draw_canvas();
+    await main_render_all_strokes();
+    main_update_move_bound();
+    main_update_canvas_position();
+    main_update_canvas_transform();
+    main_update_history_button_status();
+    const img = new Image();
+    const loaded = await new Promise((res) => {
+        img.onload = () => res(true);
+        img.onerror = () => { console.error(`載入對照退出圖片失敗 (index ${index + 1})`); res(false); };
+        img.src = entry.full;
+    });
+    if (loaded) {
+        state.currentImage = img;
+        if (window.__lightAvailable) {
+            window.__savedLightState = window.__lightOn;
+            main_light_off();
+            if (dom.btnLight) dom.btnLight.style.display = 'none';
+        }
+        main_render_image_centered(img);
+        // 恢復拍攝时的 CSS filter（無則清空，防上一張圖的 filter 殘留）
+        dom.imageElement.style.filter = entry.captureFilter || '';
+        main_update_sidebar_selection();
+        main_update_photo_button_state();
+        await main_render_all_strokes();
+    }
+}
+
+/**
+ * 退出對照時的回存 + 單圖恢復（manager.exit await 本函數）：
+ *  1) 先把當前 live 單圖源狀態落盤（進入對照前當前源已有批注不丢失/不被覆蓋）；
+ *  2) 把**兩窗格**快照分別回存到對應圖片的 sourceDataStore 記錄（追加合併）；
+ *  3) 活動窗格恢復到單圖視圖：能匹配 imageList 條目 → 激活該條目（載入合併後
+ *     源 + 圖片 + 批注 + 側邊欄高亮）；匹配不到（遺留 baseImageURL 兼容路徑）→
+ *     保留舊行為（main_load_base_image + strokeHistory 追加）。
+ * @param {Object} snapshot 活動窗格快照
+ * @param {{left:?Object, right:?Object}} [paneSnapshots] 兩窗格快照（缺省只處理活動窗格）
+ */
+async function main_compare_restore_single(snapshot, paneSnapshots = null) {
+    if (!snapshot) {
+        // 無活動快照（理論不可達）：也要把撤銷按鈕恢復為單圖歷史狀態
+        main_update_history_button_status();
+        return;
+    }
     try {
+        // 1) live 單圖源先落盤（currentSourceId 可能是 'cam' 或進入對照前的圖片源）
+        if (currentSourceId) main_save_current_source_data();
+        // 2) 兩窗格批注分別回存到對應圖片（合併，不覆蓋既有批注）
+        const snaps = (paneSnapshots && typeof paneSnapshots === 'object')
+            ? [paneSnapshots.left, paneSnapshots.right].filter(Boolean)
+            : [snapshot];
+        main_compare_persist_pane_snapshots(snaps);
+        // 3) 活動窗格恢復到單圖視圖
         const src = snapshot.imageSrc || null;
+        const resolved = resolve_pane_image_entry(state.imageList, snapshot);
+        if (resolved && resolved.entry) {
+            // 圖片由 imageList 管理：blob URL 所有權已轉交（移出會話登記，退出收回跳過）
+            if (src) compareBlobUrls.delete(src);
+            await main_compare_activate_image_entry(resolved.index, resolved.entry);
+            return;
+        }
+        // fallback：快照圖片不在 imageList（遺留 baseImageURL 路徑）——保留舊行為
+        if (src) compareBlobUrls.delete(src);
         if (src && src !== state.baseImageURL) {
             await main_load_base_image(src);
         }
@@ -4534,21 +5014,24 @@ async function main_compare_restore_single(snapshot) {
         }
     } catch (err) {
         console.error('對照退出後恢復單圖失敗:', err);
+    } finally {
+        // 撤銷按鈕恢復為單圖歷史狀態（對照模式期間由 main_compare_update_undo_button 接管；
+        // onExit 被 manager.exit await 時 active 已為 false，守衛恆成立）
+        if (!main_compare_active()) main_update_history_button_status();
     }
 }
 
 /**
- * 退出確認：僅在非活動窗格有未保存筆跡時彈出（產品認可的 UX 建議）。
- * @param {'left'|'right'} paneId 有未保存筆跡的非活動窗格
- * @returns {Promise<boolean>} true=允許退出
+ * 对照模式下撤销按钮状态跟随活动窗格 can_undo。
+ * 单图撤销栈在切换图片时被 history_delete_all 清空——若不同步，对照模式中
+ * btnUndo 会保持禁用（窗格笔画无法撤销）或错误可用。退出对照时由
+ * main_compare_restore_single 的 finally 恢复为单图历史状态。
  */
-function main_compare_confirm_exit(paneId) {
-    const message = window.i18n?.format_translate('compare.unsavedNotice')
-        || '另一窗格有未保存的批注，退出后将丢失。确定退出吗？';
-    if (typeof window.confirm === 'function') {
-        return Promise.resolve(window.confirm(message));
-    }
-    return Promise.resolve(true);
+function main_compare_update_undo_button() {
+    if (!main_compare_active() || !compareManager) return;
+    const pane = compareManager.get_active_pane();
+    const canUndo = !!(pane && pane.can_undo);
+    if (dom.btnUndo) dom.btnUndo.disabled = !canUndo;
 }
 
 /** 工具欄按鈕 / 退出控件文案隨模式刷新（進入=高亮+退出語，退出=原語） */
@@ -4578,37 +5061,96 @@ function main_setup_compare_events() {
 
     document.getElementById('compareExitBtn')?.addEventListener('click', () => {
         if (main_compare_active()) {
-            compareManager.exit().catch((err) => console.error('退出對照失敗:', err));
+            main_compare_exit_with_revoke().catch((err) => console.error('退出對照失敗:', err));
         }
     });
 
-    // 空窗格提示：點擊打開對應圖片（右側窗格主入口 / 左側重新打開）
-    const bindHint = (paneId, key) => {
-        const hint = document.getElementById(key);
-        hint?.addEventListener('click', () => {
+    // 空窗格點擊任意處打開選擇器（右側窗格主入口 / 左側重新打開）。
+    // hint 是純裝飾（pointer-events:none，永遠收不到點擊），故綁窗格根元素；
+    // 窗格已有圖片時不攔截——點擊讓位給窗格手勢/批注
+    const bindPaneClick = (paneId, paneElementId) => {
+        const paneEl = document.getElementById(paneElementId);
+        paneEl?.addEventListener('click', () => {
             if (!main_compare_active()) return;
+            const pane = compareManager.panes[paneId];
+            if (pane && pane.has_image) return;
             compareManager.load_pane_image(paneId, null)
                 .catch((err) => console.error(`打開${paneId}窗格圖片失敗:`, err));
         });
     };
-    bindHint('left', 'comparePaneLeftHint');
-    bindHint('right', 'comparePaneRightHint');
+    bindPaneClick('left', 'comparePaneLeft');
+    bindPaneClick('right', 'comparePaneRight');
 
     main_compare_update_button_state();
+}
+
+/**
+ * 側邊欄圖片 → 對照窗格拖拽控制器（惰性創建 + 幂等 attach）。
+ * 消費 compare-drag.js（Pointer Events 自繪拖拽，選型理由見該模塊頭注）：
+ * document 事件委托綁定，側邊欄內容重建無需逐項重綁；拖拽收尾的伴隨 click
+ * 經 consumeSuppressedClick 在 main_update_image_selection 入口收口消費。
+ * @returns {Object} 拖拽控制器句柄
+ */
+function main_get_sidebar_image_drag() {
+    if (!sidebarImageDrag) {
+        sidebarImageDrag = create_sidebar_image_drag({
+            isEnabled: () => main_compare_active(),
+            getItems: () => Array.from(document.querySelectorAll('.sidebar-image-item')),
+            getPayload: (el) => {
+                const index = parseInt(el && el.dataset ? el.dataset.index : '', 10);
+                const d = state.imageList[index];
+                // sourceId：退出回存時按快照匹配回對應圖片條目（compare-persist 消歧用）
+                return (d && d.full) ? { src: d.full, index, sourceId: d.sourceId || null } : null;
+            },
+            getDropRects: () => {
+                const m = compareManager;
+                const r = (p) => (p && p.element && p.element.getBoundingClientRect) ? p.element.getBoundingClientRect() : null;
+                return m ? { left: r(m.panes.left), right: r(m.panes.right) } : { left: null, right: null };
+            },
+            getExcludeRect: () => {
+                const s = document.querySelector('.sidebar');
+                return (s && s.getBoundingClientRect) ? s.getBoundingClientRect() : null;
+            },
+            // 落点窗格元素：拖拽悬停时加 .compare-pane-drop-target 遮罩高亮
+            // （compare-drag.js 缺省不注入则跳过高亮——必须注入才有遮罩反馈）
+            getPaneElement: (paneId) => document.getElementById(
+                paneId === 'right' ? 'comparePaneRight' : 'comparePaneLeft'),
+            onDrop: (paneId, payload) => {
+                if (!payload || !payload.src || !compareManager) return;
+                // meta：來源條目索引/sourceId，隨窗格快照帶出供退出回存
+                compareManager.load_pane_image(paneId, payload.src, {
+                    imageIndex: payload.index,
+                    sourceId: payload.sourceId || null,
+                }).catch((err) => console.error(`对照窗格${paneId}加载图片失败:`, err));
+            },
+        });
+        sidebarImageDrag.attach();
+    }
+    return sidebarImageDrag;
 }
 
 /** 切換對照模式（toolbar btnCompare / 退出控件共用） */
 async function main_toggle_compare() {
     const manager = main_get_compare_manager();
     if (manager.is_active) {
-        const result = await manager.exit();
+        const result = await main_compare_exit_with_revoke();
         if (result.exited) {
             console.log('退出雙圖對照，回到單圖模式（活動窗格圖片與批注已保留）');
         }
         return;
     }
-    const result = await manager.enter({ leftSrc: state.baseImageURL || null });
+    // 左窗格取當前圖片真實來源：imageList[].full 才是側邊欄圖片/拍照流程的實際
+    // 源；baseImageURL 常规流程恒为 null（僅對照退出恢復後才可能有值），留作兜底。
+    // leftMeta：來源條目的索引/sourceId，退出回存時按快照匹配回對應圖片。
+    const leftIndex = state.currentImageIndex;
+    const leftEntry = (leftIndex >= 0 && leftIndex < state.imageList.length) ? state.imageList[leftIndex] : null;
+    const result = await manager.enter({
+        leftSrc: state.imageList[state.currentImageIndex]?.full || state.baseImageURL || null,
+        leftMeta: leftEntry ? { imageIndex: leftIndex, sourceId: leftEntry.sourceId || null } : null,
+    });
     if (result.entered) {
+        // 側邊欄圖片 → 窗格拖拽（幂等 attach；委托式綁定，無需逐項重綁）
+        main_get_sidebar_image_drag();
         console.log('進入雙圖對照：左=當前圖片，右=待打開；左窗格為活動窗格');
     }
     main_compare_update_button_state();

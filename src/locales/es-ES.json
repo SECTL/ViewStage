@@ -50,8 +50,8 @@
   "compare": {
     "enterTitle": "Comparar",
     "label": "Comparar",
-    "openLeft": "Haz clic para volver a abrir la imagen izquierda",
-    "openRight": "Haz clic para abrir la imagen derecha",
+    "openLeft": "Haz clic o arrastra una imagen desde la barra lateral para volver a abrir",
+    "openRight": "Haz clic o arrastra una imagen desde la barra lateral para abrir",
     "activePane": "Panel activo",
     "dividerHint": "Arrastra para ajustar la proporción, doble clic para restablecer",
     "exitTitle": "Salir de la comparación",

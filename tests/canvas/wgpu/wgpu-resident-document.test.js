@@ -241,6 +241,64 @@ describe('驻留式文档管线 — 增量上传与快照 LCP', () => {
         assert.ok(tailBytes < fullBytes, `尾笔增量 ${tailBytes}B 应小于全量 ${fullBytes}B`);
     });
 
+    test('尾部包含（预览稳态，O1）：丢弃预览段尾 + 重镶嵌 committed 笔，前缀全部复用', async () => {
+        const { fake, renderer } = setup();
+        const passes = capturePasses(fake);
+        const writes = captureWrites(fake);
+        // 预览稳态快照形状：长前缀 a + 首笔期间的预览段 b1..b3（每段独立入快照）。
+        // b1..b3 在 x 方向首尾相接（4 段×4px = 16px/段），B 是它们的 committed
+        // 完整笔（12 段×4px = 同一 48px 跨度、链式点）——与生产 committedStroke 同构。
+        const a = line(100);
+        const b1 = line(4, 0, 10), b2 = line(4, 16, 10), b3 = line(4, 32, 10);
+        const B = line(12, 0, 10);
+        await renderer.render_document([a, b1, b2, b3], view);
+        // 第 1 笔 end → reset_surface 保留驻留快照与上传水位（只作废离屏像素）
+        renderer.reset_surface();
+        passes.length = 0;
+        writes.length = 0;
+
+        // 第 2 笔首次提交：表 = a + committed 完整笔 B（LCP 停在 a 之后 →
+        // lcp === next.length-1 命中 O1 分支：truncate 丢弃预览段尾 + 只镶嵌 B）
+        assert.equal(await renderer.render_document([a, B], view), true);
+        assert.equal(renderer.document_stats().lastDelta, 'rebuild', '尾部包含走 suffix rebuild 分支');
+        assert.equal(passes[0].loadOp, 'clear', '旧尾像素无法撤销 → 必须清空重绘');
+        const st = renderer.document_stats();
+        assert.equal(st.strokes, 2, '终态快照 = a + B（预览段尾被丢弃）');
+        assert.equal(st.sections, 2);
+
+        // 上传 = 仅新尾笔 B（前缀 a 的水位复用）：远小于全量重传对照
+        const tailBytes = writes.reduce((s, w) => s + w.bytes, 0);
+        assert.ok(tailBytes > 0);
+        const { fake: fake2, renderer: renderer2 } = setup();
+        const writes2 = captureWrites(fake2);
+        await renderer2.render_document([a, B], view);
+        const fullBytes = writes2.reduce((s, w) => s + w.bytes, 0);
+        assert.ok(tailBytes < fullBytes / 5,
+            `O1 只传尾笔（${tailBytes}B « 全量 ${fullBytes}B）`);
+
+        // drawIndexed 覆盖全部区段：清空后 a + B 两区段连续 → 合并 1 区间、
+        // 索引数 = 驻留总索引数（前缀几何未重镶嵌但被完整重绘）
+        const draws = passes[0].draws.filter((d) => d.type === 'drawIndexed');
+        assert.equal(st.ranges, 1, '两区段同类型连续 → 合并 1 区间');
+        assert.equal(draws.length, 1);
+        assert.equal(draws[0].count, st.indices, 'clear 后重绘覆盖全部区段索引');
+
+        // 反向断言：真「中段改写」（lcp <= next.length-2）不命中 O1 分支，
+        // 仍走整表重建（前缀被重新镶嵌 → 上传全量）
+        const { fake: fake3, renderer: renderer3 } = setup();
+        const writes3 = captureWrites(fake3);
+        const mid = line(6, 0, 50);
+        await renderer3.render_document([a, mid, b3], view);
+        writes3.length = 0;
+        await renderer3.render_document([a, line(6, 0, 50), b3], view);   // 中段被替换（新对象）
+        const midBytes = writes3.reduce((s, w) => s + w.bytes, 0);
+        const { fake: fake4, renderer: renderer4 } = setup();
+        const writes4 = captureWrites(fake4);
+        await renderer4.render_document([a, line(6, 0, 50), b3], view);
+        const midFull = writes4.reduce((s, w) => s + w.bytes, 0);
+        assert.equal(midBytes, midFull, '真中段改写仍整表重建（全量重传，O1 不适用）');
+    });
+
     test('forceFull：快照不变也清空重绘全部可见区段，且不重新镶嵌/上传', async () => {
         const { fake, renderer } = setup();
         const passes = capturePasses(fake);

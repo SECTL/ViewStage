@@ -51,8 +51,8 @@
   "compare": {
     "enterTitle": "對照",
     "label": "對照",
-    "openLeft": "點擊重新開啟左側圖片",
-    "openRight": "點擊開啟右側圖片",
+    "openLeft": "點擊或從側邊欄拖入圖片重新開啟",
+    "openRight": "點擊或從側邊欄拖入圖片開啟",
     "activePane": "活動窗格",
     "dividerHint": "拖動調整對照比例，雙擊復位",
     "exitTitle": "退出對照",

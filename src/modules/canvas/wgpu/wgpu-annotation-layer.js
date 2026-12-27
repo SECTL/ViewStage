@@ -17,6 +17,18 @@
 
 import { renderStrokesToContext } from '../stroke-renderer.js';
 import { create_wgpu_renderer } from './wgpu-renderer.js';
+// PERF-PROBE（P1/P8，wgpu-perf-probe.js，默认关闭）：采集点全部由
+// probe_measure(_async) 直接包裹或 probe_enabled() 一行守卫——禁用态零开销
+// （透传：不读时钟、不建对象、不改模块状态）。探针模块零依赖、Node 安全。
+// 相位嵌套语义（消费方按名取值，不要跨层求和）：
+//   stage:submit ⊇ layer:render_document ⊇ 核心帧（resident_sync ⊇ geometry_build）；
+//   stage:end ⊇ stage:submit（末段收尾）；stage:ensure_surface ⊇ layer:render_document（铺史）。
+import {
+    probe_count,
+    probe_enabled,
+    probe_measure,
+    probe_measure_async,
+} from './wgpu-perf-probe.js';
 
 /** 可选后端清单 */
 export const ANNOTATION_BACKENDS = ['canvas2d', 'webgpu'];
@@ -96,6 +108,25 @@ export function create_annotation_layer(options = {}) {
         }
     }
 
+    /**
+     * render_document 本体（WebGPU 核心调用 + Canvas2D 回退）。抽出为独立函数供
+     * 门面方法用 probe_measure_async 直接包裹（P1）：禁用态零开销（透传调用，
+     * 不新建闭包），区间同时覆盖两条路径（同名累加，一次调用一份计时）。
+     */
+    async function _render_document_body(list, renderOptions) {
+        if (active === 'webgpu' && core && typeof core.render_document === 'function') {
+            try {
+                const ok = await core.render_document(list, renderOptions);
+                if (ok) return true;
+                if (core.destroyed) return false;
+                fallbackToCanvas2d(core.init_error ? core.init_error.message : 'render_document 返回失败');
+            } catch (err) {
+                fallbackToCanvas2d(err && err.message ? err.message : String(err));
+            }
+        }
+        return renderViaCanvas2d(list);
+    }
+
     const api = {
         backend: requested,
         get requested_backend() { return requested; },
@@ -147,17 +178,9 @@ export function create_annotation_layer(options = {}) {
         async render_document(strokes, renderOptions = {}) {
             if (destroyed) return false;
             const list = Array.isArray(strokes) ? strokes : [];
-            if (active === 'webgpu' && core && typeof core.render_document === 'function') {
-                try {
-                    const ok = await core.render_document(list, renderOptions);
-                    if (ok) return true;
-                    if (core.destroyed) return false;
-                    fallbackToCanvas2d(core.init_error ? core.init_error.message : 'render_document 返回失败');
-                } catch (err) {
-                    fallbackToCanvas2d(err && err.message ? err.message : String(err));
-                }
-            }
-            return renderViaCanvas2d(list);
+            // PERF-PROBE(P1): layer:render_document — 区间覆盖核心调用与 Canvas2D
+            // 回退（_render_document_body 为闭包内独立函数：禁用态透传，零新增分配）
+            return probe_measure_async('layer:render_document', _render_document_body, list, renderOptions);
         },
 
         /**
@@ -630,7 +653,8 @@ export function create_preview_stage(options = {}) {
 
     /** 立即提交一条 stroke（在链尾执行，不重复入链） */
     async function submit_now(items) {
-        const stroke = build_stroke(items);
+        // PERF-PROBE(P1): stage:build_stroke（段表 → stroke；禁用态零开销——透传）
+        const stroke = probe_measure('stage:build_stroke', build_stroke, items);
         lastSubmit = { items: items.slice(), stroke };
         const opts = render_options(view || resolve_view());
         let ok;
@@ -664,7 +688,8 @@ export function create_preview_stage(options = {}) {
         reset_layer();
         layer.resize(view.w, view.h, view.dpr);
         surfaceReady = true;
-        const px = _apply_present_rect();
+        // PERF-PROBE(P1): stage:present_rect（禁用态零开销——透传）
+        const px = probe_measure('stage:present_rect', _apply_present_rect);
         if (strokeKind === 'erase' && historyCount > 0) {
             // 历史一次铺进「呈现盒 + 摊销余量」：后续包络盒增长落在这个更大的
             // 历史矩形内时零重放（旧实现只铺紧凑盒，下一次 1px 增长就整表重建）。
@@ -700,6 +725,16 @@ export function create_preview_stage(options = {}) {
         });
         if (!ok) throw new Error('document 重放失败');
         stats.replays += 1;
+        // PERF-PROBE(P8): 重放成本镜像——erase_replays（stats.replays 的探针镜像，
+        // KPI：稳态 erase 每笔 replays <= 1）+ replay_sections（重放涉及的驻留区段数，
+        // 经核心 document_stats 读取；Canvas2D 回退无核心则只计次数）。
+        if (probe_enabled()) {
+            probe_count('erase_replays');
+            const core = layer.core_renderer;
+            if (core && typeof core.document_stats === 'function') {
+                probe_count('replay_sections', core.document_stats().sections);
+            }
+        }
     }
 
     /**
@@ -712,10 +747,13 @@ export function create_preview_stage(options = {}) {
     async function _submit_batch(list) {
         if (!surfaceReady) {
             strokeKind = list[0] && list[0].type === 'erase' ? 'erase' : 'draw';
-            _track_rect(list);          // 首帧包络盒（应用在第一次渲染之前）
-            await _ensure_surface();
-        } else if (_track_rect(list)) {
-            const px = _apply_present_rect();   // 交换链扩展到新包络盒
+            // PERF-PROBE(P1): stage:track_rect / stage:ensure_surface
+            // （禁用态零开销——probe_measure(_async) 透传）
+            probe_measure('stage:track_rect', _track_rect, list);   // 首帧包络盒（应用在第一次渲染之前）
+            await probe_measure_async('stage:ensure_surface', _ensure_surface);
+        } else if (probe_measure('stage:track_rect', _track_rect, list)) {
+            // PERF-PROBE(P1): stage:present_rect（交换链扩展到新包络盒；禁用态透传）
+            const px = probe_measure('stage:present_rect', _apply_present_rect);
             // px 为 null = 整屏呈现（归一化）；按整幅表面判定覆盖，否则整屏后
             // 每段都会误判「超出历史矩形」而重复重放。
             const need = px || _full_rect();
@@ -723,7 +761,10 @@ export function create_preview_stage(options = {}) {
                 const pad = Math.max(ERASE_HISTORY_PAD_MIN,
                     Math.round(Math.max(need.w, need.h) * ERASE_HISTORY_PAD_RATIO));
                 historyPx = _pad_rect(need, pad);
-                await _replay_erase(historyPx);
+                // PERF-PROBE(P1): stage:replay（禁用态零开销——透传；保留
+                // _replay_erase(historyPx) 字面调用形态——源码契约锁定
+                // 「增长重放到摊销后的历史矩形」）
+                await probe_measure_async('stage:replay', () => _replay_erase(historyPx));
             }
         }
         const ok = await submit_now(list);
@@ -743,17 +784,21 @@ export function create_preview_stage(options = {}) {
         stats.begins += 1;
         chain = chain.then(async () => {
             if (destroyed || unavailable) return false;
-            pendingHistory = Array.isArray(strokes) ? strokes.slice() : [];
-            historyCount = pendingHistory.length;   // 前缀 = 已提交历史（其后为预览段）
-            view = resolve_view();      // 视图整笔冻结（后续提交一律用它）
-            strokeRect = null;
-            strokeKind = null;
-            surfaceReady = false;       // 复位标记：首批提交时 reset_layer()
-            historyPx = null;
-            lastSubmit = null;
-            activeFlag = true;
-            _hide();                    // 首次真正呈现之前画布保持隐藏
-            return true;
+            // PERF-PROBE(P1): stage:begin（状态记录本体；禁用态零开销——
+            // probe_measure_async 透传，语义与原代码一致）
+            return probe_measure_async('stage:begin', async () => {
+                pendingHistory = Array.isArray(strokes) ? strokes.slice() : [];
+                historyCount = pendingHistory.length;   // 前缀 = 已提交历史（其后为预览段）
+                view = resolve_view();      // 视图整笔冻结（后续提交一律用它）
+                strokeRect = null;
+                strokeKind = null;
+                surfaceReady = false;       // 复位标记：首批提交时 reset_layer()
+                historyPx = null;
+                lastSubmit = null;
+                activeFlag = true;
+                _hide();                    // 首次真正呈现之前画布保持隐藏
+                return true;
+            });
         }).catch(() => false);
         return chain;
     }
@@ -773,7 +818,9 @@ export function create_preview_stage(options = {}) {
         chain = chain.then(async () => {
             if (destroyed || unavailable || !activeFlag) return false;
             try {
-                const ok = await _submit_batch(list);
+                // PERF-PROBE(P1): stage:submit（整批提交墙钟：建表面/铺史/包络盒
+                // 处理 + 本段提交；禁用态零开销——透传）
+                const ok = await probe_measure_async('stage:submit', _submit_batch, list);
                 if (ok) stats.submitsOk += 1;
                 return ok;
             } catch (err) {
@@ -796,21 +843,25 @@ export function create_preview_stage(options = {}) {
         const tailItems = Array.isArray(tail) ? tail : [];
         chain = chain.then(async () => {
             if (destroyed || unavailable || !activeFlag) return false;
-            try {
-                if (tailItems.length > 0) await _submit_batch(tailItems);
-            } catch (err) {
-                _log('warn', '[preview-stage] 末段收尾失败：', err);
-                if (!unavailable) deactivate(err && err.message ? err.message : String(err));
-            }
-            activeFlag = false;
-            _hide();
-            // 保留核心与 device（下一笔 begin 复用；离屏内容由 reset 清空后再铺底），
-            // 只复位表面：预览像素不残留，且不逐笔重复编译管线。
-            try { if (layer) layer.reset(); } catch { /* 设备可能已失效 */ }
-            pendingHistory = [];
-            historyCount = 0;
-            historyPx = null;
-            return true;
+            // PERF-PROBE(P1): stage:end（末段收尾 + 表面复位；禁用态零开销——透传。
+            // 嵌套：末段收尾内部含 stage:submit，消费方按名取值勿跨层求和）
+            return probe_measure_async('stage:end', async () => {
+                try {
+                    if (tailItems.length > 0) await _submit_batch(tailItems);
+                } catch (err) {
+                    _log('warn', '[preview-stage] 末段收尾失败：', err);
+                    if (!unavailable) deactivate(err && err.message ? err.message : String(err));
+                }
+                activeFlag = false;
+                _hide();
+                // 保留核心与 device（下一笔 begin 复用；离屏内容由 reset 清空后再铺底），
+                // 只复位表面：预览像素不残留，且不逐笔重复编译管线。
+                try { if (layer) layer.reset(); } catch { /* 设备可能已失效 */ }
+                pendingHistory = [];
+                historyCount = 0;
+                historyPx = null;
+                return true;
+            });
         }).catch(() => false);
         return chain;
     }
@@ -839,6 +890,41 @@ export function create_preview_stage(options = {}) {
         return !!gpu;
     }
 
+    /**
+     * 预热：急切建立表面（画布入容器 + 创建批注层）并完成核心初始化
+     * （requestAdapter/requestDevice/管线编译），**不渲染、不呈现、不开始笔画
+     * 会话**（画布保持隐藏的初始态）。
+     * 目的：进入对照模式时把 GPU 冷启动成本从「第一笔」关键路径搬到进入对照的
+     * 空档——窗格首笔实测 begin.wall 冷 600-1300ms vs 热 <50ms（见
+     * wgpu-integration.prewarm 注释与 bench/4k-baseline.md），预览层与窗格调度器
+     * 表面是两处独立的冷初始化，本预热消掉预览层这一处。
+     * 预热好的 layer 由首笔 _ensure_surface → reset_layer() 复用（layer.reset()
+     * 命中：保留 device / 已编译管线 / 缓冲容量）。
+     * 失败：丢弃预热层并返回 false，**不置 unavailable**（瞬时失败不 sticky，
+     * 首笔走既有惰性路径），不触发 onInactive 回退钩子。
+     * @returns {Promise<boolean>} true=WebGPU 核心已就绪
+     */
+    async function prewarm() {
+        if (destroyed || unavailable) return false;
+        if (!is_available()) return false;   // 配置非 webgpu / 无 navigator.gpu：零副作用
+        try {
+            ensure_canvas();
+            if (!layer) reset_layer();
+            if (!layer) return false;
+            const ok = await layer.when_ready();
+            if (ok && layer.active_backend === 'webgpu') return true;
+            // init 失败（layer 内部已回退 Canvas2D）：丢弃预热层，首笔按既有惰性
+            // 路径重建——预热不留下半初始化状态
+            try { layer.destroy(); } catch { /* 设备可能已失效 */ }
+            layer = null;
+            return false;
+        } catch {
+            try { if (layer) layer.destroy(); } catch { /* 设备可能已失效 */ }
+            layer = null;
+            return false;
+        }
+    }
+
     return {
         backend: 'preview-stage',
         /** 无副作用探测（不创建资源） */
@@ -865,5 +951,7 @@ export function create_preview_stage(options = {}) {
         submit_segments,
         end,
         destroy,
+        /** 预热（进入对照时调用；不渲染不呈现，失败不 sticky——见 prewarm 注释） */
+        prewarm,
     };
 }

@@ -40,6 +40,7 @@ import {
     probe_gpu_pass_stamp,
     probe_mark,
     probe_measure,
+    probe_measure_async,
 } from './wgpu-perf-probe.js';
 
 // WebGPU 常量在浏览器是全局对象；Node（测试桩）取字面量回退，数值与规范一致
@@ -328,6 +329,10 @@ export function create_wgpu_renderer(canvas, options = {}) {
         width: 0,
         height: 0,
         dpr: 1,
+        // 纹理尺寸上限（maxTextureDimension2D，init 从 device/adapter 学到）：
+        // 0 = 未知 → 不钳制（行为与旧版逐字一致）。表面物理尺寸 = 逻辑尺寸 × dpr，
+        // 超过上限会触发 WebGPU 校验错误（异步上报、不抛 JS 异常 → 静默失败）。
+        maxTexDim: 0,
         uniform: null,
         uniformData: new Float32Array(8),
         buffers: new Map(),
@@ -379,25 +384,78 @@ export function create_wgpu_renderer(canvas, options = {}) {
         },
     };
 
+    /** 有限正数 → 原样；否则 → 0（0 = 上限未知） */
+    function _finite_positive(v) {
+        return (Number.isFinite(v) && v > 0) ? v : 0;
+    }
+
+    /**
+     * 纹理上限对生效 dpr 的单点钳制（原地改写 state.dpr）：
+     * 表面物理尺寸 = 逻辑尺寸 × dpr，按较长边钳制使两边都不超过 maxTexDim。
+     * maxTexDim = 0（未知）或逻辑尺寸尚未设置 → 不钳制（行为与旧版逐字一致）。
+     * 幂等：clamp(clamp(x)) = clamp(x)，调用方可无条件重复调用。
+     * @returns {boolean} dpr 是否被修改（调用方据此同步交换链尺寸）
+     */
+    function _clamp_dpr() {
+        if (!(state.maxTexDim > 0)) return false;
+        const longest = Math.max(state.width || 0, state.height || 0);
+        if (!(longest > 0)) return false;
+        const eff = Math.min(state.dpr, state.maxTexDim / longest);
+        if (eff === state.dpr) return false;
+        state.dpr = eff;
+        return true;
+    }
+
     /** 惰性初始化（requestAdapter / requestDevice 均为异步，失败可重试） */
     async function init() {
         if (state.destroyed) return false;
         if (state.device) return true;
         if (state.initPromise) return state.initPromise;
         state.initPromise = (async () => {
-            const adapter = await state.gpu.requestAdapter({ powerPreference: 'high-performance' });
+            // PERF-PROBE(P4): prewarm:adapter — 适配器请求。预热与惰性初始化共用
+            // （同一成本、两处受益）：设备初始化第一段，真机 ~1-10ms 量级
+            // （tests/canvas/wgpu/bench/4k-baseline.md）。禁用态透传（零开销）。
+            const adapter = await probe_measure_async('prewarm:adapter',
+                () => state.gpu.requestAdapter({ powerPreference: 'high-performance' }));
             if (!adapter) throw new Error('requestAdapter 返回空（无 WebGPU 适配器）');
-            const device = await adapter.requestDevice();
+            // 纹理上限：适配器可能支持高于设备默认值（maxTextureDimension2D 默认 8192，
+            // 许多桌面 GPU 为 16384）。不显式传 requiredLimits 时设备只拿默认值，
+            // 超限表面（逻辑尺寸 × dpr）即触发 WebGPU 校验错误——该类错误异步上报、
+            // 不抛 JS 异常，submit 仅报 Invalid CommandBuffer（静默失败，笔画全丢）。
+            const adapterMaxTex = _finite_positive(adapter.limits && adapter.limits.maxTextureDimension2D);
+            // PERF-PROBE(P4): prewarm:device — 设备请求。区间含上方 requiredLimits
+            // 决策（maxTextureDimension2D 学习逻辑在内）；预热与惰性初始化共用。
+            const device = await probe_measure_async('prewarm:device', () => (adapterMaxTex > 0
+                ? adapter.requestDevice({ requiredLimits: { maxTextureDimension2D: adapterMaxTex } })
+                : adapter.requestDevice()));
             if (state.destroyed) {
                 device.destroy?.();
                 throw new Error('渲染器已销毁');
+            }
+            // 学到的上限：device 优先（实际授予值），adapter 兜底；0 = 未知 → 不钳制
+            state.maxTexDim = _finite_positive(device.limits && device.limits.maxTextureDimension2D)
+                || adapterMaxTex;
+            // resize 可能先于 init 执行（当时上限未知、未钳制）：学到上限后无条件
+            // 再钳一次（幂等）。必须在 getContext/configure 之前完成——交换链尺寸由
+            // 表面尺寸推导（set_present_rect → canvas.width/height），钳制后自然在限内。
+            if (_clamp_dpr()) set_present_rect(state.presentRect);
+            // 诊断：未捕获 GPU 错误（校验错误等）由浏览器异步上报、不抛 JS 异常——
+            // 不监听则此类失败完全静默（纹理超限事故的直接成因）。fake device 无
+            // addEventListener，须守卫。
+            if (typeof device.addEventListener === 'function') {
+                device.addEventListener('uncapturederror', (e) => {
+                    console.warn('[wgpu-renderer] GPU uncapturederror:', e?.error?.message || e);
+                });
             }
             const context = state.canvas.getContext('webgpu');
             if (!context) throw new Error('canvas.getContext("webgpu") 失败');
             context.configure({ device, format: state.format, alphaMode: 'premultiplied' });
             state.device = device;
             state.context = context;
-            state.pipelines = _get_pipelines(device, state.format);
+            // PERF-PROBE(P4): prewarm:pipelines — 管线组获取。缓存未命中 = WGSL 编译 ×3
+            // （真机大头之一；PIPELINE_CACHE 按 device 键控，新设备必然 miss）。
+            // 预热与惰性初始化共用。禁用态透传（probe_measure_async 直接返回调用结果）。
+            state.pipelines = await probe_measure_async('prewarm:pipelines', _get_pipelines, device, state.format);
             state.uniform = device.createBuffer({
                 size: 32,
                 usage: GPU_BUFFER_USAGE.UNIFORM | GPU_BUFFER_USAGE.COPY_DST,
@@ -590,6 +648,9 @@ export function create_wgpu_renderer(canvas, options = {}) {
             for (const key of ['position', 'normal', 'width', 'side', 'color', 'index']) {
                 r.gpu[key].buffer.destroy?.();
             }
+            // PERF-PROBE(P7)：驻留 GPU 缓冲容量不足 → 销毁重建（整表重传）。
+            // 稳态书写（append 流）应为 0 增长；非 0 即缓冲容量仍在爬升。
+            if (probe_enabled()) probe_count('resident_gpu_recreates');
         }
         const mk = (name, size, usage) => ({
             buffer: dev.createBuffer({ size, usage, label: `wgpu-annotation-resident-${name}` }),
@@ -749,13 +810,32 @@ export function create_wgpu_renderer(canvas, options = {}) {
             _resident_truncate_to(lcp);
             return 'rebuild';
         }
-        if (lcp === next.length - 1 && next.length === prev.length) {
-            // 尾笔原地改写（进行中的一笔，例如对照窗格的 preview 笔）：只丢旧尾、重镶嵌
-            // 新尾；前缀几何全部复用（旧尾像素无法撤销 -> 仍需清空重绘）。
+        if (lcp === next.length - 1) {
+            // 尾笔改写 /「尾部包含」（O1 后缀重建）：
+            //  - 尾笔改写：进行中的一笔（例如对照窗格的 preview 笔）原地增长——等长、仅尾笔不同；
+            //  - 尾部包含（O1 新增覆盖）：erase 预览稳态下 prev 尾部多出 N 条预览段
+            //    （首笔期间每段都作为独立 stroke 追加进快照），next 的尾笔是把这些预览段
+            //    合并成的 committed 完整笔画——前缀逐元素一致、prev 尾段被 next 尾笔「包含」。
+            // 两种情形都只丢旧尾、重镶嵌新尾；前缀几何全部复用（旧尾像素无法撤销 ->
+            // 仍需清空重绘）。truncate 后快照与 next 逐元素一致，后续 sync 必为 none/append。
+            // 安全性：执行到本分支必有 lcp < prev.length（否则已在 append 分支返回）且
+            // lcp === next.length - 1，故 prev.length >= next.length 恒成立——放宽只是把
+            // 「等长尾笔改写」推广到「prev 尾部多出 N 条预览段」；真「中段改写」
+            // （lcp <= next.length-2）不满足条件，仍走 _resident_rebuild，语义不变。
+            // 语义边界：两次 render_document 之间几何 opts 变化（penWidth/eraserSize/
+            // penEffectMode）时，前缀不随新 opts 重镶嵌——append/尾笔改写分支同样不追踪
+            // opts（_stroke_signature 不含 opts，驻留管线既有契约）；预览场景 opts 整笔
+            // 冻结、主路径 geometry_options 每调用同源，实际无差异。
+            // PERF-PROBE(P7)：后缀复用命中（O1 后 erase 稳态每笔 +1、rebuilds 不再增长）
+            if (probe_enabled()) probe_count('resident_suffix_reuses');
             _resident_truncate_to(lcp);
             _append_stroke_resident(next[lcp], opts);
             return 'rebuild';
         }
+        // 兜底：真「中段改写」（前缀只匹配到中间）→ 整表重建（重镶嵌 + 上传水位归零）。
+        // PERF-PROBE(P7)：整表重建次数（稳态书写 append 流应为 0 增长；corpus
+        // redundant_upload_ratio p95 放大即来自此路径的整表重传）
+        if (probe_enabled()) probe_count('resident_rebuilds');
         _resident_rebuild(next, opts);
         return 'rebuild';
     }
@@ -989,8 +1069,14 @@ export function create_wgpu_renderer(canvas, options = {}) {
         const pw = next ? next.w : sw;
         const ph = next ? next.h : sh;
         if (state.canvas) {
-            if (state.canvas.width !== pw) state.canvas.width = pw;
-            if (state.canvas.height !== ph) state.canvas.height = ph;
+            const w0 = state.canvas.width, h0 = state.canvas.height;
+            if (w0 !== pw) state.canvas.width = pw;
+            if (h0 !== ph) state.canvas.height = ph;
+            // PERF-PROBE(P5)：交换链尺寸实际变更（ResizeBuffers 频率）。D3D12 的
+            // ResizeBuffers 需等在途 Present，是 UI 卡顿/阻塞高风险点（见预览 stage
+            // DRAW_GROWTH_QUANTUM 注释）。KPI：稳态一笔 resize 次数 <= 包络盒跨越的
+            // 量化格数；begin 不得引入 resize。
+            if ((w0 !== pw || h0 !== ph) && probe_enabled()) probe_count('swapchain_resizes');
         }
         state.presentW = pw;
         state.presentH = ph;
@@ -1209,12 +1295,15 @@ export function create_wgpu_renderer(canvas, options = {}) {
         const encoder = state.device.createCommandEncoder({ label: 'wgpu-annotation-document' });
         if (probe_enabled()) probe_count('encoder_creations');
 
-        // 脏矩形 → 物理像素裁剪（仅增量帧；整表重绘或面积过大不裁剪）
+        // 脏矩形 → 物理像素裁剪（仅增量帧；整表重绘或面积过大不裁剪）。
+        // 注意：脏矩形是画布（离屏表面）坐标 → 物理像素，夹取必须用**表面**尺寸
+        // （上方 pw/ph = surfacePixelSize），不得用交换链尺寸（canvas.width/height）：
+        // 预览 stage 的交换链 = 笔画包络盒（set_present_rect 缩小），用它会把增量
+        // 裁剪错夹到包络盒 → 超出盒的新增像素画不进离屏表面（盒扩展呈现后露白）。
+        // 主窗口两值恒等，行为逐字不变。
         let scissor = null;
         if (!needsFull && dirty && !dirty.empty) {
             const dpr = state.dpr || 1;
-            const pw = Math.max(1, state.canvas.width || 1);
-            const ph = Math.max(1, state.canvas.height || 1);
             const x0 = Math.max(0, Math.floor(dirty.minX * dpr) - 1);
             const y0 = Math.max(0, Math.floor(dirty.minY * dpr) - 1);
             const x1 = Math.min(pw, Math.ceil(dirty.maxX * dpr) + 1);
@@ -1226,8 +1315,8 @@ export function create_wgpu_renderer(canvas, options = {}) {
         }
 
         // 显式裁剪（renderOptions.scissor，物理像素，相对离屏表面）：整表帧也生效
-        // （预览层「历史只铺到笔画包络盒」）。越界夹取到表面范围；退化则忽略。
-        // 显式约束优先于上面的脏矩形优化：两者作用于同一 pass 的同一个 scissor。
+        // （预览层「历史只铺到笔画包络盒」）。越界夹取到表面范围（pw/ph，同上）；
+        // 退化则忽略。显式约束优先于上面的脏矩形优化：两者作用于同一 pass 的同一个 scissor。
         const explicitScissor = clamp_scissor(renderOptions.scissor, pw, ph);
         if (explicitScissor) scissor = explicitScissor;
 
@@ -1567,10 +1656,17 @@ export function create_wgpu_renderer(canvas, options = {}) {
         const nw = Number.isFinite(w) ? w : 0;
         const nh = Number.isFinite(h) ? h : 0;
         const nd = Number.isFinite(dpr) && dpr > 0 ? dpr : 1;
-        const changed = state.width !== nw || state.height !== nh || state.dpr !== nd;
+        const prevW = state.width;
+        const prevH = state.height;
+        const prevDpr = state.dpr;
         state.width = nw;
         state.height = nh;
         state.dpr = nd;
+        // 纹理上限的单点钳制（唯一入口）：writeUniforms 的 dpr / scissor /
+        // set_present_rect / surfacePixelSize 全读 state.dpr → 全链一致。
+        // maxTexDim = 0（未知）时不钳制——行为与旧版逐字一致。
+        _clamp_dpr();
+        const changed = prevW !== nw || prevH !== nh || state.dpr !== prevDpr;
         // 交换链尺寸 = 呈现子矩形（按新表面尺寸重新夹取）或整屏；
         // 离屏表面始终是逻辑尺寸 × dpr（surfacePixelSize）。
         // 尺寸未变时**不动交换链**：预览每笔 begin 都会 resize，旧实现按上一笔的

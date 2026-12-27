@@ -10,6 +10,9 @@
  *  - render_all：把笔画表按「连续同类型」切分为 run，按原始顺序逐 run 提交
  *    （draw run 走预乘 source-over 管线，erase run 走 destination-out 等价 blend），
  *    修复第一阶段「按类型分组会打乱 draw/erase 交错顺序」的已知限制；
+ *  - prewarm：启动预热（init.js 启动流程调用）——急切建表面并完成设备初始化
+ *    （requestAdapter/requestDevice/管线编译），首笔批注零初始化开销；
+ *    失败不置 failed、不触发回退（详见 prewarm 注释）；
  *  - 任何异常 → console.warn + 自动回退 Canvas2D（本层置 failed 并销毁画布，
  *    调用方 render_all 返回 false 后继续走原有瓦片路径），不中断用户操作。
  *
@@ -36,14 +39,17 @@
  */
 
 import { create_wgpu_renderer } from './wgpu-renderer.js';
-// PERF-PROBE（wgpu-perf-probe.js，默认关闭）：接入层决策/调度的采集点，
-// 全部受 probe_enabled() 守卫，禁用态零行为变化（守卫块为纯插入行）。
+// PERF-PROBE（wgpu-perf-probe.js，默认关闭）：接入层决策/调度/归因的采集点
+// （P2 = render_all 的 integration:render_document 归因 + integration:stats 标记；
+// P4 = prewarm:total / prewarm:surface 预热 KPI），全部受 probe_enabled() 守卫或
+// probe_measure_async 禁用态透传，禁用态零行为变化（守卫块为纯插入行）。
 import {
     probe_count,
     probe_enabled,
     probe_frame_begin,
     probe_frame_end,
     probe_mark,
+    probe_measure_async,
 } from './wgpu-perf-probe.js';
 
 /** 批注画布 className（style 由本模块内联设置，避免新增 CSS 规则影响现有样式表） */
@@ -128,6 +134,11 @@ export function calc_annotation_dpr(scale, cfg = {}) {
  * @param {() => Object} [options.getConfig] - 读 DRAW_CONFIG
  * @param {() => Object} [options.getState] - 读全局 state（scale 等）
  * @param {() => Array<Object>} [options.getStrokes] - 读当前笔画历史（sync_view 用）
+ * @param {(reason: string) => void} [options.onRuntimeFailure] - 运行期失败通知（仅一次）：
+ *        render_all 的 catch 是失败的唯一汇聚点——render_strokes 同步失败与 sync_view
+ *        fire-and-forget 的异步失败都经此处。failed 置位后以 failReason 调用；上层
+ *        （webgpu-backend）据此立即触发 sticky 回退与 Canvas2D 补绘，而非等下一次
+ *        渲染入口。钩子抛错不反噬（回退流程优先）。
  * @returns {Object} 接入层句柄
  */
 export function create_wgpu_integration(options = {}) {
@@ -136,6 +147,7 @@ export function create_wgpu_integration(options = {}) {
         getConfig = () => ({}),
         getState = () => ({}),
         getStrokes = null,
+        onRuntimeFailure = null,
     } = options;
 
     let canvas = null;      // 全幅 WebGPU 画布（lazy 创建）
@@ -190,6 +202,8 @@ export function create_wgpu_integration(options = {}) {
             renderer = create_wgpu_renderer(canvas);
         }
         if (!renderer) throw new Error('WebGPU 渲染器创建失败');
+        // 空历史分支（render_all 空表）只隐藏不销毁：非空渲染到来时恢复可见。
+        if (canvas.style.visibility === 'hidden') canvas.style.visibility = '';
         if (applied.w !== w || applied.h !== h || applied.dpr !== dpr) {
             renderer.resize(w, h, dpr);
             canvas.style.width = w + 'px';
@@ -277,8 +291,17 @@ export function create_wgpu_integration(options = {}) {
             probe_count('render_all_calls');
         }
         if (runs.length === 0) {
-            // 空历史（清空 / 撤销到底）：销毁表面，下次渲染自动重建，不残留上一帧
-            teardown();
+            // 空历史（清空 / 撤销到底）：隐藏表面但保留渲染器（设备 / 已编译管线
+            // 保持热），不 teardown。旧实现在此销毁渲染器：启动期摄像头初始化的
+            // render_all([]) 会把 prewarm 刚建好的表面拆掉，下一笔（含对照窗格首笔）
+            // 重新支付 requestAdapter/requestDevice + 管线编译的全量冷启动
+            // （真机 begin.wall 600-1300ms，见 prewarm 注释与 bench/4k-baseline.md）。
+            // reset_surface：清空离屏像素并标记 fresh → 下次 render_document 必
+            // needsFull（clear + 全区段重绘），不残留上一份文档的像素；驻留快照
+            // 保留（同一笔画表回来仍可命中增量路径）。完整 teardown 仅 destroy()
+            // 与失败回退路径使用（见文件下方 teardown()）。
+            if (renderer) { try { renderer.reset_surface(); } catch { /* 表面可能已失效 */ } }
+            if (canvas) canvas.style.visibility = 'hidden';
             lastStats = Object.assign(_zero_stats(), { lastFrameMs: _elapsed(t0) });
             if (probe_enabled()) { probe_count('render_all_empty'); probe_frame_end(); }
             return true;
@@ -295,9 +318,17 @@ export function create_wgpu_integration(options = {}) {
             stats.runs = runs.length;
             stats.strokes = list.length;
             if (probe_enabled()) { probe_count('runs', runs.length); probe_count('strokes', list.length); }
+            // PERF-PROBE(P2): integration:stats — 接入层自身记账段（stats 装配 →
+            // 渲染核心开帧前的同步前奏；本决策帧由 render_document 内部的
+            // probe_frame_begin 封存，该相位落在决策帧里）。
+            if (probe_enabled()) probe_mark('integration:stats');
             // 驻留式文档渲染：一次提交覆盖整份历史（内部按快照 LCP 只镶嵌/上传增量，
             // 并对画布外笔画做绘制期剔除；draw/erase 交错顺序由区间类型切换保持）。
-            const ok = await r.render_document(list, opts);
+            // PERF-PROBE(P2): integration:render_document — 接入层归因相位，包裹核心
+            // 调用（await 语义与返回值不变；禁用态 probe_measure_async 透传）。
+            // 相位嵌套：integration:render_document ⊇ 核心帧（resident_sync ⊇
+            // geometry_build）——消费方按名取值，勿跨层求和。
+            const ok = await probe_measure_async('integration:render_document', (l, o) => r.render_document(l, o), list, opts);
             if (probe_enabled()) probe_count('render_calls');
             if (!ok) {
                 // 带上底层原因（设备请求失败 / 已销毁），否则回退日志只有「渲染失败」无从定位
@@ -321,6 +352,12 @@ export function create_wgpu_integration(options = {}) {
             failReason = err && err.message ? err.message : String(err);
             teardown();
             lastStats = Object.assign(_zero_stats(), { lastFrameMs: _elapsed(t0) });
+            // 运行期失败通知（唯一汇聚点）：render_strokes 同步失败与 sync_view
+            // fire-and-forget 的异步失败都经此处。failed 已置位、render_all 不会再
+            // 进入 catch → 天然只调用一次。钩子异常不反噬（回退流程优先）。
+            if (typeof onRuntimeFailure === 'function') {
+                try { onRuntimeFailure(failReason); } catch { /* 钩子异常不反噬 */ }
+            }
             return false;
         }
     }
@@ -357,6 +394,58 @@ export function create_wgpu_integration(options = {}) {
         teardown();
     }
 
+    /**
+     * 启动预热：急切创建表面并完成 GPU 设备初始化（requestAdapter/requestDevice/
+     * 管线编译），使首笔批注不再支付初始化开销。不渲染任何内容（表面全透明，
+     * pointer-events:none、层语义与首笔渲染后一致，对画面零副作用）。
+     * 失败 → teardown + 返回 false，**不置 failed、不调 onRuntimeFailure**：
+     * 瞬时失败（适配器抖动等）不应触发 sticky 回退；若设备确实创建不出来，
+     * 首笔的 render_all 会走正常失败路径（catch → onRuntimeFailure → 调度器回退）。
+     * 空历史边界：预热建好表面后，若空历史触发 render_all（如清空/撤销到底）
+     * 只隐藏表面（reset_surface 标记离屏 fresh），设备 / 管线保持热——下一笔
+     * 直接复用，不再重付初始化（完整 teardown 仅 destroy() / 失败回退路径）。
+     *
+     * PERF-PROBE(P4) KPI 相位：prewarm:total（全链）⊇ prewarm:surface
+     * （ensure_surface：DOM 画布创建 + 渲染器构造 + resize）+ renderer.init() 的
+     * prewarm:adapter / prewarm:device / prewarm:pipelines（见 wgpu-renderer.js ::
+     * init；预热与惰性初始化共用）。KPI 预期量级见 tests/canvas/wgpu/bench/
+     * 4k-baseline.md（Intel UHD 630/Dawn/D3D12）：adapter ~1-10ms、device ~5-50ms、
+     * pipelines 真机大头之一；首笔收益 = 预热前 begin.wall 600-1300ms → 预热后
+     * <50ms（GPU 工作量搬家不消失，begin.gpu 不变）。
+     * 规格中的 prewarm:texture / prewarm:history / prewarm:first_present 三相位
+     * **当前预热范围不产生**：离屏纹理首渲染才建、预热不铺历史——不硬造采集点；
+     * 历史铺底成本由首笔 render_document 的 integration:render_document 相位观测
+     * （O1 后稳态首笔已 ~3ms，铺底仅 teardown 重建/大数据源切换场景）。
+     * @returns {Promise<boolean>} true=设备已就绪
+     */
+    async function prewarm() {
+        if (destroyed || failed || !is_enabled()) return false;
+        // PERF-PROBE(P4): prewarm:total — 预热全链（resolve_view + ensure_surface +
+        // renderer.init）。禁用态 probe_measure_async 首行短路透传：返回值/失败
+        // 路径与旧版逐字一致（守卫留在包裹之外，早退不产生空帧记录）。
+        return probe_measure_async('prewarm:total', _prewarm_body);
+    }
+
+    /**
+     * 预热本体：抽出为独立函数供 prewarm:total 用 probe_measure_async 包裹
+     * （与 P1 的 _render_document_body 同法：禁用态透传调用，零新增分配）。
+     */
+    async function _prewarm_body() {
+        try {
+            const v = resolve_view({});
+            // PERF-PROBE(P4): prewarm:surface — DOM 画布创建 + 渲染器构造 + resize
+            // 的成本（ensure_surface 全链；禁用态透传，同步调用返回渲染器）。
+            const r = await probe_measure_async('prewarm:surface', () => ensure_surface(v.w, v.h, v.dpr));
+            const ok = await r.init();
+            if (!ok) throw new Error((r.init_error && (r.init_error.message || r.init_error)) || 'WebGPU 渲染器 init 失败');
+            return true;
+        } catch (err) {
+            console.warn('[wgpu-integration] GPU 预热失败（首笔渲染时重试）：', err);
+            teardown();
+            return false;
+        }
+    }
+
     const api = {
         get enabled() { return is_enabled(); },
         get available() { return is_enabled() && !failed; },
@@ -373,6 +462,7 @@ export function create_wgpu_integration(options = {}) {
         },
         render_all,
         sync_view,
+        prewarm,
         destroy,
     };
     return api;

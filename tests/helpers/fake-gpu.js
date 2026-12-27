@@ -10,6 +10,12 @@
  *   const bad = createFakeGpu({ failDevice: true });    // requestDevice 拒绝
  *   installNavigator({ gpu: fake.gpu });                // 注入全局 navigator
  *   const canvas = createFakeAnnotationCanvas('webgpu');
+ *
+ * 可选 options（向后兼容扩展，缺省时行为逐字不变）：
+ *   adapterLimits / deviceLimits —— limits 桩（如 { maxTextureDimension2D: 16384 }），
+ *   分别注入 adapter.limits / device.limits；缺省均为 {}（上限未知）。
+ *   fake.lastRequestDeviceDesc —— 最近一次 requestDevice 的实参（无实参 = null），
+ *   供 requiredLimits 断言。
  */
 
 /** 记录型 GPUDevice 替身 */
@@ -19,7 +25,7 @@ function createFakeDevice(log, options = {}) {
     return {
         label: 'fake-device',
         features: new Set(),
-        limits: {},
+        limits: { ...(options.deviceLimits || {}) },
         buffers,
         textures,
         queue: {
@@ -126,16 +132,20 @@ function createFakeDevice(log, options = {}) {
  * @param {Object} [options]
  * @param {boolean} [options.failDevice] - requestDevice 拒绝（用于回退测试）
  * @param {boolean} [options.noAdapter] - requestAdapter 返回 null
+ * @param {Object} [options.adapterLimits] - adapter.limits 桩（如 { maxTextureDimension2D: 16384 }）；缺省 {}
+ * @param {Object} [options.deviceLimits] - device.limits 桩；缺省 {}
  */
 export function createFakeGpu(options = {}) {
     const log = [];
-    const device = createFakeDevice(log);
+    const device = createFakeDevice(log, options);
+    let lastRequestDeviceDesc = null;   // 最近一次 requestDevice 的实参（无实参 = null）
     const adapter = {
         features: new Set(),
-        limits: {},
+        limits: { ...(options.adapterLimits || {}) },
         isFallbackAdapter: false,
-        requestDevice: async () => {
+        requestDevice: async (desc) => {
             if (options.failDevice) throw new Error('fake: requestDevice 失败');
+            lastRequestDeviceDesc = desc ?? null;
             return device;
         },
     };
@@ -143,7 +153,10 @@ export function createFakeGpu(options = {}) {
         requestAdapter: async () => (options.noAdapter ? null : adapter),
         getPreferredCanvasFormat: () => 'bgra8unorm',
     };
-    return { gpu, adapter, device, log };
+    return {
+        gpu, adapter, device, log,
+        get lastRequestDeviceDesc() { return lastRequestDeviceDesc; },
+    };
 }
 
 /** 记录型 WebGPU canvas context 替身 */

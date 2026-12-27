@@ -396,6 +396,22 @@ async function main_init_all() {
         canvas_init_all();
         console.log(`[init] canvas_init_all done in ${(performance.now() - t_canvas).toFixed(0)}ms`);
 
+        // WebGPU 批注后端纳入启动加载（默认后端即 webgpu）：预热 GPU 设备与管线，
+        // 首笔批注不再支付模块加载 / requestDevice / 着色器编译开销。
+        // 开关关闭 / 无 navigator.gpu / 预热失败 → 不阻塞启动（首笔由调度器正常决策/回退）。
+        if (DRAW_CONFIG.annotationBackend === 'webgpu' && typeof navigator !== 'undefined' && !!navigator.gpu) {
+            app_emit_splash_progress(2, '正在初始化 GPU 批注后端...');
+            const t_wgpu = performance.now();
+            try {
+                const took = await window.main_wgpu_init();
+                if (took) await window.main_wgpu_prewarm();
+                console.log(`[init] wgpu prewarm done in ${(performance.now() - t_wgpu).toFixed(0)}ms (webgpu=${took})`);
+            } catch (e) {
+                // 预热失败不阻塞启动：首笔渲染时调度器会重新决策/回退
+                console.warn('[init] wgpu prewarm failed (will retry on first stroke):', e);
+            }
+        }
+
         // 黑板模块按需加载：首次点击 #btnBlackboard 时才 import + init（blackboard.js 的
         // init() 自行完成 _setup_events 绑定），启动路径不再求值 ~150KB 黑板代码
         app_emit_splash_progress(2, '正在加载历史记录...');

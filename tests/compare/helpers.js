@@ -101,6 +101,7 @@ export function createRecordingSchedulerFactory() {
             syncCalls: [],
             exportCalls: [],
             init: async () => { inst.initialized = true; calls.push(['init']); return false; },
+            prewarm: async () => { inst.prewarmCalls = (inst.prewarmCalls || 0) + 1; calls.push(['prewarm']); return true; },
             render_strokes: async (strokes, view) => {
                 inst.renderCalls.push({ strokes, view });
                 calls.push(['render_strokes', strokes ? strokes.length : 0]);
@@ -137,6 +138,7 @@ export function createRecordingPreviewFactory() {
             begin: async (strokes) => { inst.beginCalls.push(strokes); return true; },
             submit_segments: async (items) => { inst.submitCalls.push(items); return true; },
             end: async (tail) => { inst.endCalls += 1; inst.lastTail = tail; return true; },
+            prewarm: async () => { inst.prewarmCalls = (inst.prewarmCalls || 0) + 1; return true; },
             destroy: () => { inst.destroyed = true; },
             get active() { return true; },
             get stats() { return { begins: inst.beginCalls.length, submits: inst.submitCalls.length }; },

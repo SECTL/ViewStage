@@ -167,6 +167,10 @@ export class CameraManager {
             state.strokeHistory = [];
             this.d.historyDeleteAll();
             this.d.resetSourceId();
+            // WGPU 常驻画布：deleteDrawCanvas 对 GPU 表面无效，须经全量渲染入口
+            // 以空历史隐藏表面（保留设备/管线热态；无表面时零开销 no-op）；
+            // 未注入该依赖时跳过
+            if (typeof this.d.renderAllStrokes === 'function') await this.d.renderAllStrokes();
         }
         if (dom.btnLight) dom.btnLight.style.display = 'none';
         console.log('摄像头已关闭');

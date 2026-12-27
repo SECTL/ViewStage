@@ -1125,6 +1125,43 @@ body {
     color: var(--color-on-primary);
 }
 
+/* ---- 侧边栏图片拖拽 → 窗格（Pointer Events 自绘拖拽，见 compare-drag.js） ---- */
+
+/* 落点窗格遮罩：拖拽悬停时覆盖整个窗格的半透明品牌色遮罩 + 内描边。
+   注意：窗格自身 background 会被 wrapper（absolute + 自带底色）盖住，outline 同样
+   会被窗格内容遮挡，因此用高层级 ::after 覆盖层做遮罩（z-index 6 > hint 的 5）；
+   pointer-events:none 不影响落点判定与 drop。类名由 compare-drag.js 切换。 */
+.compare-pane-drop-target::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    z-index: 6;
+    pointer-events: none;
+    background-color: rgba(59, 130, 246, 0.16);
+    box-shadow: inset 0 0 0 2px var(--color-brand-accent, #3b82f6);
+}
+
+/* 拖影：fixed 跟随指针（transform 由 JS 实时写入），层级高于侧边栏（z-index 100） */
+.compare-drag-ghost {
+    position: fixed;
+    left: 0;
+    top: 0;
+    pointer-events: none;
+    z-index: 10001;
+    opacity: 0.85;
+    border-radius: var(--rounded-md);
+    box-shadow: var(--shadow-md);
+    overflow: hidden;
+}
+
+.compare-drag-ghost img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+    -webkit-user-drag: none;
+}
+
 /* ===== 小黑板面板 — 已移至 blackboard.css ===== */
 
 /* 翻页器指示器 */

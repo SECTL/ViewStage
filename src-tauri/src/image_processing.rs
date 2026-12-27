@@ -71,6 +71,100 @@ pub fn image_fetch_base64_data(image_data: &str) -> Result<Vec<u8>, String> {
         .map_err(|e| format!("Failed to decode base64: {}", e))
 }
 
+/// 按魔数字节检测图片 MIME（识别失败时按扩展名回退）
+///
+/// # 参数
+/// * `bytes` — 文件原始字节
+/// * `path` — 文件路径（扩展名回退用，可缺省）
+///
+/// # 返回值
+/// * MIME 字符串（如 "image/png"）；魔数与扩展名都无法识别时默认 "image/jpeg"
+pub fn image_detect_mime(bytes: &[u8], path: Option<&std::path::Path>) -> &'static str {
+    // 魔数优先（改过扩展名的文件也能正确归类）
+    if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        return "image/jpeg";
+    }
+    if bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]) {
+        return "image/png";
+    }
+    if bytes.starts_with(b"GIF8") {
+        return "image/gif";
+    }
+    if bytes.starts_with(b"BM") {
+        return "image/bmp";
+    }
+    if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        return "image/webp";
+    }
+    if bytes.starts_with(b"II*\0") || bytes.starts_with(b"MM\0*") {
+        return "image/tiff";
+    }
+    // 扩展名回退
+    let ext = path
+        .and_then(|p| p.extension())
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default();
+    match ext.as_str() {
+        "jpg" | "jpeg" => "image/jpeg",
+        "png" => "image/png",
+        "gif" => "image/gif",
+        "bmp" => "image/bmp",
+        "webp" => "image/webp",
+        "tif" | "tiff" => "image/tiff",
+        _ => "image/jpeg",
+    }
+}
+
+/// 读取图片文件并编码为 data URL（原生文件对话框导入路径用）
+///
+/// 背景：部分 WebView2 版本对 `input[type=file].click()` 静默抑制（前端日志正常
+/// 但对话框不弹出，参见 chromium#330663542 同类问题）。改用 tauri-plugin-dialog
+/// 的原生对话框取得路径后，由 Rust 侧把文件读成 data URL——前端后续流程
+/// （Image 探测、imageList 条目、侧边栏）与 blob URL 完全等价。
+///
+/// # 参数
+/// * `path` — 图片文件绝对路径（原生对话框返回）
+///
+/// # 返回值
+/// * `Ok(String)` — `data:<mime>;base64,<数据>`
+///
+/// # 异常
+/// * 文件不存在 / 无法读取
+/// * 文件超过 MAX_IMAGE_SIZE（50MB，与 image_load_base64 同上限）
+pub fn image_read_file_as_data_url(path: &str) -> Result<String, String> {
+    let p = std::path::Path::new(path);
+    let meta = std::fs::metadata(p)
+        .map_err(|e| format!("无法读取文件信息: {}", e))?;
+    if meta.len() as usize > MAX_IMAGE_SIZE {
+        return Err(format!(
+            "图片文件过大（{} MB，上限 {} MB）",
+            meta.len() / (1024 * 1024),
+            MAX_IMAGE_SIZE / (1024 * 1024)
+        ));
+    }
+    let bytes = std::fs::read(p)
+        .map_err(|e| format!("读取文件失败: {}", e))?;
+    let mime = image_detect_mime(&bytes, Some(p));
+    Ok(format!(
+        "data:{};base64,{}",
+        mime,
+        general_purpose::STANDARD.encode(&bytes)
+    ))
+}
+
+/// Tauri IPC 命令：读取图片文件 → data URL（原生对话框导入路径，见 image_read_file_as_data_url）
+///
+/// # 参数
+/// * `path` — 图片文件绝对路径
+///
+/// # 返回值
+/// * `Ok(String)` — `data:<mime>;base64,<数据>`
+#[tauri::command]
+pub fn image_read_data_url(path: String) -> Result<String, String> {
+    image_read_file_as_data_url(&path)
+}
+
 /// Tauri IPC 命令：将图像按方向旋转
 ///
 /// # 参数
@@ -336,5 +430,96 @@ mod tests {
             "got: {}",
             err
         );
+    }
+
+    // ==================== image_detect_mime ====================
+
+    #[test]
+    fn detect_mime_from_magic_bytes() {
+        let png = [0x89u8, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+        assert_eq!(image_detect_mime(&png, None), "image/png");
+        let jpg = [0xFFu8, 0xD8, 0xFF, 0xE0];
+        assert_eq!(image_detect_mime(&jpg, None), "image/jpeg");
+        assert_eq!(image_detect_mime(b"GIF89a....", None), "image/gif");
+        assert_eq!(image_detect_mime(b"BM....", None), "image/bmp");
+        assert_eq!(image_detect_mime(b"RIFF....WEBPxxxx", None), "image/webp");
+        assert_eq!(image_detect_mime(b"II*\0....", None), "image/tiff");
+        assert_eq!(image_detect_mime(b"MM\0*....", None), "image/tiff");
+        // RIFF 但不是 WEBP → 不命中 webp 魔数
+        assert_ne!(image_detect_mime(b"RIFF....AVI xxxx", None), "image/webp");
+    }
+
+    #[test]
+    fn detect_mime_extension_fallback() {
+        let unknown = b"not-an-image-format-at-all";
+        assert_eq!(
+            image_detect_mime(unknown, Some(std::path::Path::new("a.png"))),
+            "image/png"
+        );
+        // 扩展名大小写不敏感
+        assert_eq!(
+            image_detect_mime(unknown, Some(std::path::Path::new("a.JPG"))),
+            "image/jpeg"
+        );
+        // 魔数与扩展名都无法识别 → 默认 jpeg
+        assert_eq!(image_detect_mime(unknown, None), "image/jpeg");
+        assert_eq!(
+            image_detect_mime(unknown, Some(std::path::Path::new("a.xyz"))),
+            "image/jpeg"
+        );
+    }
+
+    // ==================== image_read_file_as_data_url ====================
+
+    #[test]
+    fn read_file_as_data_url_missing_file_is_error() {
+        let missing = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("definitely-missing-file.png");
+        let err = image_read_file_as_data_url(missing.to_str().unwrap()).unwrap_err();
+        assert!(
+            err.contains("无法读取文件信息") || err.contains("读取文件失败"),
+            "got: {}",
+            err
+        );
+    }
+
+    #[test]
+    fn read_file_as_data_url_roundtrip() {
+        // 写真实 PNG 到临时文件 → 读回 data URL → 解码后字节一致
+        let png_bytes = general_purpose::STANDARD
+            .decode(png_raw_base64(2, 2))
+            .unwrap();
+        let mut tmp = std::env::temp_dir();
+        tmp.push(format!(
+            "viewstage_test_{}_{}.png",
+            std::process::id(),
+            line!()
+        ));
+        std::fs::write(&tmp, &png_bytes).unwrap();
+        let result = image_read_file_as_data_url(tmp.to_str().unwrap()).unwrap();
+        assert!(
+            result.starts_with("data:image/png;base64,"),
+            "got: {}",
+            &result[..30.min(result.len())]
+        );
+        let back = image_fetch_base64_data(&result).unwrap();
+        assert_eq!(back, png_bytes, "roundtrip bytes must match");
+        std::fs::remove_file(&tmp).ok();
+    }
+
+    #[test]
+    fn read_file_as_data_url_detects_jpeg_by_magic_not_extension() {
+        // 扩展名是 .png 但内容是 JPEG 魔数 → 按魔数归类为 jpeg
+        let jpg = [0xFFu8, 0xD8, 0xFF, 0xE0, 0x00, 0x01];
+        let mut tmp = std::env::temp_dir();
+        tmp.push(format!(
+            "viewstage_test_mime_{}_{}.png",
+            std::process::id(),
+            line!()
+        ));
+        std::fs::write(&tmp, &jpg).unwrap();
+        let result = image_read_file_as_data_url(tmp.to_str().unwrap()).unwrap();
+        assert!(result.starts_with("data:image/jpeg;base64,"), "got: {}", &result[..30.min(result.len())]);
+        std::fs::remove_file(&tmp).ok();
     }
 }

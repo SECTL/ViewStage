@@ -366,7 +366,7 @@ describe('render_all — fake GPU 提交形状', () => {
         assert.equal(integration.canvas.style.position, 'absolute');
     });
 
-    test('空 strokes：销毁表面并返回 true（不残留上一帧）', async () => {
+    test('空 strokes：隐藏表面并返回 true（保留设备/管线，不残留上一帧）', async () => {
         const fake = setupGpu();
         const container = makeContainer();
         const integration = create_wgpu_integration({
@@ -377,15 +377,22 @@ describe('render_all — fake GPU 提交形状', () => {
         const submitsBefore = submitCount(fake);
 
         assert.equal(await integration.render_all([]), true);
-        assert.equal(container.children.length, 0, '空历史应摘除画布');
-        assert.equal(integration.canvas, null);
+        assert.equal(container.children.length, 1, '空历史应保留画布（隐藏而非销毁）');
+        assert.equal(integration.canvas.style.visibility, 'hidden', '空历史应隐藏画布');
         assert.equal(integration.stats.runs, 0);
         assert.equal(integration.stats.strokes, 0);
         assert.equal(submitCount(fake), submitsBefore, '空历史不得提交');
 
         assert.equal(await integration.render_all(null), true, 'null 归一化为空列表');
         assert.equal(await integration.render_all(undefined), true);
-        assert.equal(container.children.length, 0);
+        assert.equal(container.children.length, 1);
+        assert.equal(submitCount(fake), submitsBefore, '空列表归一化后仍不提交');
+
+        // 非空渲染到来：恢复可见并重新提交（reset_surface 已标记离屏 fresh，
+        // 下一帧 clear + 全区段重绘——渲染器层语义见 wgpu-resident-document.test.js）
+        assert.equal(await integration.render_all([drawStroke({ color: '#00ff00' })]), true);
+        assert.equal(integration.canvas.style.visibility, '', '非空渲染应恢复可见');
+        assert.ok(submitCount(fake) > submitsBefore, '清空后的首笔应重新提交');
     });
 
     test('运行期失败（requestDevice 拒绝）：warn + failed + 自动回退，后续直接 false', async () => {

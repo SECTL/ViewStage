@@ -5,7 +5,7 @@
  *   批注渲染全量迁移 WebGPU，原 Canvas2D 算法全量保留在专用模块中用于回退。
  *   本模块是两者之间**唯一的决策点**，对调用方暴露统一接口：
  *
- *     { name, init(), render_strokes(strokes, view), sync_view(view),
+ *     { name, init(), prewarm(), render_strokes(strokes, view), sync_view(view),
  *       export_image(opts), destroy(), stats, available, active_backend }
  *
  * 策略（状态机，见下）：
@@ -139,6 +139,9 @@ export function create_render_backend_scheduler(options = {}) {
                 container: target,
                 getConfig, getState, getStrokes,
                 exportImage: exportHelper,
+                // 运行期失败 → 立即 sticky 回退 + Canvas2D 全量补绘（不等下一次
+                // 渲染入口；sync_view fire-and-forget 的异步失败也经此汇聚）
+                onFailure: (reason) => handle_webgpu_runtime_failure(reason),
             });
         }
         return backendWebgpu;
@@ -194,6 +197,24 @@ export function create_render_backend_scheduler(options = {}) {
     }
 
     /**
+     * WebGPU 运行期失败通知（经 webgpu 后端的 onFailure 注入 → integration 的
+     * onRuntimeFailure，失败唯一汇聚点）：render_strokes 同步失败与 sync_view
+     * fire-and-forget 的异步失败（后者到不了 render_strokes 的返回值）都经此处
+     * → 立即 sticky 回退，不等下一次渲染入口。回退后瓦片表面只补不绘：全量
+     * 重绘恢复历史（读全局笔画，含最新一笔）。
+     * @param {string} [reason]
+     */
+    function handle_webgpu_runtime_failure(reason) {
+        if (destroyed || phase !== SCHEDULER_PHASES.WEBGPU) return;
+        const first = fallback_to_canvas2d(reason || 'WebGPU 运行期失败');   // 幂等：onFallback 补瓦片只跑一次
+        if (first) {
+            // 回退后瓦片表面只补不绘：全量重绘恢复历史（读全局笔画，含最新一笔）
+            Promise.resolve().then(() => delegate_canvas2d(null, {}))
+                .catch((err) => _log('warn', '[render-backend] 回退补绘失败：', err));
+        }
+    }
+
+    /**
      * 初始化（幂等 / 去重）：决策后端，必要时惰性加载 WebGPU 接入层。
      * @returns {Promise<boolean>} true=WebGPU 接管；false=Canvas2D（默认或回退）
      */
@@ -235,6 +256,19 @@ export function create_render_backend_scheduler(options = {}) {
         return initPromise;
     }
 
+    /**
+     * 启动预热：仅在 WebGPU 已接管（phase=webgpu）时生效；**不触发后端决策**
+     * （undecided → false 零副作用——调用方应先 init()）。
+     * @returns {Promise<boolean>}
+     */
+    async function prewarm() {
+        if (destroyed) return false;
+        if (phase === SCHEDULER_PHASES.WEBGPU && backendWebgpu) {
+            try { return await backendWebgpu.prewarm(); } catch { return false; }
+        }
+        return false;
+    }
+
     /** 委派 Canvas2D 后端渲染（既有瓦片/overlay 管线经注入钩子，旧算法零改动） */
     async function delegate_canvas2d(strokes, view = {}) {
         const backend = ensure_canvas2d();
@@ -268,8 +302,13 @@ export function create_render_backend_scheduler(options = {}) {
             try { ok = await backendWebgpu.render_strokes(strokes, view); }
             catch (err) { ok = false; }
             if (ok) { lastRenderMs = _elapsed(t0); renderCount += 1; return true; }
-            // 运行期失败：整体回退（WebGPU 表面已在其内部销毁），随后由 Canvas2D 补绘
+            // 运行期失败：await 期间 onRuntimeFailure 钩子可能已回退 + 全量补绘
+            // （fellBack 已置位）——先快照是否已处理，再幂等回退（重入安全，
+            // onFallback 只跑一次）；钩子已补绘则不再重复委派（语义：本次渲染
+            // 已由某后端完成）。
+            const handled = fellBack;
             fallback_to_canvas2d(backendWebgpu.fail_reason || 'render_strokes 失败');
+            if (handled) return true;
             return delegate_canvas2d(strokes, view);
         }
 
@@ -372,6 +411,7 @@ export function create_render_backend_scheduler(options = {}) {
         get destroyed() { return destroyed; },
 
         init,
+        prewarm,
         render_strokes,
         sync_view,
         export_image,

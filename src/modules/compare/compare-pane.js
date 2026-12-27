@@ -19,6 +19,7 @@
  */
 
 import { create_pane_history } from './compare-history.js';
+import { ZoomWallDamper } from '../gesture/zoom-wall-damper.js';
 
 /** 默認柵格化：舊算法全量復用（stroke-renderer，只讀依賴） */
 async function _default_rasterize(ctx, strokes, options = {}) {
@@ -53,6 +54,7 @@ const MIN_SEGMENT_DIST_SQ = 1;
  * @param {Object} options
  * @param {'left'|'right'} options.id 窗格標識
  * @param {HTMLElement} options.element 窗格根元素（高亮/隱藏容器）
+ * @param {HTMLElement} [options.root] 對照視圖根（座標參考系；缺省退化为 element.parentNode / 0,0）
  * @param {HTMLElement} options.wrapper 筆觸容器（CSS transform 承擔平移/縮放）
  * @param {HTMLImageElement} options.image 圖片元素
  * @param {HTMLElement} [options.hint] 空窗格提示元素
@@ -67,6 +69,8 @@ const MIN_SEGMENT_DIST_SQ = 1;
  * @param {(ctx:Object, strokes:Array, opts?:Object) => Promise<void>} [options.rasterizeStrokes]
  * @param {() => HTMLCanvasElement} [options.fallbackCanvasFactory]
  * @param {() => void} [options.onActivateRequest] 落筆時請求成為活動窗格
+ * @param {() => void} [options.onHistoryChange] 筆跡變化通知（加筆/撤銷/重做/清空後；
+ *        調度層據此同步撤銷按鈕狀態——單圖歷史棧在对照模式不可用）
  * @param {Object} [options.logger]
  * @returns {Object} 窗格句柄
  */
@@ -74,6 +78,7 @@ export function create_compare_pane(options = {}) {
     const {
         id,
         element = null,
+        root = null,
         wrapper = null,
         image = null,
         hint = null,
@@ -88,10 +93,24 @@ export function create_compare_pane(options = {}) {
         rasterizeStrokes = _default_rasterize,
         fallbackCanvasFactory = null,
         onActivateRequest = null,
+        onHistoryChange = null,
         logger = console,
     } = options;
 
-    /** 本窗格私有視圖狀態（與主路徑 state 零共享） */
+    /** 筆跡變化通知（异常不得影响窗格自身操作） */
+    function _notify_history_change() {
+        if (typeof onHistoryChange !== 'function') return;
+        try { onHistoryChange(); } catch { /* 通知失敗忽略 */ }
+    }
+
+    /**
+     * 對照視圖根元素：view.canvasX/canvasY 的座標參考系。
+     * 分隔線拖動只改窗格裁剪邊界（pane rect），wrapper 本地 transform 以
+     * (view.canvasX/Y - paneOffset) 補償，從而使內容在 root 座標系中固定不動。
+     */
+    const rootElement = root || (element && element.parentNode) || null;
+
+    /** 本窗格私有視圖狀態（與主路徑 state 零共享；canvasX/Y 為 root 座標） */
     const view = {
         scale: 1,
         canvasX: 0,
@@ -116,12 +135,125 @@ export function create_compare_pane(options = {}) {
     let active = false;
     let destroyed = false;
     let savedCount = 0;          // 上次保存時的筆跡數（未保存判定基準）
+    let loadFailed = false;      // 最近一次圖片加載失敗（同 src 重試不被冪等跳過）
+    let imageMeta = null;        // 圖片來源元數據（{ imageIndex, sourceId } 等；退出回存用）
     let strokePointerId = null;
     let currentStroke = null;
-    let strokeRect = null;
     let previewing = false;      // 本筆是否正由預覽 stage 承載
+    let fitScale = 1;            // 最近一次「適應窗格」的基準縮放（pinch 下限參考）
+    let wheelTarget = null;      // 滾輪監聽目標（pane 根元素；缺省退化 wrapper）
+    let dragActive = false;      // 本次拖拽是否由本窗格接管
+    let dragHasStart = false;    // 是否已記錄拖拽起點（顯式旗標，避免 0 值哨兵誤判）
+    let dragStartX = 0;
+    let dragStartY = 0;
+    let pinchActive = false;     // 本窗格是否正在 pinch（防止與拖拽/筆畫疊加）
+    let pinchStartScale = 1;
+    let pinchStartX = 0;
+    let pinchStartY = 0;
+    let pinchStartMidCX = 0;     // V2：起始中點對應的畫布座標
+    let pinchStartMidCY = 0;
+    /** 每窗格獨立縮放邊界阻尼器（絕不與主路徑或對側窗格共享） */
+    const zoomDamper = new ZoomWallDamper();
 
     // ---------- 內部：表面與變換 ----------
+
+    /** 量測元素 rect（無 getBoundingClientRect 時退化 0 矩形） */
+    function _rect_of(el) {
+        if (el && typeof el.getBoundingClientRect === 'function') {
+            const r = el.getBoundingClientRect();
+            if (r) return r;
+        }
+        return { left: 0, top: 0, width: 0, height: 0 };
+    }
+
+    /** 對照視圖根 rect（root 座標原點） */
+    function _root_rect() {
+        return _rect_of(rootElement);
+    }
+
+    /** 窗格 rect（屏幕座標） */
+    function _pane_rect() {
+        return _rect_of(element);
+    }
+
+    /** 窗格左上角在 root 座標系中的偏移 */
+    function _pane_offset() {
+        const pr = _pane_rect();
+        const rr = _root_rect();
+        return {
+            x: (Number(pr.left) || 0) - (Number(rr.left) || 0),
+            y: (Number(pr.top) || 0) - (Number(rr.top) || 0),
+        };
+    }
+
+    /**
+     * 同步 wrapper CSS 盒尺寸為邏輯畫布尺寸（與主路徑 canvasWrapper 同約定）。
+     * wrapper 子節點全為 position:absolute，若不顯式定尺寸會 shrink-to-fit 成
+     * 0×0，配合 CSS contain:paint 把圖片/批注表面全部裁掉不可見。
+     */
+    function _sync_wrapper_size() {
+        if (!wrapper || !wrapper.style) return;
+        wrapper.style.width = view.canvasW + 'px';
+        wrapper.style.height = view.canvasH + 'px';
+    }
+
+    /** 量測窗格視口尺寸（元素 rect 優先，退化到 clientWidth/Height 與配置/畫布默認） */
+    function _pane_viewport() {
+        const el = element;
+        let vw = 0;
+        let vh = 0;
+        if (el && typeof el.getBoundingClientRect === 'function') {
+            const r = el.getBoundingClientRect();
+            if (r) {
+                if (Number(r.width) > 0) vw = Number(r.width);
+                if (Number(r.height) > 0) vh = Number(r.height);
+            }
+        }
+        if (!(vw > 0) && el && Number(el.clientWidth) > 0) vw = Number(el.clientWidth);
+        if (!(vh > 0) && el && Number(el.clientHeight) > 0) vh = Number(el.clientHeight);
+        if (!(vw > 0)) {
+            const cfg = getConfig() || {};
+            const sw = Number(cfg.screenW) / 2;
+            vw = (sw > 0) ? sw : (view.canvasW / 2);
+        }
+        if (!(vh > 0)) {
+            const cfg = getConfig() || {};
+            const sh = Number(cfg.screenH);
+            vh = (sh > 0) ? sh : view.canvasH;
+        }
+        return { vw, vh };
+    }
+
+    /**
+     * 視圖重置為「邏輯畫布 cover 覆蓋本窗格」。
+     * 座標空間不變（圖片/筆跡/GPU canvas 仍在邏輯畫布座標系），僅 wrapper 的
+     * CSS transform 承擔縮放與居中平移；與主路徑視圖約定一致。
+     * cover（max 而非 min）確保畫布始終鋪滿窗格，窗格內任意點都落在
+     * [0, canvasW] × [0, canvasH] 內，因此整個窗格可見區域均可批注，
+     * 不再有不可落筆的 contain letterbox。
+     */
+    function _fit_view_to_pane() {
+        const cw = Math.max(1, Number(view.canvasW) || 1);
+        const ch = Math.max(1, Number(view.canvasH) || 1);
+        const { vw, vh } = _pane_viewport();
+        if (!(vw > 0) || !(vh > 0)) {
+            fitScale = 1;
+            view.scale = 1;
+            const fallbackOffset = _pane_offset();
+            view.canvasX = fallbackOffset.x;
+            view.canvasY = fallbackOffset.y;
+            _apply_transform();
+            return;
+        }
+        const s = Math.max(vw / cw, vh / ch);
+        fitScale = (Number.isFinite(s) && s > 0) ? s : 1;
+        const offset = _pane_offset();
+        view.scale = fitScale;
+        // root 座標系：窗格偏移 + 窗格內 cover 居中（超出部分由窗格 overflow 裁剪）
+        view.canvasX = offset.x + (vw - cw * fitScale) / 2;
+        view.canvasY = offset.y + (vh - ch * fitScale) / 2;
+        _apply_transform();
+    }
 
     function _create_fallback_canvas() {
         if (fallbackCanvas || !wrapper) return fallbackCanvas;
@@ -145,20 +277,143 @@ export function create_compare_pane(options = {}) {
         const cfg = getConfig();
         const base = (typeof cfg.baseDpr === 'number' && cfg.baseDpr > 0) ? cfg.baseDpr : 1;
         const limit = Number(cfg.dprLimit) > 0 ? Number(cfg.dprLimit) : 2;
-        view.dpr = Math.min(Math.max(view.scale * base, 1), limit);
-        fallbackCanvas.width = Math.max(1, Math.round(view.canvasW * view.dpr));
-        fallbackCanvas.height = Math.max(1, Math.round(view.canvasH * view.dpr));
-        fallbackCanvas.style.width = view.canvasW + 'px';
-        fallbackCanvas.style.height = view.canvasH + 'px';
+        const nextDpr = Math.min(Math.max(view.scale * base, 1), limit);
+        const nextW = Math.max(1, Math.round(view.canvasW * nextDpr));
+        const nextH = Math.max(1, Math.round(view.canvasH * nextDpr));
+        const changed = nextDpr !== view.dpr
+            || fallbackCanvas.width !== nextW
+            || fallbackCanvas.height !== nextH;
+        view.dpr = nextDpr;
+        // 僅在像素尺寸/dpr 實際變化時重寫 width/height：賦值會清空整個位圖，
+        // wheel/pinch 在 dpr 未變時不應無謂清空回退畫布
+        if (changed) {
+            fallbackCanvas.width = nextW;
+            fallbackCanvas.height = nextH;
+        }
+        if (fallbackCanvas.style) {
+            const cssW = view.canvasW + 'px';
+            const cssH = view.canvasH + 'px';
+            if (fallbackCanvas.style.width !== cssW) fallbackCanvas.style.width = cssW;
+            if (fallbackCanvas.style.height !== cssH) fallbackCanvas.style.height = cssH;
+        }
         fallbackCtx = (typeof fallbackCanvas.getContext === 'function')
             ? fallbackCanvas.getContext('2d') : null;
     }
 
-    /** 平移/縮放由 wrapper CSS transform 獨家承擔（視圖約定，見文件頭） */
+    /**
+     * 平移/縮放由 wrapper CSS transform 獨家承擔（視圖約定，見文件頭）。
+     * view.canvasX/Y 是 root 座標；wrapper 位於 pane 內，本地 translate 需減去
+     * 窗格相對 root 的偏移，使內容在屏幕/root 座標系中的位置保持不變。
+     */
     function _apply_transform() {
         if (!wrapper || !wrapper.style) return;
+        const offset = _pane_offset();
+        const localX = view.canvasX - offset.x;
+        const localY = view.canvasY - offset.y;
         wrapper.style.transform =
-            `translate3d(${view.canvasX}px, ${view.canvasY}px, 0) scale(${view.scale})`;
+            `translate3d(${localX}px, ${localY}px, 0) scale(${view.scale})`;
+    }
+
+    /**
+     * 佈局變化（如分隔線拖動改變窗格邊界）後同步 wrapper 補償變換。
+     * 只重算窗格偏移並刷新 transform，不改動 view（不重新 fit / 不平移 / 不縮放）。
+     */
+    function sync_layout() {
+        if (destroyed) return;
+        _apply_transform();
+    }
+
+    /**
+     * 縮放上下限。
+     * 下限 = max(config.minScale, fitScale)：fitScale 現在是 cover 基準，
+     * 低於它會縮出窗格邊界暴露無法批注的空白，因此作為硬下限（即使
+     * config.minScale 更小也不得再縮小）。上限對齊主路徑 maxScaleImage，
+     * 保留 cfg.maxScale 回退；若下限高於配置上限則以覆蓋為先抬升上限。
+     */
+    function _zoom_bounds() {
+        const cfg = getConfig() || {};
+        const cfgMin = Number(cfg.minScale) || 0.5;
+        const coverMin = (Number.isFinite(fitScale) && fitScale > 0) ? fitScale : 1;
+        const min = Math.max(cfgMin, coverMin);
+        const cfgMax = Number(cfg.maxScaleImage) || Number(cfg.maxScale) || 4;
+        const max = Math.max(min, cfgMax);
+        return { min, max };
+    }
+
+    /**
+     * 把 view.canvasX/Y 夾在「畫布仍然完全覆蓋窗格」的範圍內：
+     * sw = cw*scale、sh = ch*scale，在 root 座標系中
+     *   canvasX ∈ [off.x + vw - sw, off.x]，canvasY ∈ [off.y + vh - sh, off.y]。
+     * 若因尚未重新 fit 導致 sw < vw（範圍倒置），退化為居中而不產生 NaN/反向夾緊。
+     * 注意：僅在縮放/平移後調用；分隔線拖動 sync_layout() 不調用、不改 view。
+     */
+    function _clamp_view_to_pane() {
+        const cw = Math.max(1, Number(view.canvasW) || 1);
+        const ch = Math.max(1, Number(view.canvasH) || 1);
+        const scale = Math.max(0.001, Number(view.scale) || 1);
+        const { vw, vh } = _pane_viewport();
+        if (!(vw > 0) || !(vh > 0)) return;
+        const off = _pane_offset();
+        const sw = cw * scale;
+        const sh = ch * scale;
+        const minX = off.x + vw - sw;
+        const maxX = off.x;
+        const minY = off.y + vh - sh;
+        const maxY = off.y;
+        if (!Number.isFinite(view.canvasX)) {
+            view.canvasX = minX <= maxX ? (minX + maxX) / 2 : off.x + (vw - sw) / 2;
+        } else if (minX <= maxX) {
+            view.canvasX = Math.min(Math.max(view.canvasX, minX), maxX);
+        } else {
+            view.canvasX = off.x + (vw - sw) / 2;
+        }
+        if (!Number.isFinite(view.canvasY)) {
+            view.canvasY = minY <= maxY ? (minY + maxY) / 2 : off.y + (vh - sh) / 2;
+        } else if (minY <= maxY) {
+            view.canvasY = Math.min(Math.max(view.canvasY, minY), maxY);
+        } else {
+            view.canvasY = off.y + (vh - sh) / 2;
+        }
+    }
+
+    /**
+     * 窗口/窗格尺寸變化（或配置畫布尺寸變化）後重新對齊本窗格：
+     * 讀取最新 config 畫布尺寸 → 同步 wrapper 盒尺寸 → 重排圖片 →
+     * 以新窗格視口計算 cover 下限，若當前 scale 不足則提升到 cover 並居中，
+     * 否則夾緊平移，最後刷新 transform/調度器視圖並觸發重繪。
+     * 不觸碰對側窗格與單圖主路徑 state。
+     */
+    function handle_resize() {
+        if (destroyed) return;
+        const cfg = getConfig() || {};
+        const nextW = Number(cfg.canvasW);
+        const nextH = Number(cfg.canvasH);
+        let canvasChanged = false;
+        if (nextW > 0 && nextW !== view.canvasW) { view.canvasW = nextW; canvasChanged = true; }
+        if (nextH > 0 && nextH !== view.canvasH) { view.canvasH = nextH; canvasChanged = true; }
+        if (canvasChanged) _sync_wrapper_size();
+        const cw = Math.max(1, Number(view.canvasW) || 1);
+        const ch = Math.max(1, Number(view.canvasH) || 1);
+        const { vw, vh } = _pane_viewport();
+        if (vw > 0 && vh > 0) {
+            const cover = Math.max(vw / cw, vh / ch);
+            if (Number.isFinite(cover) && cover > 0) {
+                fitScale = cover;
+                if (!(Number(view.scale) >= fitScale)) {
+                    view.scale = fitScale;
+                    const off = _pane_offset();
+                    view.canvasX = off.x + (vw - cw * fitScale) / 2;
+                    view.canvasY = off.y + (vh - ch * fitScale) / 2;
+                } else {
+                    _clamp_view_to_pane();
+                }
+            }
+        }
+        _layout_image();
+        _apply_transform();
+        _size_fallback_canvas();
+        _sync_view();
+        schedule_render();
     }
 
     // ---------- 內部：調度器 / 預覽 stage（每窗格獨立實例，惰性創建） ----------
@@ -241,6 +496,7 @@ export function create_compare_pane(options = {}) {
         if (destroyed || !stroke) return null;
         const pushed = history.push(stroke);
         schedule_render();
+        _notify_history_change();
         return pushed;
     }
 
@@ -248,14 +504,20 @@ export function create_compare_pane(options = {}) {
     function undo() {
         if (destroyed) return null;
         const stroke = history.undo();
-        if (stroke) schedule_render();
+        if (stroke) {
+            schedule_render();
+            _notify_history_change();
+        }
         return stroke;
     }
 
     function redo() {
         if (destroyed) return null;
         const stroke = history.redo();
-        if (stroke) schedule_render();
+        if (stroke) {
+            schedule_render();
+            _notify_history_change();
+        }
         return stroke;
     }
 
@@ -263,6 +525,7 @@ export function create_compare_pane(options = {}) {
         if (destroyed) return;
         history.clear();
         schedule_render();
+        _notify_history_change();
     }
 
     /** 渲染調度：異步、連續調用合併（最近一次贏） */
@@ -314,11 +577,70 @@ export function create_compare_pane(options = {}) {
     // ---------- 圖片層 ----------
 
     function has_image() {
-        return !!(image && image.src);
+        return !!(image && image.src && !loadFailed);
     }
 
-    function load_image(src) {
+    /** src 摘要（日誌用；blob/data URL 可能極長，截斷可讀） */
+    function _src_digest(src) {
+        const s = String(src == null ? '' : src);
+        return s.length > 96 ? `${s.slice(0, 96)}…` : s;
+    }
+
+    /**
+     * 加載窗格圖片。
+     *
+     * 語義（重新打開 = 全新開始）：
+     *   - 同步部分清空舊狀態：筆跡歷史 / 視圖（scale/canvasX/canvasY 恢復構造初值）/
+     *     未保存基準（savedCount）/ 回退畫布像素——否則舊筆跡殘留蓋新圖、視圖不重置、
+     *     needs_save 基準錯亂（退出確認誤報）；
+     *   - has-image class 仍提前加（成功路徑閃爍最小化）；加載失敗（onerror：blob 失效/
+     *     文件損壞）移除之 → hint 恢復、窗格空白、可重新拖入/點開；
+     *   - 冪等：同 src 且已有圖 → 直接 return（避免重複清空重繪）；加載失敗後同 src
+     *     重試不被冪等跳過（重新嘗試加載）。
+     *
+     * meta（可選）：圖片來源元數據（如 { imageIndex, sourceId }），僅存儲轉發
+     * （快照經 snapshot() 帶出，退出回存時 main.js 用它匹配 side imageList 條目）；
+     * 同 src 冪等分支也更新 meta（來源信息可能後到）。
+     * @param {string} src
+     * @param {Object|null} [meta]
+     */
+    function load_image(src, meta = null) {
         if (destroyed || !image || !src) return;
+        // 冪等：image.src 為絕對化屬性，字符串相等比較即可（meta 仍刷新）
+        if (has_image() && image.src === src && !loadFailed) {
+            imageMeta = meta ? Object.assign({}, meta) : null;
+            return;
+        }
+        // ---------- 同步清空舊狀態（重新打開語義） ----------
+        history.clear();
+        savedCount = 0;
+        loadFailed = false;
+        imageMeta = meta ? Object.assign({}, meta) : null;
+        _notify_history_change();   // 换图清空笔迹：撤销按钮状态需同步
+        _sync_wrapper_size();
+        // 視圖重置為「整畫布 cover 覆蓋本窗格」（canvasW/canvasH/dpr 來自配置，不動）
+        _fit_view_to_pane();
+        // 回退表面清空：復用既有收口點——canvas2d 路徑 rasterize_own_surface([]) 同步清
+        // 本窗格 2D 畫布；wgpu 路徑經 schedule_render → render_all(空) → teardown。
+        rasterize_own_surface([]);
+        schedule_render();
+        // 加載失敗：移除 has-image（hint 恢復），窗格空白可重試；其餘狀態不再改動
+        // （history 已清、view 已重置——失敗即「空白窗格」語義）
+        image.onerror = () => {
+            loadFailed = true;
+            if (element && element.classList) {
+                element.classList.remove('compare-pane-has-image');
+            }
+            if (logger && typeof logger.warn === 'function') {
+                logger.warn(`[compare] 窗格 ${id} 圖片加載失敗：${_src_digest(src)}`);
+            }
+        };
+        // 加載完成後重新佈局（與主路徑主圖一致）並重繪筆跡
+        image.onload = () => {
+            _layout_image();
+            render_strokes().catch(() => false);
+        };
+        // ---------- 換圖（先掛 handler 再賦 src，避免緩存/同步 onerror 競態） ----------
         image.src = src;
         // 空窗格提示隨圖片到/離場（.compare-pane-has-image）
         if (element && element.classList) {
@@ -328,19 +650,38 @@ export function create_compare_pane(options = {}) {
             _layout_image();
             render_strokes().catch(() => false);
         }
-        // 加載完成後重新佈局（contain 適配）並重繪筆跡
-        image.onload = () => {
-            _layout_image();
-            render_strokes().catch(() => false);
-        };
     }
 
-    /** contain 適配：圖片居中放入窗格畫布座標系 */
+    /**
+     * 圖片擺放：與單圖主路徑 main_render_image_centered 同公式（畫布座標系）。
+     *   baseW = canvasFill2x ? canvasW : screenW（screenH 同理）
+     *   圖片 contain 適配 baseW×baseH，再居中放入邏輯畫布 canvasW×canvasH。
+     * 測試/無 screenW/H 配置時回退 canvasW/H（舊 fixture 仍可運行）。
+     * 這樣退出對照恢復單圖時圖片座標/大小與主路徑一致，批注不會錯位。
+     */
     function _layout_image() {
         if (!image || !image.naturalWidth || !image.naturalHeight) return;
-        const scale = Math.min(view.canvasW / image.naturalWidth, view.canvasH / image.naturalHeight);
-        const w = Math.round(image.naturalWidth * scale);
-        const h = Math.round(image.naturalHeight * scale);
+        const cfg = getConfig() || {};
+        const fill2x = cfg.canvasFill2x === true;
+        const screenW = Number(cfg.screenW) > 0 ? Number(cfg.screenW) : view.canvasW;
+        const screenH = Number(cfg.screenH) > 0 ? Number(cfg.screenH) : view.canvasH;
+        const baseW = fill2x ? view.canvasW : screenW;
+        const baseH = fill2x ? view.canvasH : screenH;
+        const safeBaseW = Math.max(1, baseW);
+        const safeBaseH = Math.max(1, baseH);
+        const imgRatio = image.naturalWidth / image.naturalHeight;
+        const baseRatio = safeBaseW / safeBaseH;
+        let drawW;
+        let drawH;
+        if (imgRatio > baseRatio) {
+            drawW = safeBaseW;
+            drawH = safeBaseW / imgRatio;
+        } else {
+            drawH = safeBaseH;
+            drawW = safeBaseH * imgRatio;
+        }
+        const w = Math.round(drawW);
+        const h = Math.round(drawH);
         image.style.left = `${Math.round((view.canvasW - w) / 2)}px`;
         image.style.top = `${Math.round((view.canvasH - h) / 2)}px`;
         image.style.width = `${w}px`;
@@ -368,14 +709,33 @@ export function create_compare_pane(options = {}) {
 
     // ---------- 輸入 / 手勢（每窗格獨立實例） ----------
 
+    /**
+     * client → 邏輯畫布座標。即時讀取 wrapper rect 與當前 view.scale：
+     * 筆畫進行中若 wheel 改變視圖，後續落點仍與當前視圖一致（不依賴起始快照）。
+     */
     function _to_canvas(clientX, clientY) {
-        const rect = strokeRect || (wrapper && wrapper.getBoundingClientRect
-            ? wrapper.getBoundingClientRect() : { left: 0, top: 0 });
+        const rect = (wrapper && typeof wrapper.getBoundingClientRect === 'function')
+            ? wrapper.getBoundingClientRect() : { left: 0, top: 0 };
         const inv = 1 / Math.max(0.001, view.scale);
         return {
-            x: (clientX - (rect.left || 0)) * inv,
-            y: (clientY - (rect.top || 0)) * inv,
+            x: (Number(clientX) - (Number(rect.left) || 0)) * inv,
+            y: (Number(clientY) - (Number(rect.top) || 0)) * inv,
         };
+    }
+
+    /** 落點是否在邏輯畫布範圍 [0, canvasW] × [0, canvasH] 內（安全網；邊界留極小容差） */
+    function _in_canvas(p) {
+        if (!p || !Number.isFinite(p.x) || !Number.isFinite(p.y)) return false;
+        const eps = 0.01;
+        return p.x >= -eps && p.y >= -eps
+            && p.x <= view.canvasW + eps && p.y <= view.canvasH + eps;
+    }
+
+    /** 本窗格當前活動指針數（測試替身無 activeCount 時按 0 處理） */
+    function _active_count() {
+        if (!input) return 0;
+        const n = Number(input.activeCount);
+        return Number.isFinite(n) ? n : 0;
     }
 
     function _stroke_item(x0, y0, x1, y1) {
@@ -393,9 +753,9 @@ export function create_compare_pane(options = {}) {
         // 落筆即成為活動窗格（調度層接管高亮與路由）
         if (typeof onActivateRequest === 'function') onActivateRequest();
         if (getDrawMode() === 'move') return;
-        strokeRect = (wrapper && wrapper.getBoundingClientRect)
-            ? wrapper.getBoundingClientRect() : { left: 0, top: 0 };
         const p = _to_canvas(clientX, clientY);
+        // 畫布外落筆（letterbox 空白 / 縮放平移露出區域）忽略，不產生不可見筆跡
+        if (!_in_canvas(p)) return;
         const cfg = getConfig();
         const isErase = getDrawMode() === 'eraser';
         currentStroke = {
@@ -437,15 +797,19 @@ export function create_compare_pane(options = {}) {
 
     async function _end_stroke(clientX, clientY) {
         if (!currentStroke) return;
-        const p = _to_canvas(clientX, clientY);
-        const last = currentStroke.points[currentStroke.points.length - 1];
-        const item = _stroke_item(last.toX, last.toY, p.x, p.y);
+        const hasPos = Number.isFinite(Number(clientX)) && Number.isFinite(Number(clientY));
+        let item = null;
+        if (hasPos) {
+            const p = _to_canvas(clientX, clientY);
+            const last = currentStroke.points[currentStroke.points.length - 1];
+            item = _stroke_item(last.toX, last.toY, p.x, p.y);
+        }
         // 先落历史（真值最早確定），再收尾預覽表面，最後全量重繪
         const stroke = currentStroke;
         currentStroke = null;
         history.push(stroke);
         if (previewing && previewStage && !previewStage.destroyed && !previewStage.unavailable) {
-            try { await previewStage.end([item]); } catch { /* 全量渲染兜底 */ }
+            try { await previewStage.end(item ? [item] : []); } catch { /* 全量渲染兜底 */ }
             previewing = false;
         }
         await render_strokes();
@@ -455,7 +819,15 @@ export function create_compare_pane(options = {}) {
         if (destroyed) return;
         const e = ev.originEvent || ev;
         const pos = ev.position || { x: (e && e.clientX) || 0, y: (e && e.clientY) || 0 };
-        if (getDrawMode() !== 'move') strokePointerId = ev.id;
+        // 已有進行中筆畫或第二指落下：不得覆寫舊筆畫（第二指交給 pinch）
+        if (currentStroke || _active_count() >= 2) return;
+        if (getDrawMode() === 'move') {
+            _begin_stroke(pos.x, pos.y).catch(() => false);
+            return;
+        }
+        // 畫布外落筆忽略（不切換活動窗格、不記 pointerId、不開筆）
+        if (!_in_canvas(_to_canvas(pos.x, pos.y))) return;
+        strokePointerId = ev.id;
         _begin_stroke(pos.x, pos.y).catch(() => false);
     }
 
@@ -468,68 +840,192 @@ export function create_compare_pane(options = {}) {
 
     function _on_up(ev) {
         if (destroyed) return;
+        // 僅當前筆畫所屬指針抬起才結束筆畫；其它指針抬起不影響
+        if (strokePointerId === null || ev.id !== strokePointerId) return;
         const pos = ev.position || {};
         _end_stroke(pos.x, pos.y).catch(() => false);
         strokePointerId = null;
     }
 
+    /**
+     * 是否為 PinchZoomSourceV2（增量語義）：V2 具備 setPointerFilter/setDeadBand 等
+     * 注入面（V1 沒有），或用構造名兜底。無標記的簡單替身按 V1 累積語義處理。
+     */
+    function _is_pinch_v2(src) {
+        if (!src) return false;
+        if (typeof src.setPointerFilter === 'function' || typeof src.setDeadBand === 'function') return true;
+        const name = src.constructor && src.constructor.name;
+        return name === 'PinchZoomSourceV2';
+    }
+
+    /** 滾輪 / 觸控板縮放（以指針為錨點，只改本窗格 view） */
+    function _on_wheel(ev) {
+        if (destroyed || !ev) return;
+        if (typeof ev.preventDefault === 'function') ev.preventDefault();
+        if (typeof ev.stopPropagation === 'function') ev.stopPropagation();
+        const dy = Number(ev.deltaY) || 0;
+        if (dy === 0) return;
+        // 步長沿用主路徑 main_handle_wheel 公式
+        const step = Math.min(0.1, Math.max(0.01, Math.abs(dy) * 0.001));
+        const delta = dy > 0 ? -step : step;
+        const { min, max } = _zoom_bounds();
+        const next = Math.min(Math.max(view.scale + delta, min), max);
+        const rr = _root_rect();
+        const anchorX = (Number(ev.clientX) || 0) - (Number(rr.left) || 0);
+        const anchorY = (Number(ev.clientY) || 0) - (Number(rr.top) || 0);
+        const ratio = next / Math.max(0.001, view.scale);
+        view.canvasX = anchorX - (anchorX - view.canvasX) * ratio;
+        view.canvasY = anchorY - (anchorY - view.canvasY) * ratio;
+        view.scale = next;
+        _clamp_view_to_pane();
+        _apply_transform();
+        _size_fallback_canvas();
+        _sync_view();
+        schedule_render();
+    }
+
     /** 掛載本窗格輸入與手勢（幂等；可卸載） */
     function attach_input() {
         if (destroyed || input) return input;
-        input = inputSourceFactory(wrapper);
+        // 綁定窗格根元素：letterbox 空白 / 縮放平移露出的窗格區域也能接收輸入
+        input = inputSourceFactory(element || wrapper);
         if (input && typeof input.attach === 'function') input.attach();
         if (input && typeof input.on === 'function') {
             input.on('inputDown', _on_down);
             input.on('inputMove', _on_move);
             input.on('inputUp', _on_up);
         }
-        // 拖拽平移（移動模式）
+        // 桌面滾輪 / 觸控板捏合（ctrl+wheel）：掛在本窗格根元素，不冒泡到主路徑
+        const target = element || wrapper;
+        if (target && typeof target.addEventListener === 'function') {
+            wheelTarget = target;
+            wheelTarget.addEventListener('wheel', _on_wheel, { passive: false });
+        }
+        // 拖拽平移（移動模式）：事件座標為 client 座標，view.canvasX/Y 為 root 座標
         if (typeof createDragSource === 'function') {
             dragSource = createDragSource(input);
             if (dragSource) {
                 dragSource.onDragStarted = () => {
-                    if (getDrawMode() !== 'move' || currentStroke) return;
-                    view._dragStartX = 0; view._dragStartY = 0;
-                    view._dragging = true;
+                    // pinch 進行中 / 多指 / 畫筆中不得啟動拖拽，避免與 pinch 疊加改 view
+                    if (pinchActive || _active_count() >= 2 || getDrawMode() !== 'move' || currentStroke) {
+                        dragActive = false;
+                        return;
+                    }
+                    dragActive = true;
+                    dragHasStart = false;
+                    dragStartX = 0;
+                    dragStartY = 0;
                 };
                 dragSource.onDragDelta = (ev) => {
-                    if (!view._dragging) return;
+                    if (!dragActive) return;
+                    if (pinchActive || _active_count() >= 2) return;
                     const pos = ev.position || { x: 0, y: 0 };
-                    if (!view._dragStartX && !view._dragStartY) {
-                        view._dragStartX = pos.x - view.canvasX;
-                        view._dragStartY = pos.y - view.canvasY;
+                    const rr = _root_rect();
+                    const rx = (Number(pos.x) || 0) - (Number(rr.left) || 0);
+                    const ry = (Number(pos.y) || 0) - (Number(rr.top) || 0);
+                    if (!dragHasStart) {
+                        dragStartX = rx - view.canvasX;
+                        dragStartY = ry - view.canvasY;
+                        dragHasStart = true;
                     }
-                    view.canvasX = pos.x - view._dragStartX;
-                    view.canvasY = pos.y - view._dragStartY;
+                    view.canvasX = rx - dragStartX;
+                    view.canvasY = ry - dragStartY;
+                    _clamp_view_to_pane();
                     _apply_transform();
                 };
-                dragSource.onDragCompleted = () => { view._dragging = false; _sync_view(); };
+                dragSource.onDragCompleted = () => {
+                    dragActive = false;
+                    dragHasStart = false;
+                    _sync_view();
+                };
             }
         }
         // 兩指捏合縮放
         if (typeof createPinchSource === 'function') {
             pinchSource = createPinchSource(input);
             if (pinchSource) {
-                pinchSource.onPinchStarted = () => {
-                    view._pinchStartScale = view.scale;
-                    view._pinchStartX = view.canvasX;
-                    view._pinchStartY = view.canvasY;
+                const useV2 = _is_pinch_v2(pinchSource);
+                pinchSource.onPinchStarted = (ev) => {
+                    pinchActive = true;
+                    // 主路徑語義：pinch 開始先 flush 進行中筆畫（保留已畫內容不丟失）
+                    if (currentStroke) {
+                        const f0 = ev && ev.finger0;
+                        strokePointerId = null;
+                        _end_stroke(f0 ? f0.x : null, f0 ? f0.y : null).catch(() => false);
+                    }
+                    // 取消單指拖拽跟蹤，防止 pinch 期間拖拽回調疊加改 view
+                    dragActive = false;
+                    dragHasStart = false;
+                    if (dragSource && typeof dragSource.cancelDrag === 'function') {
+                        try { dragSource.cancelDrag(); } catch { /* 替身無此事實 */ }
+                    }
+                    pinchStartScale = view.scale;
+                    pinchStartX = view.canvasX;
+                    pinchStartY = view.canvasY;
+                    const { min, max } = _zoom_bounds();
+                    if (useV2) {
+                        zoomDamper.reset(view.scale, min, max);
+                        const rr = _root_rect();
+                        const hasCenter = ev && Number.isFinite(Number(ev.centerX))
+                            && Number.isFinite(Number(ev.centerY));
+                        // 起始中點（root 座標）對應的畫布點；缺省以 root 原點為錨
+                        const cx = hasCenter ? (Number(ev.centerX) - (Number(rr.left) || 0))
+                            : -(Number(rr.left) || 0);
+                        const cy = hasCenter ? (Number(ev.centerY) - (Number(rr.top) || 0))
+                            : -(Number(rr.top) || 0);
+                        const s = Math.max(0.001, view.scale);
+                        pinchStartMidCX = (cx - view.canvasX) / s;
+                        pinchStartMidCY = (cy - view.canvasY) / s;
+                    }
                 };
                 pinchSource.onPinchDelta = (ev) => {
-                    const cfg = getConfig();
-                    const min = Number(cfg.minScale) || 0.5;
-                    const max = Number(cfg.maxScale) || 3;
-                    const ratio = Number(ev.scale) || 1;
-                    const next = Math.min(Math.max(view._pinchStartScale * ratio, min), max);
-                    const anchorX = Number(ev.centerX) || 0;
-                    const anchorY = Number(ev.centerY) || 0;
-                    const k = next / Math.max(0.001, view._pinchStartScale);
-                    view.scale = next;
-                    view.canvasX = anchorX - (anchorX - view._pinchStartX) * k;
-                    view.canvasY = anchorY - (anchorY - view._pinchStartY) * k;
+                    const { min, max } = _zoom_bounds();
+                    const actualEv = ev || {};
+                    if (useV2) {
+                        // V2：增量比经本窗格阻尼器累积（贴墙吸收噪声），再夹紧并更新锚点
+                        const ratio = Number(actualEv.scale) || 1;
+                        const next = Math.min(Math.max(zoomDamper.update(ratio), min), max);
+                        const rr = _root_rect();
+                        const curX = (Number(actualEv.centerX) || 0) - (Number(rr.left) || 0);
+                        const curY = (Number(actualEv.centerY) || 0) - (Number(rr.top) || 0);
+                        view.scale = next;
+                        view.canvasX = curX - pinchStartMidCX * next;
+                        view.canvasY = curY - pinchStartMidCY * next;
+                        _clamp_view_to_pane();
+                    } else {
+                        // V1：ev.scale 為相對 pinch 起始的累積比
+                        const ratio = Number(actualEv.scale) || 1;
+                        const unclamped = pinchStartScale * ratio;
+                        const next = Math.min(Math.max(unclamped, min), max);
+                        const rr = _root_rect();
+                        const anchorX = (Number(actualEv.centerX) || 0) - (Number(rr.left) || 0);
+                        const anchorY = (Number(actualEv.centerY) || 0) - (Number(rr.top) || 0);
+                        const k = next / Math.max(0.001, pinchStartScale);
+                        view.scale = next;
+                        view.canvasX = anchorX - (anchorX - pinchStartX) * k;
+                        view.canvasY = anchorY - (anchorY - pinchStartY) * k;
+                        _clamp_view_to_pane();
+                        if (next !== unclamped) {
+                            // 到邊界：重置源參考距離（若提供）並更新本地起點，避免反向死區
+                            const f0 = actualEv.finger0;
+                            const f1 = actualEv.finger1;
+                            if (f0 && f1 && typeof pinchSource.resetScaleReference === 'function') {
+                                const fdx = Number(f0.x) - Number(f1.x);
+                                const fdy = Number(f0.y) - Number(f1.y);
+                                const dist = Math.sqrt(fdx * fdx + fdy * fdy);
+                                if (Number.isFinite(dist) && dist > 0) {
+                                    try { pinchSource.resetScaleReference(dist); } catch { /* 替身容錯 */ }
+                                }
+                            }
+                            pinchStartScale = view.scale;
+                            pinchStartX = view.canvasX;
+                            pinchStartY = view.canvasY;
+                        }
+                    }
                     _apply_transform();
                 };
                 pinchSource.onPinchCompleted = () => {
+                    pinchActive = false;
                     _size_fallback_canvas();
                     _sync_view();
                     schedule_render();
@@ -559,9 +1055,17 @@ export function create_compare_pane(options = {}) {
         if (input && typeof input.detach === 'function') {
             try { input.detach(); } catch { /* 替身無此事實 */ }
         }
+        if (wheelTarget && typeof wheelTarget.removeEventListener === 'function') {
+            try { wheelTarget.removeEventListener('wheel', _on_wheel, { passive: false }); }
+            catch { wheelTarget.removeEventListener('wheel', _on_wheel); }
+        }
+        wheelTarget = null;
         input = null;
         dragSource = null;
         pinchSource = null;
+        dragActive = false;
+        dragHasStart = false;
+        pinchActive = false;
         strokePointerId = null;
     }
 
@@ -577,12 +1081,13 @@ export function create_compare_pane(options = {}) {
         return history.size > savedCount;
     }
 
-    /** 退出對照時的活動窗格快照（圖片 + 筆跡） */
+    /** 退出對照時的窗格快照（圖片 + 筆跡 + 來源元數據；回存到對應圖片用） */
     function snapshot() {
         return {
             paneId: id,
             imageSrc: image ? image.src : null,
             strokes: history.strokes.slice(),
+            imageMeta: imageMeta ? Object.assign({}, imageMeta) : null,
             view: Object.assign({}, view),
         };
     }
@@ -614,6 +1119,9 @@ export function create_compare_pane(options = {}) {
         if (element && element.classList) element.classList.remove('compare-pane-active');
     }
 
+    // 創建即同步 wrapper 盒尺寸（避免 contain:paint 下 0×0 裁剪）
+    _sync_wrapper_size();
+
     return {
         id,
         get element() { return element; },
@@ -644,6 +1152,8 @@ export function create_compare_pane(options = {}) {
         clear_strokes,
         load_image,
         image_rect,
+        sync_layout,
+        handle_resize,
         set_active,
         attach_input,
         detach_input,

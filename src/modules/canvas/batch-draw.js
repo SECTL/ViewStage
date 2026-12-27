@@ -14,6 +14,13 @@
  * 落笔收尾（handle_end）与运行期回退都把残留未提交段补齐，不丢段不乱序。
  */
 
+// PERF-PROBE（P3，wgpu-perf-probe.js，默认关闭）：输入热路径**只计数不计时**。
+// 探针模块零依赖、体积极小、Node 安全（静态 import 不破坏 headless 测试）；
+// 计数点全部是 probe_enabled() 一行守卫——禁用态零开销、Canvas2D/WGPU 路径
+// 零行为变化。揭示：双闸门命中率（K 满批 vs 10ms 时间闸门）与每 flush 提交
+// 次数，验证 K=3 收益在真实输入节奏下不衰减。
+import { probe_count, probe_enabled } from './wgpu/wgpu-perf-probe.js';
+
 /** 默认合并上限（sink 以 batching:true 声明时的兜底） */
 const SINK_BATCH_DEFAULT = 3;
 /** 时间闸门：距上次提交 ≥10ms 也放行 —— 稀疏输入时预览延迟不受 K 约束 */
@@ -425,6 +432,8 @@ class RealtimeBatchDrawManager {
     }
 
     batch_draw_create_command(type, fromX, fromY, toX, toY, color, lineWidth) {
+        // PERF-PROBE(P3): 输入点计数（热路径；禁用态零开销）
+        if (probe_enabled()) probe_count('input_points');
         const idx = this.pendingCount++;
         if (idx >= this.pendingCommands.length) {
             this.pendingCommands.push({ type, fromX, fromY, toX, toY, color, lineWidth, originalLineWidth: lineWidth, rawWidth: false });
@@ -582,6 +591,9 @@ class RealtimeBatchDrawManager {
      * @returns {boolean} 是否发生了提交
      */
     _sink_submit_batch(sink) {
+        // PERF-PROBE(P3): 提交调用总数（入口计数：含双闸门路径与 handle_end 残留
+        // 补齐；与 sink_submits 之差 = 非闸门路径调用。禁用态零开销）
+        if (probe_enabled()) probe_count('sink_batches');
         const q = this._sinkQueue;
         const n = q.length;
         if (n === 0) return false;
@@ -1133,6 +1145,12 @@ class RealtimeBatchDrawManager {
                 // （稀疏输入时不等 K，预览延迟不被合并放大）
                 if (this._sinkQueue.length >= batchK ||
                     (curTime - this._sinkLastSubmitMs) >= this._sinkBatchGateMs) {
+                    // PERF-PROBE(P3): 闸门命中计数——sink_batch_k 的分布揭示
+                    // 「K 满批 vs 10ms 时间闸门」命中率（< K 即时间闸门放行）
+                    if (probe_enabled()) {
+                        probe_count('sink_submits');
+                        probe_count('sink_batch_k', this._sinkQueue.length);
+                    }
                     this._sink_submit_batch(sink);
                 }
             } else {

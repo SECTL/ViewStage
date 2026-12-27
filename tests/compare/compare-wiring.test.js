@@ -4,7 +4,10 @@
  * 这一组锁定「單圖路徑零影響」的結構性證據：
  *   - 對照按鈕在 toolbar-right 且與 btnExpand 並排；
  *   - 對照視圖初始隱藏；
- *   - main.js 只在新對照區掛線（手勢構造區零改動的形態證據）。
+ *   - main.js 只在新對照區掛線（手勢構造區零改動的形態證據）；
+ *   - 分屏接线契约（排查报告 C）：空窗格点击开选择器（窗格根元素，非 hint）、
+ *     侧边栏图片拖拽（compare-drag 消费 + click 抑制收口）、leftSrc 取真实源、
+ *     文件选择器 cancel 兜底与 blob URL 登记/收回。
  */
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
@@ -114,8 +117,18 @@ describe('main.js：对照接线且手势区零影响', () => {
         assert.ok(MAIN.includes('function main_get_render_backend()'));
     });
 
-    test('退出恢复回调接回单图路径（load_base_image + strokeHistory + 重绘）', () => {
-        assert.ok(/async function main_compare_restore_single\(snapshot\)/.test(MAIN));
+    test('退出恢复回调接回单图路径（回存两窗格 + 激活活动窗格 + fallback 兼容）', () => {
+        assert.ok(/async function main_compare_restore_single\(snapshot, paneSnapshots = null\)/.test(MAIN));
+        // 回存：先落盘 live 源 → 两窗格快照合并进 sourceDataStore
+        assert.ok(MAIN.includes('function main_compare_persist_pane_snapshots('));
+        assert.ok(MAIN.includes('if (currentSourceId) main_save_current_source_data();'));
+        assert.ok(MAIN.includes('merge_pane_strokes_record('), '按既有记录追加合并（不覆盖既有批注）');
+        assert.ok(MAIN.includes('sourceDataStore[entry.sourceId] = record;'));
+        // 活动窗格激活：镜像 main_update_image_selection 图片分支
+        assert.ok(MAIN.includes('function main_compare_activate_image_entry('));
+        assert.ok(MAIN.includes('main_render_image_centered(img)'));
+        assert.ok(MAIN.includes('main_load_source_data(entry.sourceId)'));
+        // 遗留 baseImageURL 兼容 fallback 仍保留（load_base_image + strokeHistory 追加）
         assert.ok(MAIN.includes('state.strokeHistory.push(...strokes)'));
         assert.ok(/await main_render_all_strokes\(\);/.test(MAIN));
     });
@@ -123,6 +136,292 @@ describe('main.js：对照接线且手势区零影响', () => {
     test('窗口导出：对照切换/状态查询挂到 window', () => {
         assert.ok(MAIN.includes('window.main_toggle_compare = main_toggle_compare;'));
         assert.ok(MAIN.includes('window.main_compare_active = main_compare_active;'));
+    });
+});
+
+describe('main.js：分屏接线契约（排查报告 C — D1/D2/D5/D6 + 拖拽）', () => {
+    /** main_toggle_compare 函数体（首个顶格 \n} 即函数收尾） */
+    const toggleBody = (() => {
+        const at = MAIN.indexOf('async function main_toggle_compare(');
+        assert.ok(at >= 0, 'main_toggle_compare 存在');
+        const end = MAIN.indexOf('\n}', at);
+        return MAIN.slice(at, end > at ? end : at + 2000);
+    })();
+
+    test('D1 空窗格点击：绑窗格根元素 click（hint 纯装饰不再单独绑定）', () => {
+        assert.ok(MAIN.includes("bindPaneClick('left', 'comparePaneLeft')"), '左窗格根元素绑定');
+        assert.ok(MAIN.includes("bindPaneClick('right', 'comparePaneRight')"), '右窗格根元素绑定');
+        // hint 元素 pointer-events:none 永远收不到点击，不得再被取来绑 click（死代码）
+        assert.ok(!MAIN.includes("getElementById('comparePaneLeftHint')"), '左 hint 不再被绑定');
+        assert.ok(!MAIN.includes("getElementById('comparePaneRightHint')"), '右 hint 不再被绑定');
+        // 有图窗格不拦截（点击让位窗格手势/批注）；空窗格走 load_pane_image(null) 开选择器
+        assert.ok(/if \(pane && pane\.has_image\) return;/.test(MAIN), '有图窗格不拦截点击');
+        assert.ok(MAIN.includes('compareManager.load_pane_image(paneId, null)'), '空窗格点击打开选择器');
+        assert.ok(/if \(!main_compare_active\(\)\) return;/.test(MAIN), '非对照模式点击零副作用');
+    });
+
+    test('D2 进入对照 leftSrc 取 imageList[].full（baseImageURL 仅兜底）', () => {
+        assert.ok(toggleBody.includes('state.imageList[state.currentImageIndex]?.full || state.baseImageURL || null'),
+            'leftSrc 优先取当前图片真实来源 imageList[].full');
+    });
+
+    test('D5 文件选择器 cancel 兜底：focus 回来且无文件视为取消（防 Promise 永挂）', () => {
+        assert.ok(/window\.addEventListener\('focus', onWindowFocus\)/.test(MAIN), 'focus 兜底监听已挂');
+        assert.ok(/window\.removeEventListener\('focus', onWindowFocus\)/.test(MAIN), 'settle 时清理监听');
+        assert.ok(/input\.oncancel = \(\) => settle\(null\);/.test(MAIN), 'oncancel 走单次收口 settle');
+        assert.ok(/let settled = false;/.test(MAIN) && /if \(settled\) return;/.test(MAIN), 'settle 互斥防重复 resolve');
+    });
+
+    test('D6 blob URL 登记 + 退出收回（两退出路径共用 helper，接管 URL 不误收）', () => {
+        assert.ok(MAIN.includes('compareBlobUrls.add(url)'), 'createObjectURL 后登记');
+        assert.ok(/function main_compare_revoke_blob_urls\(\)/.test(MAIN), '收回 helper 存在');
+        assert.ok(MAIN.includes('URL.revokeObjectURL(url)'), 'revoke 全部登记 URL');
+        assert.ok(/function main_compare_exit_with_revoke\(\)/.test(MAIN), '退出公共封装存在');
+        assert.ok(/result && result\.exited/.test(MAIN) && MAIN.includes('main_compare_revoke_blob_urls();'),
+            '仅成功退出时收回');
+        // 两条退出路径（工具栏按钮 / 退出控件）都经公共封装
+        assert.ok(toggleBody.includes('main_compare_exit_with_revoke()'), 'main_toggle_compare 退出经公共封装');
+        assert.ok(MAIN.includes('main_compare_exit_with_revoke().catch'), 'compareExitBtn 经公共封装');
+        // 活动窗格图片被单图路径接管：移出登记，收回时跳过（防误收致恢复图损坏）
+        assert.ok(MAIN.includes('compareBlobUrls.delete(src)'), '接管 URL 移出登记');
+    });
+
+    test('拖拽接线：create_sidebar_image_drag 惰性创建 + 幂等 attach + enter 分支调用', () => {
+        assert.ok(MAIN.includes("from './modules/compare/compare-drag.js'"), '导入 compare-drag 模块');
+        assert.ok(/function main_get_sidebar_image_drag\(\)/.test(MAIN), '惰性创建入口存在');
+        assert.ok(MAIN.includes('sidebarImageDrag.attach();'), 'attach 幂等（创建即挂载）');
+        assert.ok(/result\.entered[\s\S]*main_get_sidebar_image_drag\(\);/.test(toggleBody),
+            'main_toggle_compare enter 成功分支调用（幂等 attach）');
+        // 契约注入点齐备（getPaneElement 必须注入：缺省则拖拽悬停无落点遮罩高亮）
+        for (const key of ['isEnabled:', 'getItems:', 'getPayload:', 'getDropRects:', 'getExcludeRect:', 'getPaneElement:', 'onDrop:']) {
+            assert.ok(MAIN.includes(key), `拖拽契约注入缺 ${key}`);
+        }
+        assert.ok(MAIN.includes('.sidebar-image-item'), 'getItems 实时取侧边栏项（委托式，无需逐项重绑）');
+    });
+
+    test('click 抑制收口：main_update_image_selection 入口消费 consumeSuppressedClick', () => {
+        assert.ok(MAIN.includes('sidebarImageDrag.consumeSuppressedClick()'), '抑制标志消费存在');
+        const at = MAIN.indexOf('async function main_update_image_selection(');
+        assert.ok(at >= 0, 'main_update_image_selection 存在');
+        const head = MAIN.slice(at, at + 400);
+        assert.ok(head.indexOf('consumeSuppressedClick') < head.indexOf('state.imageList.length'),
+            '抑制消费在函数最开头（单一收口覆盖两处逐项绑定）');
+    });
+
+    test('侧边栏缩略图模板禁原生图片拖拽（draggable="false"，两处模板）', () => {
+        const count = (MAIN.match(/class="sidebar-thumbnail"[^>]*draggable="false"/g) || []).length;
+        assert.ok(count >= 2, `main_show_sidebar 与 main_update_sidebar_content 两处模板都应禁原生拖拽，实际 ${count} 处`);
+    });
+});
+
+describe('main.js：退出回存接线契约（两窗格批注 → 相应图片）', () => {
+    const IDX = read('src/modules/compare/index.js');
+    const PANE = read('src/modules/compare/compare-pane.js');
+    const toggleBody = (() => {
+        const at = MAIN.indexOf('async function main_toggle_compare(');
+        assert.ok(at >= 0, 'main_toggle_compare 存在');
+        const end = MAIN.indexOf('\n}', at);
+        return MAIN.slice(at, end > at ? end : at + 2000);
+    })();
+
+    test('回存纯函数模块已导入（compare-persist.js）', () => {
+        assert.ok(MAIN.includes("from './modules/compare/compare-persist.js'"),
+            'main.js 导入 resolve_pane_image_entry / merge_pane_strokes_record');
+    });
+
+    test('onExit 接两参：活动快照 + 两窗格快照（回存与恢复的数据源）', () => {
+        assert.ok(MAIN.includes('onExit: (snapshot, paneSnapshots) => main_compare_restore_single(snapshot, paneSnapshots)'));
+        assert.ok(IDX.includes('await onExit(snapshot, allSnapshots);'), 'manager.exit await 回存完成');
+    });
+
+    test('进入对照传 leftMeta；拖拽传 meta（快照可匹配回 imageList 条目）', () => {
+        assert.ok(toggleBody.includes('leftMeta:'), 'enter 传 leftMeta（{ imageIndex, sourceId }）');
+        assert.ok(MAIN.includes('sourceId: d.sourceId || null'), '拖拽 payload 带 sourceId');
+        assert.ok(MAIN.includes('imageIndex: payload.index,'), 'onDrop 传 meta.imageIndex');
+    });
+
+    test('窗格 load_image 收 meta 并随 snapshot 带出 imageMeta', () => {
+        assert.ok(/function load_image\(src, meta = null\)/.test(PANE), 'load_image 签名带 meta');
+        assert.ok(/imageMeta: imageMeta \? Object\.assign\(\{\}, imageMeta\) : null/.test(PANE),
+            'snapshot 带出 imageMeta');
+        assert.ok(IDX.includes("panes[id].load_image(src, meta || null);"), 'load_pane_image 透传 meta');
+        assert.ok(IDX.includes('panes.left.load_image(leftSrc, params.leftMeta || null);'), 'enter 透传 leftMeta');
+    });
+
+    test('文件选择器图片加入 imageList（可回存），blob 所有权转交后退出收回跳过', () => {
+        // 分派器：Tauri 原生对话框优先，非 Tauri / 失败回退 input 方式
+        const at = MAIN.indexOf('function main_compare_open_image(paneId)');
+        assert.ok(at >= 0);
+        const dispatch = MAIN.slice(at, MAIN.indexOf('\n}', at));
+        assert.ok(dispatch.includes('if (window.__TAURI__)'), '按环境分派');
+        assert.ok(dispatch.includes('main_compare_open_image_native(paneId)'), 'Tauri → 原生对话框');
+        assert.ok(dispatch.includes('main_compare_open_image_via_input(paneId)'), '回退 input 方式');
+        // 共用登记：探测宽高 → 建条目（sourceId）→ 侧边栏刷新
+        const regAt = MAIN.indexOf('async function main_compare_register_picked_image(');
+        assert.ok(regAt >= 0, '共用登记函数存在');
+        const reg = MAIN.slice(regAt, MAIN.indexOf('\n}', regAt));
+        assert.ok(reg.includes('state.imageList.push(imgData);'), '选中的图片加入侧边栏列表');
+        assert.ok(reg.includes('sourceId: main_create_source_id(\'pic\')'), '新条目分配 sourceId');
+        assert.ok(reg.includes('main_update_sidebar_content();'), '侧边栏即时刷新');
+        // input 回退路径：blob 登记 → 所有权转交 → settle({src, meta})
+        const inAt = MAIN.indexOf('function main_compare_open_image_via_input(');
+        assert.ok(inAt >= 0);
+        const inBody = MAIN.slice(inAt, inAt + 4000);
+        assert.ok(inBody.includes('compareBlobUrls.add(url);'), 'blob URL 先登记');
+        assert.ok(inBody.includes('compareBlobUrls.delete(url);'), '所有权转交 imageList（退出收回跳过）');
+        assert.ok(inBody.includes('settle({ src: url, meta });'), '返回 { src, meta } 供窗格快照携带');
+    });
+
+    test('manager 退出不再依赖 confirmExit（两窗格批注回存，无丢失场景）', () => {
+        assert.ok(!IDX.includes('confirmExit'), 'manager 不再调用/依赖 confirmExit');
+        assert.ok(!MAIN.includes('confirmExit'), 'main.js 不再注入 confirmExit');
+        assert.ok(IDX.includes('get needs_exit_confirmation() { return false; }'), 'needs_exit_confirmation 恒 false');
+    });
+});
+
+describe('main.js：对照模式吸收全局入口（笔画回流防护）', () => {
+    test('撤销：对照模式完全由管理器吸收，不得穿透到单图历史', () => {
+        const at = MAIN.indexOf('async function main_handle_undo()');
+        assert.ok(at >= 0);
+        const body = MAIN.slice(at, MAIN.indexOf('\n}', at));
+        // 守卫必须在 history_handle_undo 之前，且以 main_compare_active() 判断
+        //（不能用 handle_undo() 返回值穿透：活动窗格无可撤销笔画时会误落单图历史）
+        const guardAt = body.indexOf('if (main_compare_active())');
+        const fallThroughAt = body.indexOf('history_handle_undo()');
+        assert.ok(guardAt >= 0, 'main_handle_undo 有 main_compare_active 守卫');
+        assert.ok(guardAt < fallThroughAt, '守卫在单图历史撤销之前');
+        assert.ok(body.includes('compareManager.handle_undo();'), '对照撤销交给管理器');
+    });
+
+    test('橡皮清空滑块：对照模式路由到活动窗格，不落 main_delete_all_drawings', () => {
+        const at = MAIN.indexOf("const clearSlider = document.getElementById('eraserClearSlider')");
+        assert.ok(at >= 0, '清空滑块绑定存在');
+        const body = MAIN.slice(at, at + 1600);
+        const guardAt = body.indexOf('if (main_compare_active())');
+        const deleteAt = body.indexOf('main_delete_all_drawings()');
+        assert.ok(guardAt >= 0, '清空滑块有对照守卫');
+        assert.ok(guardAt < deleteAt, '对照分支在 main_delete_all_drawings 之前');
+        assert.ok(body.includes('compareManager.handle_clear();'), '对照清空交给管理器');
+    });
+
+    test('manager 提供 handle_clear（清空路由到活动窗格）', () => {
+        const IDX = read('src/modules/compare/index.js');
+        assert.ok(/function handle_clear\(\)/.test(IDX), 'handle_clear 存在');
+        assert.ok(IDX.includes('pane.clear_strokes();'), '清空作用于活动窗格');
+        assert.ok(IDX.includes('handle_clear,'), 'handle_clear 已导出');
+    });
+
+    test('落点遮罩是覆盖层（::after 高层级遮罩，窗格底色/outline 会被 wrapper 盖住）', () => {
+        assert.ok(CSS.includes('.compare-pane-drop-target::after'), '遮罩用 ::after 覆盖层');
+        const block = CSS.slice(CSS.indexOf('.compare-pane-drop-target::after'),
+            CSS.indexOf('}', CSS.indexOf('.compare-pane-drop-target::after')));
+        assert.ok(block.includes('z-index: 6'), '层级高于窗格内容（image z2/canvas z3/hint z5）');
+        assert.ok(block.includes('pointer-events: none'), '遮罩不拦截落点事件');
+        assert.ok(block.includes('position: absolute') && block.includes('inset: 0'), '覆盖整个窗格');
+    });
+});
+
+describe('main.js：按图片编号严格隔离（回流防护）+ 每图缩放还原', () => {
+    test('源记录还原用 Number.isFinite（canvasX/Y 恰为 0 的合法坐标不被 falsy 丢弃）', () => {
+        const at = MAIN.indexOf('function main_load_source_data(');
+        assert.ok(at >= 0);
+        const body = MAIN.slice(at, MAIN.indexOf('\n}', at));
+        assert.ok(body.includes('Number.isFinite(savedScale)'), 'scale 用 Number.isFinite 判定');
+        assert.ok(body.includes('Number.isFinite(Number(data.canvasX))'), 'canvasX 用 Number.isFinite 判定');
+        assert.ok(body.includes('Number.isFinite(Number(data.canvasY))'), 'canvasY 用 Number.isFinite 判定');
+        assert.ok(!body.includes('data.canvasX ||'), '不得用 || 回退（0 是合法坐标）');
+        assert.ok(body.includes('main_default_scale()'), 'scale 缺失时回退 main_default_scale');
+    });
+
+    test('点当前图片返回摄像头：不得置空 currentSourceId（防图片笔画泄漏进摄像头源）', () => {
+        const at = MAIN.indexOf('if (index === state.currentImageIndex && state.currentImage)');
+        assert.ok(at >= 0);
+        const body = MAIN.slice(at, at + 1800);
+        assert.ok(!body.includes('currentSourceId = null;'),
+            '置空会落入首源接管分支（保留现有笔画）→ 图片批注泄漏进 record[cam]');
+        assert.ok(body.includes("await main_update_source('cam');"), '走正常切换分支加载摄像头源记录');
+    });
+
+    test('删除图片同时删除其源记录（孤儿数据不残留）', () => {
+        const at = MAIN.indexOf('function main_delete_image(index)');
+        assert.ok(at >= 0);
+        const body = MAIN.slice(at, at + 1400);
+        assert.ok(body.includes('delete sourceDataStore[imgData.sourceId];'), '按 sourceId 删除源记录');
+    });
+
+    test('撤销按钮对照模式跟随活动窗格（onHistoryChange 注入 + 退出 finally 恢复）', () => {
+        assert.ok(MAIN.includes('onHistoryChange: () => main_compare_update_undo_button()'),
+            'manager 注入 onHistoryChange');
+        assert.ok(MAIN.includes('function main_compare_update_undo_button()'));
+        assert.ok(MAIN.includes('dom.btnUndo.disabled = !canUndo;'), '按钮状态=活动窗格 can_undo');
+        const at = MAIN.indexOf('async function main_compare_restore_single(');
+        const body = MAIN.slice(at, MAIN.indexOf('\n}', at));
+        assert.ok(body.includes('} finally {'), 'restore_single 有 finally');
+        assert.ok(body.includes('if (!main_compare_active()) main_update_history_button_status();'),
+            '退出后按钮恢复单图历史状态');
+    });
+
+    test('pane/manager 历史变化通知链路（compare-pane → compare/index → main.js）', () => {
+        const PANE = read('src/modules/compare/compare-pane.js');
+        const IDX = read('src/modules/compare/index.js');
+        assert.ok(PANE.includes('function _notify_history_change()'), 'pane 有通知助手');
+        assert.ok((PANE.match(/_notify_history_change\(\);/g) || []).length >= 4,
+            '加笔/撤销/重做/清空/换图均通知');
+        assert.ok(IDX.includes('onHistoryChange,'), 'manager 透传给窗格');
+        assert.ok(IDX.includes('try { onHistoryChange(); } catch'), '活动切换也通知');
+    });
+});
+
+describe('导入/窗格选图：Tauri 原生对话框优先（WebView2 input[file] 抑制规避）', () => {
+    const LIB_RS = read('src-tauri/src/lib.rs');
+    const IMG_PROC = read('src-tauri/src/image_processing.rs');
+    const CAPS = JSON.parse(read('src-tauri/capabilities/default.json'));
+
+    test('原生对话框 IPC：plugin:dialog|open + options（camelCase multiple/filters）', () => {
+        assert.ok(MAIN.includes("invoke('plugin:dialog|open', { options })"), 'dialog 插件命令经 invoke 调用');
+        assert.ok(MAIN.includes('multiple: opts.multiple === true'), 'multiple 显式布尔');
+        assert.ok(MAIN.includes('IMAGE_DIALOG_FILTERS'), '有图片过滤器常量');
+    });
+
+    test('Rust 侧 image_read_data_url 命令：魔数检测 MIME + base64 data URL + 大小上限', () => {
+        assert.ok(LIB_RS.includes('image_read_data_url'), 'lib.rs 导入并注册命令');
+        assert.ok(/invoke_handler\([\s\S]*?image_read_data_url,/.test(LIB_RS), '已登记进 invoke_handler');
+        assert.ok(IMG_PROC.includes('#[tauri::command]') && IMG_PROC.includes('pub fn image_read_data_url'),
+            '命令定义存在');
+        assert.ok(IMG_PROC.includes('image_detect_mime'), '魔数检测 MIME');
+        assert.ok(IMG_PROC.includes('MAX_IMAGE_SIZE'), '沿用 50MB 上限');
+    });
+
+    test('capabilities 已含 dialog:allow-open（插件命令授权）', () => {
+        assert.ok(CAPS.permissions.includes('dialog:allow-open'), 'dialog:allow-open 权限在列');
+    });
+
+    test('main_load_image：Tauri 原生优先，取消/失败均有收口，回退 input 方式', () => {
+        const at = MAIN.indexOf('async function main_load_image()');
+        assert.ok(at >= 0);
+        const body = MAIN.slice(at, MAIN.indexOf('\n}', at));
+        assert.ok(body.includes('if (window.__TAURI__)'), '按环境分派');
+        assert.ok(body.includes('main_open_native_file_dialog'), '原生对话框');
+        assert.ok(body.includes('main_read_image_data_url'), '路径 → data URL');
+        assert.ok(body.includes('main_import_images(items)'), '进入共享导入管线');
+        assert.ok(body.includes("console.log('[导入] 用户取消')"), '取消有日志收口');
+        assert.ok(body.includes('main_load_image_via_input()'), '非 Tauri/失败回退 input');
+    });
+
+    test('共享导入管线 main_import_images：错误边界 + 遮罩 finally 收回', () => {
+        const at = MAIN.indexOf('async function main_import_images(items)');
+        assert.ok(at >= 0);
+        const body = MAIN.slice(at, MAIN.indexOf('\n}', at));
+        assert.ok(body.includes('main_show_loading_overlay'), '多文件/大图有遮罩');
+        assert.ok(body.includes('main_hide_loading_overlay();'), 'finally 收回遮罩');
+        assert.ok(body.includes('main_show_error_dialog'), '错误对话框边界');
+        assert.ok(body.includes('currentSourceId = newImgData.sourceId;'), '重绑当前源（防串源）');
+    });
+
+    test('input 回退路径保留（浏览器 dev / 原生失败）：挂载式 input + focus 取消兜底', () => {
+        assert.ok(MAIN.includes('function main_load_image_via_input()'));
+        assert.ok(MAIN.includes('function main_compare_open_image_via_input('));
+        assert.ok((MAIN.match(/input\.style\.display = 'none';/g) || []).length >= 2, '两处挂载式 input');
     });
 });
 
@@ -194,6 +493,16 @@ describe('styles.css：对照布局与活动高亮', () => {
         assert.ok(CSS.includes('.compare-divider.compare-divider-dragging'));
     });
 
+    test('布局契约：pane 默认 flex 允许收缩，分隔线占 12px，内联 flexShrink 覆盖样式表', () => {
+        const paneBlock = CSS.slice(CSS.indexOf('.compare-pane {'), CSS.indexOf('}', CSS.indexOf('.compare-pane {')));
+        assert.ok(paneBlock.includes('flex: 1 1 50%'), '.compare-pane 默认 flex-shrink=1');
+        const dividerBlock = CSS.slice(CSS.indexOf('.compare-divider {'), CSS.indexOf('}', CSS.indexOf('.compare-divider {')));
+        assert.ok(dividerBlock.includes('flex: 0 0 12px'), '分隔线固定 12px 占位');
+        // index.js 以 inline style 设置 flexBasis/flexGrow/flexShrink（inline 优先级高于样式表）
+        const IDX = read('src/modules/compare/index.js');
+        assert.ok(IDX.includes("el.style.flexShrink = '1'"), 'apply_ratio 显式允许收缩');
+    });
+
     test('wrapper 使用 transform-origin 0 0（视图约定：CSS transform 独家承担平移/缩放）', () => {
         const block = CSS.slice(CSS.indexOf('.compare-pane-wrapper'), CSS.indexOf('}', CSS.indexOf('.compare-pane-wrapper')));
         assert.ok(block.includes('transform-origin: 0 0'));
@@ -201,5 +510,10 @@ describe('styles.css：对照布局与活动高亮', () => {
 
     test('退出按钮样式存在', () => {
         assert.ok(CSS.includes('.compare-exit-btn'));
+    });
+
+    test('拖拽视觉反馈样式已落地（落点窗格高亮 + 拖影；compare-drag.js 契约类名）', () => {
+        assert.ok(CSS.includes('.compare-pane-drop-target'), '落点窗格高亮类');
+        assert.ok(CSS.includes('.compare-drag-ghost'), '拖影类');
     });
 });

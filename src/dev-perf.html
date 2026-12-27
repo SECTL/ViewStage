@@ -7,6 +7,31 @@
         开启它，逐场景采集：几何构建 ms、上传字节、draw 调用、缓冲区创建、
         每帧 CPU ms（p50/p95）、GPU pass ms（真机 timestamp-query 可用时）。
 
+  场景组（2026-12 性能第 1/2 批扩展）：
+   1. fixture 基准（render_strokes × 8 例）：几何/上传/绘制/CPU/GPU + **GPU 质量
+      标记列**（P6：ok/zero/stale-suspect 分布；gpuMs p50 剔除 zero 帧后报）。
+   2. 预览 stage 场景组（P1/P5/P8）：begin + 20×submit + end，draw/erase ×
+      h∈{0,200,800}。相位列 = stage:submit p50/p95、track_rect、present_rect、
+      replay p50/p95、layer:render_document、核心帧相位（嵌套语义：按名取值，
+      勿跨层求和）；计数列 = swapchain_resizes/笔（P5）、replays/笔、
+      replay_sections、erase_replays（P8）。
+   3. 驻留文档管线（B 段）场景组（P7）：append / tailrewrite / midedit / undo ×
+      N=800，三列计数 resident_rebuilds / resident_suffix_reuses /
+      resident_gpu_recreates。KPI：稳态书写（append 流）rebuilds 增速=0；
+      O1 后 erase 稳态 suffix_reuses 每笔 +1、rebuilds 不再增长。
+   4. 接入层归因（render_all）场景组（P2，第 2 批）：render_all × 20 帧 append 流
+      （draw / draw+erase 交错两行）。相位列 = integration:render_document p50/p95
+      + 核心帧对照列（嵌套语义：integration:render_document ⊇ resident_sync ⊇
+      geometry_build——按名取值，勿跨层求和）+ integration:stats（接入层自身
+      记账段）。首笔铺底历史成本同由 integration:render_document 观测。
+   5. 启动预热（prewarm）场景组（P4，第 2 批）：渲染器直调（create_wgpu_renderer
+      + init()，预热链核心）与 integration.prewarm() 全链两种模式 × 8 轮。
+      表列 = prewarm:adapter / prewarm:device / prewarm:pipelines / prewarm:surface
+      / prewarm:total 的 p50/p95 + 轮次。真机段（navigator.gpu 存在时）给真实
+      设备读数——这正是本段意义；fake 环境读数仅 CPU 侧。规格中的
+      prewarm:texture / prewarm:history / prewarm:first_present 当前预热范围
+      不产生（离屏纹理首渲染才建、预热不铺历史），不硬造采集点。
+
   打开方式：开发构建下用浏览器/WebView2 直接打开本文件（无 WebGPU 也可用——
         基准跑在与测试同款的 fake GPU 上，确定性与单测一致）；
         若从仓库根目录静态伺服（或 tauri dev），fake 直接 import 测试同款 helper；
@@ -15,7 +40,8 @@
   输出：控制台 + 页面表格 + 可选实时浮层（probe_install_overlay）。
   说明：fake GPU 下 GPU 时间戳列显示「—」（features 为空集，探针按设计静默
         跳过）；真机 WebGPU 复测段落仅当浏览器原生 navigator.gpu 存在时出现，
-        届时若适配器支持 timestamp-query，GPU 列由探针自动填充。
+        届时若适配器支持 timestamp-query，GPU 列由探针自动填充（质量标记列
+        剔除 zero 帧后报 p50）。
 -->
 <html lang="zh-CN">
 <head>
@@ -69,9 +95,12 @@ devtools 控制台实时读数：<code>window.__VIEWSTAGE_PERF__.snapshot()</cod
 <script type="module">
 import {
     probe_install_overlay, probe_remove_overlay,
-    probe_reset, probe_set_enabled, probe_snapshot,
+    probe_frame_end, probe_reset, probe_set_enabled, probe_snapshot,
 } from './modules/canvas/wgpu/wgpu-perf-probe.js';
 import { create_wgpu_renderer } from './modules/canvas/wgpu/wgpu-renderer.js';
+import { create_preview_stage } from './modules/canvas/wgpu/wgpu-annotation-layer.js';
+// P2/P4（第 2 批）：接入层归因（render_all）与启动预热（prewarm）场景组用
+import { create_wgpu_integration } from './modules/canvas/wgpu/wgpu-integration.js';
 
 const logEl = document.getElementById('log');
 const out = (s) => { logEl.textContent += '\n' + s; };
@@ -126,6 +155,9 @@ function inlineCreateFakeGpu() {
                         setBindGroup: (i) => log.push(['setBindGroup', i]),
                         setVertexBuffer: (slot) => log.push(['setVertexBuffer', slot]),
                         setIndexBuffer: (buf) => log.push(['setIndexBuffer', buf && buf.label ? buf.label : '']),
+                        // 与 tests/helpers/fake-gpu.js 记录形状对齐：预览 stage 的
+                        // erase 路径（历史 scissor / 增长重放）会调用 setScissorRect
+                        setScissorRect: (x, y, w, h) => log.push(['setScissorRect', x, y, w, h]),
                         draw: (n) => log.push(['draw', n]),
                         drawIndexed: (n) => log.push(['drawIndexed', n]),
                         end: () => log.push(['endPass']),
@@ -190,6 +222,78 @@ function installFakeGpu(fake) {
     });
 }
 
+// ==================== 预览 stage / 驻留管线（B 段）场景 fixture ====================
+
+/** 预览 stage 与 B 段场景的画布尺寸（与 bench-pipeline-phases.mjs 的 C/B 段同几何） */
+const PW = 1920, PH = 1080;
+
+/** 确定性 LCG（与 bench / perf 测试同款） */
+function lcg(seed) {
+    let s = seed >>> 0;
+    return () => { s = (Math.imul(s, 1664525) + 1013904223) >>> 0; return s / 4294967296; };
+}
+
+/** 历史笔画（N 笔 × 30 点，网格布局全部落在 PW×PH 内；与 bench history() 同构） */
+function historyStrokes(n) {
+    const r = lcg(0xC0FFEE);
+    return Array.from({ length: n }, (_, k) => {
+        const ox = (k % 48) * 40 + r() * 5;
+        const oy = Math.floor(k / 48) * 40 + r() * 5;
+        const w = 4 + (k % 5);
+        const color = ['#3498db', '#e74c3c', '#2ecc71', '#f39c12', '#9b59b6'][k % 5];
+        return {
+            type: 'draw', color, lineWidth: w,
+            points: Array.from({ length: 30 }, (_, i) => {
+                let px = ox + i * 3 + 6 * Math.sin(i * 0.4 + k);
+                let py = oy + i * 3 + 6 * Math.cos(i * 0.35 + k);
+                if (i % 9 === 7) { px += 12; py -= 12; }
+                return { fromX: px, fromY: py, toX: px + 3, toY: py + 3 };
+            }),
+        };
+    });
+}
+
+/** 平滑追加笔（append 事件用，与 bench smoothStroke 同构） */
+function smoothAppend(n = 30) {
+    return {
+        type: 'draw', color: '#e67e22', lineWidth: 5,
+        points: Array.from({ length: n }, (_, i) => {
+            const a = i * 0.05;
+            return {
+                fromX: 600 + i * 4, fromY: 300 + 20 * Math.sin(a),
+                toX: 600 + (i + 1) * 4, toY: 300 + 20 * Math.sin(a + 0.05),
+            };
+        }),
+    };
+}
+
+/** 预览增量段（一段 = count 个 polyline 点，向 +x 递进 14px；与 bench previewItems 同构） */
+function previewItems(count, x0, y0, kind) {
+    const items = [];
+    for (let i = 0; i < count; i++) {
+        const x = x0 + i * 14;
+        const y = y0 + 8 * Math.sin(i * 0.3);
+        items.push({
+            type: kind, fromX: x, fromY: y, toX: x + 14, toY: y + 2,
+            color: kind === 'erase' ? '#000000' : '#3498db', lineWidth: kind === 'erase' ? 20 : 5,
+        });
+    }
+    return items;
+}
+
+/** 假容器替身（预览 stage ensure_canvas 走 appendChild；全程不触真实 DOM） */
+function makeFakeContainer() {
+    return {
+        children: [],
+        appendChild(el) { this.children.push(el); el.parentNode = this; return el; },
+        removeChild(el) {
+            const i = this.children.indexOf(el);
+            if (i >= 0) this.children.splice(i, 1);
+            el.parentNode = null;
+        },
+    };
+}
+
 /** 单场景基准：fresh 渲染器 + FRAMES 帧，返回探针快照 */
 async function runScenario(name, strokes) {
     const fake = createFakeGpu();
@@ -210,12 +314,48 @@ async function runScenario(name, strokes) {
     return { name, snap, submits };
 }
 
+/** 百分位（线性插值；与探针模块 stats 同定义） */
+function percentile(sorted, p) {
+    const n = sorted.length;
+    if (!n) return null;
+    const idx = p * (n - 1);
+    const lo = Math.floor(idx), hi = Math.ceil(idx);
+    return sorted[lo] + (sorted[hi] - sorted[lo]) * (idx - lo);
+}
+
+/**
+ * P6：GPU 读数质量统计——有 gpuMs 的帧的质量分布 + **剔除 zero 帧后**的 p50。
+ * 本机 gpuMs 不可靠（tools/gpu-bench/README.md）：accumulate 读数重复性 ±50%、
+ * 尖峰 25×；zero 帧（gpu_ts_zero：timestamp 写入前读到查询堆）不可采信。
+ */
+function gpuQualityStats(snap) {
+    const frames = (snap.ring || []).filter((f) => f.gpuMs);
+    const dist = { ok: 0, zero: 0, 'stale-suspect': 0 };
+    for (const f of frames) {
+        const q = f.gpuTsQuality;
+        if (q && q in dist) dist[q] += 1;
+    }
+    const good = frames
+        .filter((f) => f.gpuTsQuality !== 'zero')
+        .map((f) => f.gpuMs.total)
+        .sort((a, b) => a - b);
+    return {
+        frames: frames.length,
+        dist,
+        p50Clean: good.length ? percentile(good, 0.5) : null,
+        label: frames.length
+            ? Object.keys(dist).filter((k) => dist[k] > 0).map((k) => `${k}×${dist[k]}`).join(' ')
+            : '—',
+    };
+}
+
 /** 场景 × 指标 行 */
 function metrics(row) {
     const { snap } = row;
     const frames = Math.max(1, snap.frames.total);
     const phase = (k) => snap.summary.phases[k];
     const per = (k) => (snap.counts[k] ? snap.counts[k].total / frames : 0);
+    const gq = gpuQualityStats(snap);
     return {
         geometryP50: phase('geometry_build') ? phase('geometry_build').p50 : null,
         geometryP95: phase('geometry_build') ? phase('geometry_build').p95 : null,
@@ -224,7 +364,8 @@ function metrics(row) {
         buffersCreated: snap.counts.buffers_created ? snap.counts.buffers_created.total : 0,
         cpuP50: snap.summary.cpuMs ? snap.summary.cpuMs.p50 : null,
         cpuP95: snap.summary.cpuMs ? snap.summary.cpuMs.p95 : null,
-        gpuP50: snap.summary.gpuMs ? snap.summary.gpuMs.p50 : null,
+        gpuP50: gq.p50Clean,             // P6：剔除 gpu_ts_zero 帧后的 p50
+        gpuQuality: gq.label,            // P6：质量标记分布（ok/zero/stale-suspect）
         submits: row.submits,
         frames: snap.frames.total,
     };
@@ -232,6 +373,438 @@ function metrics(row) {
 
 const f2 = (v) => (typeof v === 'number' && Number.isFinite(v) ? v.toFixed(2) : '—');
 const f0 = (v) => (typeof v === 'number' && Number.isFinite(v) ? String(Math.round(v)) : '—');
+
+// ==================== 预览 stage 场景组（P1/P5/P8） ====================
+
+/** 预览 stage 一笔生命周期：begin + 20×submit_segments + end（fake GPU） */
+async function runPreviewStageScenario(name, kind, histN) {
+    const fake = createFakeGpu();
+    installFakeGpu(fake);
+    globalThis.window.DRAW_CONFIG = {
+        annotationBackend: 'webgpu', canvasW: PW, canvasH: PH,
+        baseDpr: 1, dprMin: 1, dprMax: 4, dprStep: 0.25, dynamicDprEnabled: false, dpr: 1,
+        penColor: '#3498db', penWidth: 5, eraserSize: 20, penEffectMode: 'off',
+    };
+    globalThis.window.state = { scale: 1, canvasX: 0, canvasY: 0 };
+    const hist = historyStrokes(histN);
+    // 预览 stage 的 ensure_canvas 走 document.createElement('canvas')：临时换入
+    // fake WebGPU 画布（与 Node 测试 installDocumentStub 同款；容器亦为假对象，
+    // 全程不触真实 DOM）。场景结束恢复原函数。
+    const realCreateElement = document.createElement.bind(document);
+    document.createElement = (tag) => (tag === 'canvas'
+        ? createFakeAnnotationCanvas('webgpu', fake.log)
+        : realCreateElement(tag));
+    const stage = create_preview_stage({
+        container: makeFakeContainer(),
+        getConfig: () => globalThis.window.DRAW_CONFIG,
+        getState: () => globalThis.window.state,
+        getStrokes: () => hist,
+        space: 'canvas',
+    });
+    try {
+        probe_set_enabled(true);
+        probe_reset();
+        await stage.begin(hist);
+        const allItems = [];
+        for (let i = 0; i < 20; i++) {
+            const items = previewItems(4, 400 + i * 56, 500, kind);
+            allItems.push(...items);
+            const ok = await stage.submit_segments(items);
+            if (!ok) throw new Error(`submit_segments 失败（${kind}）`);
+        }
+        const tail = previewItems(3, 400 + 20 * 56, 500, kind);
+        allItems.push(...tail);
+        await stage.end(tail);
+        probe_frame_end();   // 保险：收口可能的 dangling 帧（其数据进环）
+        return { name, snap: probe_snapshot(), stageStats: stage.stats };
+    } finally {
+        document.createElement = realCreateElement;
+        stage.destroy();
+    }
+}
+
+/** 预览场景行提取：P1 相位列 + P5/P8 计数列 */
+function previewMetrics(row) {
+    const { snap, stageStats } = row;
+    const p = (k, stat) => {
+        const ph = snap.summary.phases[k];
+        return ph ? ph[stat] : null;
+    };
+    const cnt = (k) => (snap.counts[k] ? snap.counts[k].total : 0);
+    return {
+        submitP50: p('stage:submit', 'p50'), submitP95: p('stage:submit', 'p95'),
+        trackRectP50: p('stage:track_rect', 'p50'),
+        presentRectP50: p('stage:present_rect', 'p50'),
+        replayP50: p('stage:replay', 'p50'), replayP95: p('stage:replay', 'p95'),
+        layerRdP50: p('layer:render_document', 'p50'),
+        geoP50: p('geometry_build', 'p50'), syncP50: p('resident_sync', 'p50'),
+        accP50: p('accumulate', 'p50'), compP50: p('composite', 'p50'), subP50: p('submit', 'p50'),
+        resizes: cnt('swapchain_resizes'),        // P5：每场景 1 笔 → 即每笔次数
+        replays: stageStats.replays,              // P8：每笔重放次数
+        replaySections: cnt('replay_sections'),   // P8：重放涉及区段数
+        eraseReplays: cnt('erase_replays'),       // P8：stats.replays 的探针镜像
+        submits: stageStats.submits,
+    };
+}
+
+async function runPreviewStageGroup() {
+    out('— 预览 stage 场景组（begin + 20×submit + end；fake GPU）—');
+    const cases = [
+        ['preview-draw-h0', 'draw', 0],
+        ['preview-draw-h200', 'draw', 200],
+        ['preview-erase-h0', 'erase', 0],
+        ['preview-erase-h200', 'erase', 200],
+        ['preview-erase-h800', 'erase', 800],
+    ];
+    const rows = [];
+    for (const [name, kind, histN] of cases) {
+        try {
+            const m = previewMetrics(await runPreviewStageScenario(name, kind, histN));
+            rows.push([name, m, null]);
+            out(`${name}: stage:submit p50=${f2(m.submitP50)}ms p95=${f2(m.submitP95)}ms `
+                + `layer:rd p50=${f2(m.layerRdP50)}ms geo p50=${f2(m.geoP50)}ms `
+                + `resizes/笔=${m.resizes} replays/笔=${m.replays} replay_sections=${m.replaySections}`);
+        } catch (e) {
+            const msg = e && e.message ? e.message : String(e);
+            rows.push([name, null, msg]);
+            out(`${name}: 失败 — ${msg}`);
+        }
+    }
+    const phaseHtml = '<h2>预览 stage — 相位归因（P1）</h2><table>'
+        + '<tr><th>场景</th><th>stage:submit p50/p95 ms</th><th>track_rect p50</th>'
+        + '<th>present_rect p50</th><th>stage:replay p50/p95</th><th>layer:render_document p50</th>'
+        + '<th>geo p50</th><th>resident_sync p50</th><th>acc p50</th><th>comp p50</th><th>sub p50</th></tr>'
+        + rows.map(([name, m, err]) => (m
+            ? `<tr><td>${name}</td><td>${f2(m.submitP50)} / ${f2(m.submitP95)}</td>`
+              + `<td>${f2(m.trackRectP50)}</td><td>${f2(m.presentRectP50)}</td>`
+              + `<td>${f2(m.replayP50)} / ${f2(m.replayP95)}</td><td>${f2(m.layerRdP50)}</td>`
+              + `<td>${f2(m.geoP50)}</td><td>${f2(m.syncP50)}</td><td>${f2(m.accP50)}</td>`
+              + `<td>${f2(m.compP50)}</td><td>${f2(m.subP50)}</td></tr>`
+            : `<tr><td>${name}</td><td colspan="10" class="fail">FAIL: ${err}</td></tr>`)).join('')
+        + '</table>'
+        + '<p class="muted">嵌套语义：stage:submit ⊇ layer:render_document ⊇ 核心帧'
+        + '（resident_sync ⊇ geometry_build）——按名取值，勿跨层求和。'
+        + '验收（bench C 段）：每笔提交墙钟 = Σ(stage) + Σ(核心帧) + 残差 &lt;10%。</p>';
+    const countHtml = '<h2>预览 stage — 计数（P5/P8）</h2><table>'
+        + '<tr><th>场景</th><th>swapchain_resizes/笔 (P5)</th><th>replays/笔 (P8)</th>'
+        + '<th>replay_sections</th><th>erase_replays</th><th>提交成功数</th></tr>'
+        + rows.map(([name, m, err]) => (m
+            ? `<tr><td>${name}</td><td>${m.resizes}</td><td>${m.replays}</td>`
+              + `<td>${m.replaySections}</td><td>${m.eraseReplays}</td><td>${m.submits}</td></tr>`
+            : `<tr><td>${name}</td><td colspan="5" class="fail">FAIL: ${err}</td></tr>`)).join('')
+        + '</table>'
+        + '<p class="muted">KPI：稳态 erase 每笔 replays ≤ 1（ERASE_HISTORY_PAD_MIN=512/'
+        + 'RATIO=0.5 摊销外扩命中）；稳态一笔交换链 resize 次数 ≤ 包络盒跨越的量化格数；'
+        + 'begin 不引入 resize（D3D12 ResizeBuffers 需等在途 Present，卡顿高风险点）。</p>';
+    return phaseHtml + countHtml;
+}
+
+// ==================== 驻留文档管线（B 段）场景组（P7） ====================
+
+/** B 段场景：fresh 渲染器 → warmup（事件前历史落表面）→ 单事件 → 探针快照 */
+async function runResidentScenario(kind, n) {
+    const fake = createFakeGpu();
+    installFakeGpu(fake);
+    const canvas = createFakeAnnotationCanvas('webgpu', fake.log);
+    const renderer = create_wgpu_renderer(canvas);
+    if (!(await renderer.init())) throw new Error('renderer.init() 失败');
+    renderer.resize(PW, PH, 1);
+    const hist = historyStrokes(n);
+    const opts = {
+        penEffectMode: 'off', penWidth: 5, eraserSize: 20, penColor: '#3498db',
+        scale: 1, offsetX: 0, offsetY: 0,
+    };
+    probe_set_enabled(true);
+    probe_reset();
+    await renderer.render_document(hist, opts);   // warmup：事件前历史落表面（稳态）
+    let after = hist;
+    if (kind === 'append') {
+        after = [...hist, smoothAppend()];
+    } else if (kind === 'tailrewrite') {
+        // 等长尾笔改写：末笔末点改写 → lcp === next.length-1 → O1 后缀分支
+        const last = hist[n - 1];
+        const pts = last.points.map((p, i) => (i === last.points.length - 1 ? { ...p, toX: p.toX + 7 } : p));
+        after = [...hist.slice(0, -1), { ...last, points: pts }];
+    } else if (kind === 'midedit') {
+        // 真中段改写：中间笔被替换 → 整表重建（O1 不适用——反向对照）
+        after = hist.map((s, i) => {
+            if (i !== Math.floor(n / 2)) return s;
+            const pts = s.points.map((p) => ({ ...p }));
+            pts[pts.length - 1].toX += 7;
+            return { ...s, points: pts };
+        });
+    } else if (kind === 'undo') {
+        after = hist.slice(0, -1);
+    }
+    probe_reset();
+    await renderer.render_document(after, opts);
+    const snap = probe_snapshot();
+    const stats = renderer.document_stats();
+    renderer.destroy();
+    const cnt = (k) => (snap.counts[k] ? snap.counts[k].total : 0);
+    return {
+        name: `${kind}-N${n}`,
+        delta: stats.lastDelta,
+        rebuilds: cnt('resident_rebuilds'),
+        suffix: cnt('resident_suffix_reuses'),
+        recreates: cnt('resident_gpu_recreates'),
+        uploadBytes: stats.lastUploadBytes,
+    };
+}
+
+async function runResidentGroup() {
+    out('— 驻留文档管线（B 段）场景组（P7 计数）—');
+    const rows = [];
+    for (const kind of ['append', 'tailrewrite', 'midedit', 'undo']) {
+        try {
+            const r = await runResidentScenario(kind, 800);
+            rows.push(r);
+            out(`${r.name}: delta=${r.delta} rebuilds=${r.rebuilds} suffix_reuses=${r.suffix} `
+                + `gpu_recreates=${r.recreates} upload=${f0(r.uploadBytes)}B`);
+        } catch (e) {
+            const msg = e && e.message ? e.message : String(e);
+            rows.push({ name: `${kind}-N800`, fail: msg });
+            out(`${kind}-N800: 失败 — ${msg}`);
+        }
+    }
+    return '<h2>驻留文档管线（B 段）— P7 计数</h2><table>'
+        + '<tr><th>场景</th><th>lastDelta</th><th>resident_rebuilds</th>'
+        + '<th>resident_suffix_reuses</th><th>resident_gpu_recreates</th><th>上传字节</th></tr>'
+        + rows.map((r) => (r.fail
+            ? `<tr><td>${r.name}</td><td colspan="5" class="fail">FAIL: ${r.fail}</td></tr>`
+            : `<tr><td>${r.name}</td><td>${r.delta}</td><td>${r.rebuilds}</td>`
+              + `<td>${r.suffix}</td><td>${r.recreates}</td><td>${f0(r.uploadBytes)}</td></tr>`)).join('')
+        + '</table>'
+        + '<p class="muted">KPI：稳态书写（append 流）resident_rebuilds 增速=0；O1 后 erase 稳态 '
+        + 'suffix_reuses 每笔 +1、rebuilds 不再增长。tailrewrite = 等长尾笔改写（同走 O1 分支）；'
+        + 'midedit = 真中段改写（仍整表重建，O1 不适用）；undo = 纯截断（不重建）。</p>';
+}
+
+// ==================== 接入层归因（render_all）场景组（P2，第 2 批） ====================
+
+/** P2 场景帧数：append 流 p50/p95 需要一定样本（首帧整表重建，其后逐帧追加） */
+const INTEGRATION_FRAMES = 20;
+
+/** 每帧追加笔（变颜色/宽度避免同签名去重；与 B 段 append 同构的稳态口径） */
+function varyStroke(k) {
+    const base = smoothAppend(30);
+    return { ...base, color: ['#e67e22', '#27ae60', '#8e44ad', '#16a085'][k % 4], lineWidth: 4 + (k % 4) };
+}
+
+/**
+ * P2 场景：render_all × INTEGRATION_FRAMES 帧（fake GPU）。首帧整表重建、其后
+ * 逐帧 append；ensure_surface 走 document.createElement → 临时换入 fake 画布
+ * （与预览场景同款，全程不触真实 DOM）。
+ */
+async function runIntegrationScenario(name, kind) {
+    const fake = createFakeGpu();
+    installFakeGpu(fake);
+    globalThis.window.DRAW_CONFIG = {
+        annotationBackend: 'webgpu', canvasW: PW, canvasH: PH,
+        baseDpr: 1, dprMin: 1, dprMax: 4, dprStep: 0.25, dynamicDprEnabled: false, dpr: 1,
+        penColor: '#3498db', penWidth: 5, eraserSize: 20, penEffectMode: 'off',
+    };
+    globalThis.window.state = { scale: 1, canvasX: 0, canvasY: 0 };
+    const hist = historyStrokes(200);
+    if (kind === 'mixed') {
+        // draw/erase 交错历史（三个连续同类型 run）——归因相位仍包裹单次 render_document
+        const src = hist[100];
+        hist.splice(100, 0, {
+            type: 'erase', color: '#000000', lineWidth: 20, eraserSize: 20,
+            points: src.points.map((p) => ({ ...p })),
+        });
+    }
+    const realCreateElement = document.createElement.bind(document);
+    document.createElement = (tag) => (tag === 'canvas'
+        ? createFakeAnnotationCanvas('webgpu', fake.log)
+        : realCreateElement(tag));
+    try {
+        const integration = create_wgpu_integration({
+            container: makeFakeContainer(),
+            getConfig: () => globalThis.window.DRAW_CONFIG,
+            getState: () => globalThis.window.state,
+            getStrokes: () => hist,
+        });
+        probe_set_enabled(true);
+        probe_reset();
+        let list = hist;
+        for (let i = 0; i < INTEGRATION_FRAMES; i++) {
+            list = [...list, varyStroke(i)];
+            const ok = await integration.render_all(list, { space: 'canvas' });
+            if (!ok) throw new Error(`render_all 失败（${name}）`);
+        }
+        probe_frame_end();   // 保险：收口可能的 dangling 帧（其数据进环）
+        const snap = probe_snapshot();
+        integration.destroy();
+        return { name, snap };
+    } finally {
+        document.createElement = realCreateElement;
+    }
+}
+
+/** P2 场景行提取：integration:render_document 相位列 + 核心帧对照列 + 嵌套校验 */
+function integrationMetrics(row) {
+    const p = (k, stat) => { const ph = row.snap.summary.phases[k]; return ph ? ph[stat] : null; };
+    const rd50 = p('integration:render_document', 'p50');
+    const sync50 = p('resident_sync', 'p50');
+    return {
+        rdP50: rd50, rdP95: p('integration:render_document', 'p95'),
+        syncP50: sync50, geoP50: p('geometry_build', 'p50'),
+        statsP50: p('integration:stats', 'p50'),
+        nesting: (rd50 != null && sync50 != null) ? (rd50 >= sync50 ? '✓' : '✗') : '—',
+        frames: row.snap.frames.total,
+    };
+}
+
+async function runIntegrationGroup() {
+    out('— 接入层归因（render_all）场景组（P2；fake GPU × ' + INTEGRATION_FRAMES + ' 帧 append 流）—');
+    const cases = [
+        ['integration-draw', 'draw'],
+        ['integration-mixed', 'mixed'],
+    ];
+    const rows = [];
+    for (const [name, kind] of cases) {
+        try {
+            const m = integrationMetrics(await runIntegrationScenario(name, kind));
+            rows.push([name, m, null]);
+            out(`${name}: integration:render_document p50=${f2(m.rdP50)}ms p95=${f2(m.rdP95)}ms `
+                + `resident_sync p50=${f2(m.syncP50)}ms geo p50=${f2(m.geoP50)}ms `
+                + `stats p50=${f2(m.statsP50)}ms 嵌套(rd≥sync)=${m.nesting}`);
+        } catch (e) {
+            const msg = e && e.message ? e.message : String(e);
+            rows.push([name, null, msg]);
+            out(`${name}: 失败 — ${msg}`);
+        }
+    }
+    return '<h2>接入层归因（render_all）— P2 相位归因</h2><table>'
+        + '<tr><th>场景</th><th>integration:render_document p50/p95 ms</th>'
+        + '<th>resident_sync p50</th><th>geometry_build p50</th>'
+        + '<th>integration:stats p50</th><th>嵌套(rd≥sync)</th><th>帧数</th></tr>'
+        + rows.map(([name, m, err]) => (m
+            ? `<tr><td>${name}</td><td>${f2(m.rdP50)} / ${f2(m.rdP95)}</td>`
+              + `<td>${f2(m.syncP50)}</td><td>${f2(m.geoP50)}</td><td>${f2(m.statsP50)}</td>`
+              + `<td>${m.nesting}</td><td>${m.frames}</td></tr>`
+            : `<tr><td>${name}</td><td colspan="6" class="fail">FAIL: ${err}</td></tr>`)).join('')
+        + '</table>'
+        + '<p class="muted">嵌套语义：integration:render_document ⊇ 核心帧'
+        + '（resident_sync ⊇ geometry_build）——按名取值，勿跨层求和。'
+        + 'integration:stats = 接入层自身记账段（stats 装配 → 渲染核心开帧前的同步前奏）。'
+        + '首笔铺底历史成本同由 integration:render_document 相位观测'
+        + '（O1 后稳态首笔已 ~3ms，铺底仅 teardown 重建/大数据源切换场景）。</p>';
+}
+
+// ==================== 启动预热（prewarm）场景组（P4，第 2 批） ====================
+
+/** P4 轮次：p50/p95 需要一定样本；真机设备初始化方差大，8 轮足以观察分位 */
+const PREWARM_ROUNDS = 8;
+
+/** 场景配置（integration.prewarm 经 resolve_view 读 DRAW_CONFIG；与预览场景同款） */
+function installPrewarmConfig() {
+    globalThis.window.DRAW_CONFIG = {
+        annotationBackend: 'webgpu', canvasW: PW, canvasH: PH,
+        baseDpr: 1, dprMin: 1, dprMax: 4, dprStep: 0.25, dynamicDprEnabled: false, dpr: 1,
+        penColor: '#3498db', penWidth: 5, eraserSize: 20, penEffectMode: 'off',
+    };
+    globalThis.window.state = { scale: 1, canvasX: 0, canvasY: 0 };
+}
+
+/**
+ * 单轮预热。mode='renderer' → create_wgpu_renderer + init() 直调（预热链核心：
+ * adapter/device/pipelines 三相位）；mode='integration' → integration.prewarm()
+ * 全链（ensure_surface + renderer.init，另含 surface/total 两相位）。
+ * real=true → 真机路径（真 navigator.gpu + 真 DOM 画布 = 真实设备读数，
+ * 这正是本段意义）；否则 fake GPU（每轮 fresh：新设备 → 管线缓存必然 miss，
+ * 度量真实编译路径）。
+ */
+async function runPrewarmRound(mode, real) {
+    if (!real) {
+        installFakeGpu(createFakeGpu());
+    }
+    if (mode === 'renderer') {
+        const canvas = real
+            ? document.createElement('canvas')
+            : createFakeAnnotationCanvas('webgpu');
+        const renderer = create_wgpu_renderer(canvas);
+        try { return await renderer.init(); } finally { renderer.destroy(); }
+    }
+    // integration 全链：容器为 detached（fake = 假对象；真机 = 离屏真 div，
+    // ensure_surface 的画布 append 其中，不触真实页面 DOM）
+    const container = real ? document.createElement('div') : makeFakeContainer();
+    const integration = create_wgpu_integration({
+        container,
+        getConfig: () => globalThis.window.DRAW_CONFIG,
+        getState: () => globalThis.window.state,
+    });
+    try { return await integration.prewarm(); } finally { integration.destroy(); }
+}
+
+async function runPrewarmGroup(real) {
+    const envLabel = real ? '真机' : 'fake GPU';
+    out(`— 启动预热（prewarm）场景组（P4；${envLabel} × ${PREWARM_ROUNDS} 轮/模式）—`);
+    installPrewarmConfig();
+    const modes = [
+        ['prewarm-renderer（渲染器直调）', 'renderer'],
+        ['prewarm-integration（integration.prewarm 全链）', 'integration'],
+    ];
+    const rows = [];
+    for (const [label, mode] of modes) {
+        probe_set_enabled(true);
+        probe_reset();
+        let okRounds = 0;
+        // 仅 fake 模式临时换入 fake 画布（真机模式用真实 document.createElement）
+        const realCreateElement = real ? null : document.createElement.bind(document);
+        if (!real) {
+            document.createElement = (tag) => (tag === 'canvas'
+                ? createFakeAnnotationCanvas('webgpu')
+                : realCreateElement(tag));
+        }
+        try {
+            for (let i = 0; i < PREWARM_ROUNDS; i++) {
+                if (await runPrewarmRound(mode, real)) okRounds += 1;
+                probe_frame_end();   // 收口 measure 自动开的帧（快照只统计已封存帧）
+            }
+        } finally {
+            if (!real) document.createElement = realCreateElement;
+        }
+        const snap = probe_snapshot();
+        const p50 = (k) => { const s = snap.summary.phases[k]; return s ? s.p50 : null; };
+        rows.push({ label, snap, okRounds });
+        out(`${label}: adapter p50=${f2(p50('prewarm:adapter'))}ms `
+            + `device p50=${f2(p50('prewarm:device'))}ms pipelines p50=${f2(p50('prewarm:pipelines'))}ms `
+            + `surface p50=${f2(p50('prewarm:surface'))}ms total p50=${f2(p50('prewarm:total'))}ms `
+            + `（${okRounds}/${PREWARM_ROUNDS} 成功）`);
+    }
+    const cell = (snap, k) => {
+        const s = snap.summary.phases[k];
+        return s ? `${f2(s.p50)} / ${f2(s.p95)}` : '—';
+    };
+    return '<h2>启动预热（prewarm）— P4 KPI 相位（' + envLabel + '）</h2><table>'
+        + '<tr><th>模式</th><th>轮次(成功)</th>'
+        + '<th>prewarm:adapter p50/p95 ms</th><th>prewarm:device p50/p95 ms</th>'
+        + '<th>prewarm:pipelines p50/p95 ms</th><th>prewarm:surface p50/p95 ms</th>'
+        + '<th>prewarm:total p50/p95 ms</th></tr>'
+        + rows.map((r) => (
+            `<tr><td>${r.label}</td><td>${PREWARM_ROUNDS} (${r.okRounds})</td>`
+            + `<td>${cell(r.snap, 'prewarm:adapter')}</td>`
+            + `<td>${cell(r.snap, 'prewarm:device')}</td>`
+            + `<td>${cell(r.snap, 'prewarm:pipelines')}</td>`
+            + `<td>${cell(r.snap, 'prewarm:surface')}</td>`
+            + `<td>${cell(r.snap, 'prewarm:total')}</td></tr>`
+        )).join('')
+        + '</table>'
+        + '<p class="muted">KPI 预期量级（tests/canvas/wgpu/bench/4k-baseline.md；'
+        + 'Intel UHD 630/Dawn/D3D12）：adapter ~1-10ms、device ~5-50ms、pipelines '
+        + '真机大头之一（WGSL 编译 ×3，PIPELINE_CACHE 按 device 键控、新设备必然 '
+        + 'miss）；首笔收益 = 预热前 begin.wall 600-1300ms → 预热后 &lt;50ms'
+        + '（GPU 工作量搬家不消失，begin.gpu 不变）。嵌套语义：prewarm:total ⊇ '
+        + 'prewarm:surface + prewarm:adapter/device/pipelines——按名取值，勿跨层'
+        + '求和。prewarm:texture / prewarm:history / prewarm:first_present 当前预热'
+        + '范围不产生（离屏纹理首渲染才建、预热不铺历史）→ 不硬造采集点；历史铺底'
+        + '成本由首笔 render_document 的 integration:render_document 相位观测'
+        + '（O1 后稳态首笔已 ~3ms，铺底仅 teardown 重建/大数据源切换场景）。'
+        + 'fake 环境读数为 CPU 侧（fake GPU 无真实设备成本）；真机段（navigator.gpu '
+        + '存在时）给真实设备读数。</p>';
+}
 
 async function runBenchmarks() {
     logEl.textContent = '初始化中…';
@@ -245,7 +818,8 @@ async function runBenchmarks() {
             rows.push([name, m, 'OK']);
             out(`${name}: 几何 p50=${f2(m.geometryP50)}ms 上传/push=${f0(m.bytesPerFrame)}B `
                 + `draw/帧=${f2(m.drawsPerFrame)} 缓冲创建=${m.buffersCreated} `
-                + `CPU p50=${f2(m.cpuP50)}ms p95=${f2(m.cpuP95)}ms GPU p50=${f2(m.gpuP50)}ms`);
+                + `CPU p50=${f2(m.cpuP50)}ms p95=${f2(m.cpuP95)}ms GPU p50=${f2(m.gpuP50)}ms `
+                + `质量[${m.gpuQuality}]`);
         } catch (e) {
             rows.push([name, null, 'FAIL']);
             out(`${name}: 失败 — ${e && e.message ? e.message : e}`);
@@ -254,17 +828,25 @@ async function runBenchmarks() {
     const anyFail = rows.some(r => r[2] === 'FAIL');
     out(anyFail ? '判定：FAIL（存在场景失败）' : '判定：OK（fake GPU 基准完成；数据为 CPU 侧读数）');
 
-    document.getElementById('results').innerHTML =
-        '<table><tr><th>场景</th><th>几何构建 p50 ms</th><th>几何构建 p95 ms</th>'
+    let html = '<h2>fixture 基准（render_strokes × fake GPU）</h2>'
+        + '<table><tr><th>场景</th><th>几何构建 p50 ms</th><th>几何构建 p95 ms</th>'
         + '<th>上传字节/帧</th><th>draw 调用/帧</th><th>缓冲区创建(总)</th>'
-        + '<th>CPU ms p50</th><th>CPU ms p95</th><th>GPU ms p50</th></tr>'
+        + '<th>CPU ms p50</th><th>CPU ms p95</th><th>GPU ms p50</th><th>GPU 质量 (P6)</th></tr>'
         + rows.map(([name, m, verdict]) => (m
             ? `<tr><td>${name}</td><td>${f2(m.geometryP50)}</td><td>${f2(m.geometryP95)}</td>`
               + `<td>${f0(m.bytesPerFrame)}</td><td>${f2(m.drawsPerFrame)}</td><td>${m.buffersCreated}</td>`
-              + `<td>${f2(m.cpuP50)}</td><td>${f2(m.cpuP95)}</td><td>${f2(m.gpuP50)}</td></tr>`
-            : `<tr><td>${name}</td><td colspan="8" class="fail">${verdict}</td></tr>`)).join('')
+              + `<td>${f2(m.cpuP50)}</td><td>${f2(m.cpuP95)}</td><td>${f2(m.gpuP50)}</td>`
+              + `<td>${m.gpuQuality}</td></tr>`
+            : `<tr><td>${name}</td><td colspan="9" class="fail">${verdict}</td></tr>`)).join('')
         + '</table>'
-        + '<p class="muted">说明：缓冲区创建应集中在首帧（buffer 复用增长）；若每帧非 0 即存在反复重分配。</p>';
+        + '<p class="muted">说明：缓冲区创建应集中在首帧（buffer 复用增长）；若每帧非 0 即存在反复重分配。'
+        + 'GPU 质量列（P6）：ok/zero/stale-suspect 分布；GPU p50 为剔除 zero 帧（gpu_ts_zero）后的分位'
+        + '（本机 gpuMs 不可靠——accumulate 读数重复性 ±50%、尖峰 25×）。</p>';
+    html += await runPreviewStageGroup();
+    html += await runResidentGroup();
+    html += await runIntegrationGroup();
+    html += await runPrewarmGroup(false);
+    document.getElementById('results').innerHTML = html;
     if (realGpu) out('检测到真机 WebGPU：见下「真机复测」段');
 }
 
@@ -285,12 +867,24 @@ async function runRealGpu() {
         for (let i = 0; i < FRAMES; i++) {
             await renderer.render_strokes(strokes, { scale: 1, offsetX: 0, offsetY: 0 });
         }
-        const m = metrics({ snap: probe_snapshot(), submits: 0 });
+        const snap = probe_snapshot();
+        const m = metrics({ snap, submits: 0 });
+        // P5：swapchain_resizes（render_strokes 循环不经 set_present_rect → 应为 0；
+        // 真机 preview 矩阵的 swapchain_resizes/笔 列属第 3 批 run-edge.mjs 范围）
+        const resizes = snap.counts.swapchain_resizes ? snap.counts.swapchain_resizes.total : 0;
         out(`${name}（真机）: CPU p50=${f2(m.cpuP50)}ms p95=${f2(m.cpuP95)}ms `
-            + `GPU p50=${f2(m.gpuP50)}ms（timestamp-query 不可用时为 —）`);
+            + `GPU p50=${f2(m.gpuP50)}ms（timestamp-query 不可用时为 —）`
+            + ` 质量[${m.gpuQuality}] swapchain_resizes=${resizes}`);
         renderer.destroy();
     } catch (e) {
         out(`真机复测失败（不影响 fake 基准）：${e && e.message ? e.message : e}`);
+    }
+    // P4 真机预热场景组：真实设备读数（真 navigator.gpu + 真 DOM 画布——这正是
+    // 本段意义；fake 环境段已在 runBenchmarks 跑过，两者同构可对照）
+    try {
+        document.getElementById('results').innerHTML += await runPrewarmGroup(true);
+    } catch (e) {
+        out(`真机预热场景组失败（不影响上述结果）：${e && e.message ? e.message : e}`);
     }
 }
 

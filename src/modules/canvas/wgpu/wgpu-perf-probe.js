@@ -51,8 +51,13 @@ const GPU_MAP_MODE_READ = (typeof GPUMapMode !== 'undefined' && GPUMapMode.READ)
 /** 全局开关：默认 false（禁用态零行为变化、零分配） */
 let enabled = false;
 
-/** 当前打开中的帧（null = 无）。字段：atMs / phases / counts / lastMark / lastTs / gpuMs */
+/** 当前打开中的帧（null = 无）。字段：atMs / phases / counts / lastMark / lastTs / gpuMs / gpuTsQuality */
 let cur = null;
+/**
+ * 上一帧的 GPU pass 读数（P6 stale-suspect 判据：与上一帧完全相同的非零读数 =
+ * 疑似读到同一陈旧值）。仅 _gpuCollect 内写入（禁用态不可达）；probe_reset 清空。
+ */
+let lastGpuPasses = null;
 /** 已封存帧的环形缓存（旧 → 新，封存记录形状见 seal()） */
 const ring = [];
 /** 全时段计数总量（name → n） */
@@ -94,6 +99,7 @@ export function probe_frame_begin() {
         lastMark: null,
         lastTs: 0,
         gpuMs: null,
+        gpuTsQuality: null,
     };
     if (gpu.active) { gpu.slotCount = 0; gpu.slots.length = 0; }
     return cur;
@@ -120,6 +126,8 @@ function seal() {
         atMs: f.atMs,
         cpuMs: Math.max(0, now - f.atMs),
         gpuMs: f.gpuMs || null,
+        // P6：帧级 GPU 读数质量标记（'ok' | 'zero' | 'stale-suspect' | null=无 GPU 数据）
+        gpuTsQuality: f.gpuTsQuality || null,
         phases: f.phases,
         counts: f.counts,
     };
@@ -142,6 +150,7 @@ function ensureOpen() {
             lastMark: null,
             lastTs: 0,
             gpuMs: null,
+            gpuTsQuality: null,
         };
     }
     return cur;
@@ -273,6 +282,7 @@ function cloneRecord(f) {
         atMs: f.atMs,
         cpuMs: f.cpuMs,
         gpuMs: f.gpuMs ? { total: f.gpuMs.total, passes: { ...f.gpuMs.passes } } : null,
+        gpuTsQuality: f.gpuTsQuality || null,   // P6：帧级 GPU 读数质量标记
         phases,
         counts,
     };
@@ -312,6 +322,7 @@ export function probe_reset() {
     totals = Object.create(null);
     allTime = { count: 0, sum: 0, min: Infinity, max: -Infinity };
     seq = 0;
+    lastGpuPasses = null;   // P6：stale-suspect 判据的上一帧读数一并清空
     probe_gpu_unbind();
 }
 
@@ -426,18 +437,53 @@ async function _gpuCollect(device) {
         const view = new BigInt64Array(gpu.readback.getMappedRange());
         const passes = {};
         let total = 0;
+        let anyZero = false;
         for (const slot of gpu.slots) {
             const ns = Number(view[slot.end] - view[slot.begin]);
             const ms = ns > 0 ? ns / 1e6 : 0;
+            if (ms === 0) {
+                anyZero = true;
+                // PERF-PROBE(P6)：时间戳读数为 0（Intel/D3D12+Dawn 已知：紧接提交的
+                // resolve 可能读到 timestamp 写入之前的查询堆；本机 gpuMs 不可靠，
+                // 见 tools/gpu-bench/README.md——消费方按帧质量标记剔除后再报分位）
+                if (probe_enabled()) probe_count('gpu_ts_zero');
+            }
             passes[slot.name] = ms;
             total += ms;
         }
-        if (cur) cur.gpuMs = { total, passes };
+        // PERF-PROBE(P6)：帧级读数质量标记
+        //  - 'zero'：任一读数为 0（本帧 GPU 数据不可用，汇总时应剔除）；
+        //  - 'stale-suspect'：全部非零且与上一帧读数逐元素相同（疑似同一陈旧值，
+        //    accumulate 读数重复性 ±50%、尖峰 25× 的极端情形）；
+        //  - 'ok'：其余。
+        let quality = 'ok';
+        if (anyZero) quality = 'zero';
+        else if (_gpuPassesIdentical(passes, lastGpuPasses)) quality = 'stale-suspect';
+        lastGpuPasses = passes;
+        if (cur) {
+            cur.gpuMs = { total, passes };
+            cur.gpuTsQuality = quality;
+        }
         try { gpu.readback.unmap(); } catch { /* 已失效的映射忽略 */ }
-        return { total, passes };
+        return { total, passes, quality };
     } catch (err) {
         return null;
     }
+}
+
+/**
+ * 两帧 GPU pass 读数是否逐元素相同且全部非零（P6 stale-suspect 判据）。
+ * 任一侧缺失 / 空 / 键集不同 / 存在非正值 → false。
+ */
+function _gpuPassesIdentical(a, b) {
+    if (!a || !b) return false;
+    const ak = Object.keys(a);
+    if (ak.length === 0 || ak.length !== Object.keys(b).length) return false;
+    for (const k of ak) {
+        const v = a[k];
+        if (!(v > 0) || v !== b[k]) return false;
+    }
+    return true;
 }
 
 // ==================== dev 浮層（仅 DOM 可用且 enabled） ====================

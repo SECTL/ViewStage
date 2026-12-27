@@ -1081,3 +1081,68 @@ describe('源码契约 — main.js 接线与双绘防线', () => {
         assert.ok(/export function create_preview_stage/.test(layerSrc));
     });
 });
+
+// ==================== E. prewarm（进入对照时的预热） ====================
+
+describe('预览 stage — prewarm（进入对照时预热，首笔零初始化）', () => {
+    /** requestDevice 计数桩（断言首笔复用预热核心、不重付设备请求） */
+    function countDeviceRequests() {
+        let n = 0;
+        const orig = fake.adapter.requestDevice.bind(fake.adapter);
+        fake.adapter.requestDevice = async (desc) => { n += 1; return orig(desc); };
+        return () => n;
+    }
+
+    test('webgpu：预热成功 → 画布已建但隐藏、设备+管线完成、零提交', async () => {
+        const devices = countDeviceRequests();
+        const stage = makeStage();
+        assert.equal(await stage.prewarm(), true);
+        assert.equal(created.length, 1, '画布应入容器');
+        assert.equal(stage.canvas.style.visibility, 'hidden', '预热期间画布保持隐藏');
+        assert.equal(stage.active, false, '预热不开始笔画会话');
+        assert.ok(devices() >= 1, '设备初始化应在预热期完成');
+        assert.ok(logCount(fake.log, 'createRenderPipeline') >= 1, '管线应在预热期编译');
+        assert.equal(logCount(fake.log, 'submit'), 0, '预热不得提交任何命令（不渲染不呈现）');
+    });
+
+    test('首笔复用预热核心：begin/submit 成功且不重付 requestDevice', async () => {
+        const devices = countDeviceRequests();
+        const stage = makeStage();
+        assert.equal(await stage.prewarm(), true);
+        const afterPrewarm = devices();
+
+        assert.equal(await stage.begin([]), true);
+        assert.equal(await stage.submit_segments([seg(0, 0, 30, 20)]), true);
+        assert.equal(await stage.end([]), true);
+
+        assert.equal(devices(), afterPrewarm, '预热后首笔不得重付设备请求');
+        assert.equal(stage.unavailable, false);
+        assert.ok(logCount(fake.log, 'submit') >= 1, '首笔应真实提交');
+    });
+
+    test('非 webgpu：prewarm 返回 false 且零副作用', async () => {
+        baseConfig({ annotationBackend: 'canvas2d' });
+        const stage = makeStage();
+        assert.equal(await stage.prewarm(), false);
+        assert.equal(created.length, 0, '不得创建任何 DOM');
+        assert.equal(fake.log.length, 0, '不得触碰 GPU');
+    });
+
+    test('failDevice：预热失败静默——false、不 sticky、不触发 onInactive', async () => {
+        const inactiveReasons = [];
+        fake = createFakeGpu({ failDevice: true });
+        installNavigator({ gpu: fake.gpu });
+        const stage = makeStage({ hooks: { onInactive: (r) => inactiveReasons.push(r) } });
+        assert.equal(await stage.prewarm(), false);
+        assert.equal(stage.unavailable, false, '瞬时失败不 sticky（首笔走既有惰性路径）');
+        assert.equal(inactiveReasons.length, 0, '预热失败不得触发 onInactive 回退钩子');
+    });
+
+    test('destroyed 后 prewarm 恒 false（零副作用）', async () => {
+        const stage = makeStage();
+        stage.destroy();
+        assert.equal(await stage.prewarm(), false);
+        assert.equal(created.length, 0);
+        assert.equal(fake.log.length, 0);
+    });
+});

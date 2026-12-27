@@ -50,6 +50,7 @@ import {
 } from '../../../src/modules/canvas/wgpu/wgpu-perf-probe.js';
 import { create_wgpu_renderer } from '../../../src/modules/canvas/wgpu/wgpu-renderer.js';
 import { create_wgpu_integration } from '../../../src/modules/canvas/wgpu/wgpu-integration.js';
+import { create_preview_stage } from '../../../src/modules/canvas/wgpu/wgpu-annotation-layer.js';
 
 installBrowserEnv(); // window = globalThis（__VIEWSTAGE_PERF__ 暴露 + DRAW_CONFIG 读写）
 
@@ -172,6 +173,52 @@ function createFakeGpuTimestamps(passNs = [1_000_000, 2_000_000]) {
                 t += BigInt(passNs[k] ?? 0);
             }
             buf.mapAsync = async () => { fake.log.push(['mapAsync']); };
+            buf.getMappedRange = () => view.buffer;
+            buf.unmap = () => {};
+        }
+        return buf;
+    };
+    return fake;
+}
+
+/**
+ * 增强 fake（P6 变体）：timestamp-query 特性 + **逐帧可控**时间戳。
+ * framesNs[k] = 第 k 次 collect 的各 pass 时长（ns）；用尽后重复最后一帧
+ * （模拟真机「每帧读到相同读数」的 stale 情形）。与 createFakeGpuTimestamps
+ * 的固定读数不同：mapAsync 时按当前帧序号重填 (begin, end) 对。
+ */
+function createFakeGpuTimestampsVaried(framesNs) {
+    const fake = createFakeGpu();
+    fake.device.features = new Set(['timestamp-query']);
+    fake.device.createQuerySet = (desc) => {
+        fake.log.push(['createQuerySet', desc.type, desc.count]);
+        return { type: desc.type, count: desc.count };
+    };
+    const originalEncoder = fake.device.createCommandEncoder.bind(fake.device);
+    fake.device.createCommandEncoder = (desc) => {
+        const enc = originalEncoder(desc);
+        enc.resolveQuerySet = (qs, first, count) => fake.log.push(['resolveQuerySet', first, count]);
+        enc.copyBufferToBuffer = (src, so, dst, doff, size) => fake.log.push(['copyBufferToBuffer', size]);
+        return enc;
+    };
+    const originalCreateBuffer = fake.device.createBuffer.bind(fake.device);
+    let collectIndex = 0;
+    fake.device.createBuffer = (desc) => {
+        const buf = originalCreateBuffer(desc);
+        if (desc.usage & 1) { // MAP_READ：时间戳回收 buffer
+            const view = new BigInt64Array(8);
+            buf.mapAsync = async () => {
+                fake.log.push(['mapAsync']);
+                const ns = framesNs[Math.min(collectIndex, framesNs.length - 1)] || [];
+                collectIndex++;
+                let t = 0n;
+                for (let k = 0; k < 4; k++) {
+                    const d = BigInt(ns[k] ?? 0);
+                    view[2 * k] = t;
+                    view[2 * k + 1] = t + d;
+                    t += d;
+                }
+            };
             buf.getMappedRange = () => view.buffer;
             buf.unmap = () => {};
         }
@@ -506,6 +553,78 @@ describe('真机延展 — GPU timestamp-query（graceful）', () => {
     });
 });
 
+// ==================== 4b. P6 GPU 读数质量标记 ====================
+
+describe('P6 — GPU timestamp 读数质量标记（gpuTsQuality / gpu_ts_zero）', () => {
+    /** 一帧：开帧 → 两个 pass 槽位 → collect → 封帧；返回 collect 结果 */
+    async function collectFrame(fake) {
+        probe_frame_begin();
+        probe_gpu_pass_stamp('accumulate');
+        probe_gpu_pass_stamp('present');
+        const r = await probe_gpu_collect(fake.device);
+        probe_frame_end();
+        return r;
+    }
+
+    test('ok / stale-suspect / zero 三态 + gpu_ts_zero 计数 + cloneRecord 带出', async () => {
+        // f1 {1,2} → ok；f2 {1,2} 与上一帧完全相同的非零读数 → stale-suspect；
+        // f3 {1.5,2.5} 不同 → ok；f4 {0,2.5} 含零读数 → zero（计 1 次 gpu_ts_zero）
+        const fake = createFakeGpuTimestampsVaried([
+            [1_000_000, 2_000_000],
+            [1_000_000, 2_000_000],
+            [1_500_000, 2_500_000],
+            [0, 2_500_000],
+        ]);
+        probe_set_enabled(true);
+        assert.equal(probe_gpu_bind(fake.device), true);
+
+        const r1 = await collectFrame(fake);
+        const r2 = await collectFrame(fake);
+        const r3 = await collectFrame(fake);
+        const r4 = await collectFrame(fake);
+        assert.deepEqual([r1.quality, r2.quality, r3.quality, r4.quality],
+            ['ok', 'stale-suspect', 'ok', 'zero']);
+
+        const snap = probe_snapshot();
+        assert.equal(snap.counts.gpu_ts_zero.total, 1, '零读数计数（f4 的 accumulate pass）');
+        assert.deepEqual(snap.ring.map((f) => f.gpuTsQuality),
+            ['ok', 'stale-suspect', 'ok', 'zero'], 'cloneRecord 带出帧级质量标记');
+        // zero 帧的 gpuMs 仍如实记录（消费方按质量标记剔除后自行决定是否采信）
+        assert.equal(snap.ring[3].gpuMs.passes.accumulate, 0);
+        assert.equal(snap.ring[3].gpuMs.passes.present, 2.5);
+        assert.equal(snap.ring[3].gpuMs.total, 2.5);
+    });
+
+    test('probe_reset 清空上一帧读数：复位后相同读数不再 stale-suspect', async () => {
+        const fake = createFakeGpuTimestampsVaried([[1_000_000, 2_000_000]]);   // 每帧读数相同
+        probe_set_enabled(true);
+        probe_gpu_bind(fake.device);
+        const onePass = async () => {
+            probe_frame_begin();
+            probe_gpu_pass_stamp('accumulate');
+            const r = await probe_gpu_collect(fake.device);
+            probe_frame_end();
+            return r.quality;
+        };
+        assert.equal(await onePass(), 'ok');
+        assert.equal(await onePass(), 'stale-suspect', '相同非零读数 = stale 疑似');
+        probe_reset();
+        assert.equal(probe_gpu_bind(fake.device), true, 'reset 解绑 GPU 计时后需重绑');
+        assert.equal(await onePass(), 'ok', '复位后相同读数不再 stale（lastGpuPasses 已清空）');
+    });
+
+    test('无 GPU 数据的帧：gpuTsQuality = null（记录形状兼容）', () => {
+        probe_set_enabled(true);
+        probe_frame_begin();
+        probe_mark('x');
+        const rec = probe_frame_end();
+        assert.equal(rec.gpuMs, null);
+        assert.equal(rec.gpuTsQuality, null);
+        const snap = probe_snapshot();
+        assert.equal(snap.ring[0].gpuTsQuality, null, 'cloneRecord 字段存在（无 GPU 数据为 null）');
+    });
+});
+
 // ==================== 5. renderer 接線採样 ====================
 
 describe('renderer 接線採样（fake GPU）', () => {
@@ -520,7 +639,10 @@ describe('renderer 接線採样（fake GPU）', () => {
             assert.equal(await renderer.render_strokes(list, { scale: 1, offsetX: 0, offsetY: 0 }), true);
         }
         const snap = probe_snapshot();
-        assert.equal(snap.frames.total, 3, '每次 render_strokes 一帧');
+        // 第 2 批 P4：init 相位的 probe_measure_async 会自动开一帧（探针模块文档行为：
+        // mark/measure 无打开帧时自动开帧）→ 总帧数 = 1 init 帧 + 3 render 帧；
+        // prewarm:adapter/device/pipelines 相位与 init 期计数同落在该帧
+        assert.equal(snap.frames.total, 4, '每次 render_strokes 一帧 + init 一帧（P4 相位计时）');
         assert.ok(snap.summary.cpuMs.p50 > 0 && snap.summary.cpuMs.p95 >= snap.summary.cpuMs.p50);
         assert.ok(snap.counts.bytes_uploaded.total > 0);
         assert.ok(snap.counts.buffers_created.total >= 13, 'uniform + draw/erase 两组顶点/索引 buffer');
@@ -536,7 +658,8 @@ describe('renderer 接線採样（fake GPU）', () => {
             assert.ok(phase in snap.summary.phases, `缺少 phase: ${phase}`);
             assert.ok(snap.summary.phases[phase].samples === 3);
         }
-        const last = snap.ring[2];
+        // ring[0] = init 帧（P4），ring[1..3] = 三次 render_strokes 帧 → 最后一帧 = ring[3]
+        const last = snap.ring[3];
         assert.equal(last.counts.render_passes, 2, '累积 + 合成两个 pass');
     });
 
@@ -690,6 +813,98 @@ describe('integration 接線採样（fake GPU）', () => {
         assert.ok(snap.frames.total > before + 1, 'DPR 变化触发重绘链路');
         assert.equal(snap.counts.sync_view_calls.total, 2);
         assert.equal(integration.canvas.width, 400, '物理像素随新 DPR 更新');
+    });
+});
+
+// ==================== 6b. preview stage 接線採样（P1/P8） ====================
+
+describe('preview stage 接線採样（P1/P8，fake GPU）', () => {
+    /** 装配预览 stage（fake GPU + document 桩 + webgpu 开关；大画布可触发重放） */
+    function setupStage(canvasW = 200) {
+        const fake = createFakeGpu();
+        installNavigator({ gpu: fake.gpu });
+        installDocumentStub(fake.log);
+        globalThis.window.DRAW_CONFIG = {
+            annotationBackend: 'webgpu',
+            canvasW, canvasH: 100,
+            baseDpr: 1, dprMin: 1, dprMax: 4, dprStep: 0.25, dynamicDprEnabled: false,
+            penColor: '#3498db', penWidth: 5, eraserSize: 20, penEffectMode: 'off',
+        };
+        globalThis.window.state = { scale: 1, canvasX: 0, canvasY: 0 };
+        const stage = create_preview_stage({
+            container: makeContainer(),
+            getConfig: () => globalThis.window.DRAW_CONFIG,
+            getState: () => globalThis.window.state,
+            getStrokes: () => [],
+            space: 'canvas',
+        });
+        return { fake, stage };
+    }
+
+    /** 增量段（与生产 items 同构） */
+    const segItem = (x, kind = 'erase') => ({
+        type: kind, color: kind === 'erase' ? '#000000' : '#3498db',
+        lineWidth: kind === 'erase' ? 20 : 5,
+        fromX: x, fromY: 50, toX: x + 14, toY: 52,
+    });
+
+    test('enabled：erase 一笔生命周期 → stage 侧与核心帧相位采集点齐全', async () => {
+        const { stage } = setupStage();
+        probe_set_enabled(true);
+        probe_reset();
+        assert.equal(await stage.begin([drawStroke()]), true);
+        assert.equal(await stage.submit_segments([segItem(40), segItem(56)]), true);
+        assert.equal(await stage.submit_segments([segItem(72), segItem(88)]), true);
+        assert.equal(await stage.end([segItem(104)]), true);
+        probe_frame_end();   // 收口可能的 dangling 帧（末段渲染帧已自封，此为保险）
+        const snap = probe_snapshot();
+        const phases = snap.summary.phases;
+        // P1：stage 侧八采集点（本流程必经者）
+        for (const name of ['stage:begin', 'stage:submit', 'stage:build_stroke', 'stage:track_rect',
+            'stage:present_rect', 'stage:ensure_surface', 'layer:render_document']) {
+            assert.ok(name in phases, `缺少 phase: ${name}`);
+        }
+        // 核心帧相位（嵌套语义：stage:submit ⊇ layer:render_document ⊇ 核心帧）
+        for (const name of ['geometry_build', 'resident_sync', 'accumulate', 'composite', 'submit']) {
+            assert.ok(name in phases, `缺少核心帧 phase: ${name}`);
+        }
+        assert.ok(phases['stage:submit'].samples >= 2, '每次 submit_segments 一份计时');
+        assert.ok(phases['layer:render_document'].samples >= 3, '铺史 + 每笔提交 + 末段收尾');
+        assert.ok(phases['stage:ensure_surface'].samples === 1, '表面建立仅首批一次');
+        stage.destroy();
+    });
+
+    test('禁用态：同一生命周期 → snapshot 全零（零开销透传）', async () => {
+        const { stage } = setupStage();
+        assert.equal(probe_enabled(), false);
+        assert.equal(await stage.begin([drawStroke()]), true);
+        assert.equal(await stage.submit_segments([segItem(40)]), true);
+        assert.equal(await stage.end([segItem(56)]), true);
+        const snap = probe_snapshot();
+        assert.equal(snap.enabled, false);
+        assert.equal(snap.frames.total, 0);
+        assert.deepEqual(snap.counts, {});
+        assert.equal(snap.summary.cpuMs, null);
+        stage.destroy();
+    });
+
+    test('P8：包络盒增长重放 → erase_replays/replay_sections 计数 + stage:replay 相位', async () => {
+        // 大画布（4000px）：历史矩形摊销外扩（≥512px）盖不住远跳增长 → 强制一次重放
+        const { stage } = setupStage(4000);
+        probe_set_enabled(true);
+        probe_reset();
+        assert.equal(await stage.begin([drawStroke()]), true);
+        assert.equal(await stage.submit_segments([segItem(40)]), true);     // 铺史 + 首段
+        assert.equal(await stage.submit_segments([segItem(2000)]), true);   // 远跳 → 超出历史矩形 → 重放
+        assert.equal(await stage.submit_segments([segItem(2050)]), true);   // 落在新历史矩形内 → 零重放
+        assert.equal(await stage.end([segItem(2060)]), true);
+        probe_frame_end();
+        const snap = probe_snapshot();
+        assert.ok('stage:replay' in snap.summary.phases, '缺少 phase: stage:replay');
+        assert.equal(snap.counts.erase_replays.total, 1, 'stats.replays 的探针镜像（恰一次重放）');
+        assert.ok(snap.counts.replay_sections.total >= 1, '重放区段数 > 0（历史 + 已提交段）');
+        assert.equal(stage.stats.replays, 1, 'stage 自身统计与探针镜像一致');
+        stage.destroy();
     });
 });
 

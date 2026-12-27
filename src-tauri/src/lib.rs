@@ -1,5 +1,6 @@
 // lib.rs — ViewStage Rust 后端
 // Tauri IPC 命令注册入口，集成了图像处理、设置管理、文件转换、更新检测等核心模块
+// （image_read_data_url：原生文件对话框导入路径——路径 → data URL，见 image_processing.rs）
 
 use tauri::{Manager, Emitter};
 
@@ -12,6 +13,7 @@ mod camera_light;
 use image_processing::{
     image_fetch_base64_data,
     image_update_rotation,
+    image_read_data_url,
 };
 
 #[cfg(target_os = "windows")]
@@ -2618,6 +2620,7 @@ pub fn app_init_run() {
             dir_fetch_pictures_viewstage,
             image_update_rotation,
             image_save_file,
+            image_read_data_url,
             window_show_settings,
             mirror_update_state,
             mirror_fetch_state,

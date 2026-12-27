@@ -906,6 +906,26 @@ html:not([data-window="settings"]) .sidebar-thumbnail {
     background: var(--color-surface-card);
 }
 
+/* ---- 侧边栏图片 → 对照窗格拖拽（Pointer Events 自绘，见 compare-drag.js） ---- */
+
+/* 保留纵向滚动（pan-y），横向手势归拖拽——窗格在侧边栏左侧，拖拽天然横向；
+   禁用户选择，防拖拽过程选中文字/图片 */
+html:not([data-window="settings"]) .sidebar-image-item {
+    touch-action: pan-y;
+    -webkit-user-select: none;
+    user-select: none;
+}
+
+/* 拖拽进行中：原位置占位半透明（拖影跟随指针） */
+html:not([data-window="settings"]) .sidebar-image-item-dragging {
+    opacity: 0.4;
+}
+
+/* 防原生图片拖拽与自绘拖拽冲突（与拖拽控制器的 dragstart preventDefault 双保险） */
+html:not([data-window="settings"]) .sidebar-thumbnail {
+    -webkit-user-drag: none;
+}
+
 html:not([data-window="settings"]) .sidebar-image-actions {
     position: absolute;
     top: 4px;

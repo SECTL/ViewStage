@@ -7,7 +7,7 @@
  * 提供：
  *  - createConfigHarness / createStateHarness —— main.js 同形状的 getConfig / getState / getStrokes
  *  - createFakeCanvas2dBackend —— Canvas2D 回退后端替身（记录钩子调用，不触达任何绘制）
- *  - createFakeWebgpuBackend —— WebGPU 后端替身（记录 render/sync/destroy 调用，绝不加载 wgpu 模块）
+ *  - createFakeWebgpuBackend —— WebGPU 后端替身（记录 render/sync/prewarm/destroy 调用，绝不加载 wgpu 模块）
  *  - createSchedulerHarness —— 一套「两个替身后端 + main.js 同形状钩子」的完整环境
  *  - captureConsole / flushAsync —— 控制台捕获 / 冲洗衣调度器内部补绘链
  *  - 只读源码读取助手（静态隔离断言用）
@@ -142,6 +142,8 @@ export function createFakeCanvas2dBackend(options = {}) {
  * WebGPU 后端替身。
  * render_strokes 返回 renderResult；为 false 时置 failed（与真实后端对
  * 「render_all 返回 false 且 layer.failed」的处理一致）。
+ * prewarm 返回 prewarmResult（throwOnPrewarm 时抛错），仅供调度器
+ * prewarm 透传断言；不影响其余语义。
  * options.hooks 允许注入 renderAllStrokes 以监视是否被触达（必须永不被调用）。
  */
 export function createFakeWebgpuBackend(options = {}) {
@@ -151,10 +153,12 @@ export function createFakeWebgpuBackend(options = {}) {
         initResult = true,
         renderResult = true,
         syncResult = true,
+        prewarmResult = true,
         failReason = 'fake: webgpu render_all 失败',
         exportResult = 'data:image/png;base64,WEBGPU',
         throwOnRender = false,
         throwOnSync = false,
+        throwOnPrewarm = false,
         stats = {},
     } = options;
     let destroyed = false;
@@ -190,6 +194,11 @@ export function createFakeWebgpuBackend(options = {}) {
             if (throwOnSync) throw new Error('fake: webgpu sync_view 抛错');
             if (!syncResult) return false;
             return true;
+        },
+        async prewarm() {
+            calls.push(['prewarm']);
+            if (throwOnPrewarm) throw new Error('fake: webgpu prewarm 抛错');
+            return prewarmResult;
         },
         async export_image(opts = {}) {
             calls.push(['export_image', opts]);

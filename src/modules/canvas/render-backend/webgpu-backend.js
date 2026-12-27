@@ -31,6 +31,10 @@
  *        Promise<string|null>，从 WebGPU 表面（缺省 strokes = 活体累积纹理）或一次性
  *        离屏渲染（传入 strokes = 该组笔画，透明底）读回并产出 PNG data URL；
  *        返回 null / 抛错时 export_image 自动回落 exportImage（Canvas2D 栅格化）。
+ * @param {(reason: string) => void} [options.onFailure] - 运行期失败通知（注入接入层
+ *        的 onRuntimeFailure）：render_all 运行期失败（含 sync_view fire-and-forget
+ *        的异步失败）且 failed/fail_reason 置位后调用，供调度器立即 sticky 回退
+ *        并补绘 Canvas2D（不等下一次渲染入口）。钩子异常不反噬。
  * @returns {Object} 后端句柄
  */
 export function create_webgpu_backend(options = {}) {
@@ -42,6 +46,7 @@ export function create_webgpu_backend(options = {}) {
         createIntegration = null,
         exportImage = null,
         readbackPng = null,
+        onFailure = null,
     } = options;
 
     let integration = null;     // wgpu-integration 实例（lazy）
@@ -62,6 +67,18 @@ export function create_webgpu_backend(options = {}) {
                     getConfig,
                     getState,
                     getStrokes,
+                    // 运行期失败唯一汇聚点（integration.render_all 的 catch，含
+                    // sync_view fire-and-forget 的异步失败）：置 failed 后通知调度器
+                    // （onFailure）触发 sticky 回退。钩子异常不反噬。
+                    onRuntimeFailure: (reason) => {
+                        if (!failed) {
+                            failed = true;
+                            failReason = reason || 'WebGPU 运行期失败';
+                        }
+                        if (typeof onFailure === 'function') {
+                            try { onFailure(failReason); } catch { /* 钩子异常不反噬 */ }
+                        }
+                    },
                 });
                 return integration;
             })().catch((err) => {
@@ -95,6 +112,18 @@ export function create_webgpu_backend(options = {}) {
                 return !!(layer && layer.enabled);
             } catch (err) {
                 failReason = err && err.message ? err.message : String(err);
+                return false;
+            }
+        },
+
+        /** 启动预热：急切加载接入层并完成 GPU 设备初始化（见 wgpu-integration.prewarm）。
+         *  失败不置 failed（与 integration 同语义：瞬时失败不 sticky，首笔走正常路径）。 */
+        async prewarm() {
+            if (destroyed || !api.available) return false;
+            try {
+                const layer = await loadIntegration();
+                return await layer.prewarm();
+            } catch (err) {
                 return false;
             }
         },

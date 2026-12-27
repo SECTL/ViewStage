@@ -50,8 +50,8 @@
   "compare": {
     "enterTitle": "비교",
     "label": "비교",
-    "openLeft": "클릭하여 왼쪽 이미지 다시 열기",
-    "openRight": "클릭하여 오른쪽 이미지 열기",
+    "openLeft": "클릭하거나 사이드바에서 이미지를 드래그하여 다시 열기",
+    "openRight": "클릭하거나 사이드바에서 이미지를 드래그하여 열기",
     "activePane": "활성 창",
     "dividerHint": "드래그하여 비교 비율 조정, 더블 클릭으로 초기화",
     "exitTitle": "비교 종료",

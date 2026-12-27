@@ -51,8 +51,8 @@
   "compare": {
     "enterTitle": "Compare",
     "label": "Compare",
-    "openLeft": "Click to reopen the left image",
-    "openRight": "Click to open the right image",
+    "openLeft": "Click or drag an image from the sidebar to reopen",
+    "openRight": "Click or drag an image from the sidebar to open",
     "activePane": "Active pane",
     "dividerHint": "Drag to adjust the compare ratio, double-click to reset",
     "exitTitle": "Exit compare",

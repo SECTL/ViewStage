@@ -50,8 +50,8 @@
   "compare": {
     "enterTitle": "Vergleich",
     "label": "Vergleich",
-    "openLeft": "Klicken, um das linke Bild erneut zu öffnen",
-    "openRight": "Klicken, um das rechte Bild zu öffnen",
+    "openLeft": "Klicken oder ziehen Sie ein Bild aus der Seitenleiste, um es erneut zu öffnen",
+    "openRight": "Klicken oder ziehen Sie ein Bild aus der Seitenleiste, um es zu öffnen",
     "activePane": "Aktive Ansicht",
     "dividerHint": "Ziehen passt das Vergleichsverhältnis an, Doppelklick setzt es zurück",
     "exitTitle": "Vergleich beenden",
