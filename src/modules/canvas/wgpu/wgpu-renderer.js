@@ -965,11 +965,7 @@ export function create_wgpu_renderer(canvas, options = {}) {
         return surfacePixelSize();
     }
 
-    function ensureOffscreenView() {
-        const [w, h] = surfacePixelSize();
-        if (state.offscreen && state.offscreenW === w && state.offscreenH === h) {
-            return state.offscreenView;
-        }
+    function _create_offscreen_view(w, h) {
         state.offscreen?.destroy?.();
         state.offscreen = state.device.createTexture({
             size: [w, h],
@@ -988,10 +984,20 @@ export function create_wgpu_renderer(canvas, options = {}) {
         state.offscreenView = state.offscreen.createView();
         state.offscreenFresh = true;
         state.offscreenStale = false;   // 新纹理按规范零初始化：内容即「空白」
-        // PERF-PROBE: 离屏累积纹理创建次数（尺寸变化才应重建）
-        if (probe_enabled()) probe_count('textures_created');
+        if (probe_enabled()) {
+            probe_count('textures_created');
+            probe_count('offscreen_recreates');
+        }
         state.compositeBind = null;
         return state.offscreenView;
+    }
+
+    function ensureOffscreenView() {
+        const [w, h] = surfacePixelSize();
+        if (state.offscreen && state.offscreenW === w && state.offscreenH === h) {
+            return state.offscreenView;
+        }
+        return probe_measure('offscreen_texture_create', _create_offscreen_view, w, h);
     }
 
     /**
@@ -1398,10 +1404,43 @@ export function create_wgpu_renderer(canvas, options = {}) {
         present.end();
         if (probe_enabled()) probe_mark('submit');
 
-        state.device.queue.submit([encoder.finish()]);
-        if (probe_enabled()) probe_count('submits');
+        probe_measure('encoder_finish', () => {
+            state.device.queue.submit([encoder.finish()]);
+        });
+        const isFirstDocumentFrame = !state._firstDocumentFrameSeen;
+        if (probe_enabled()) {
+            probe_count('submits');
+            if (isFirstDocumentFrame) {
+                state._firstDocumentFrameSeen = true;
+                probe_count('first_document_frame');
+            }
+        }
         if (probe_enabled() && probe_gpu_active()) await probe_gpu_collect(state.device);
         if (probe_enabled()) probe_frame_end();
+        if (isFirstDocumentFrame) {
+            try {
+                const snap = (typeof window !== 'undefined' && window.__VIEWSTAGE_PERF__?.snapshot)
+                    ? window.__VIEWSTAGE_PERF__.snapshot()
+                    : null;
+                if (snap) {
+                    const payload = { summary: snap.summary, counts: snap.counts, recent: snap.ring.slice(-5) };
+                    console.info('[wgpu-perf] first document frame snapshot', payload);
+                    const tauri = typeof window !== 'undefined' ? window.__TAURI__ : null;
+                    if (tauri?.fs?.writeTextFile) {
+                        (async () => {
+                            const dir = (typeof window !== 'undefined' && window.cacheDir)
+                                ? window.cacheDir
+                                : (tauri.path?.appCacheDir ? await tauri.path.appCacheDir() : (tauri.path?.tempDir ? await tauri.path.tempDir() : ''));
+                            if (!dir) return;
+                            const sep = dir.endsWith('\\') || dir.endsWith('/') ? '' : '\\';
+                            const p = `${dir}${sep}viewstage-wgpu-first-frame.json`;
+                            await tauri.fs.writeTextFile(p, JSON.stringify({ at: Date.now(), payload }, null, 2));
+                            console.info('[wgpu-perf] first frame snapshot written:', p);
+                        })().catch(() => {});
+                    }
+                }
+            } catch { /* ignore */ }
+        }
         state.lastFrame = frame;
         return true;
     }

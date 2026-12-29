@@ -396,7 +396,7 @@ async function main_init_all() {
         canvas_init_all();
         console.log(`[init] canvas_init_all done in ${(performance.now() - t_canvas).toFixed(0)}ms`);
 
-        // WebGPU 批注后端纳入启动加载（默认后端即 webgpu）：预热 GPU 设备与管线，
+        // WebGPU 批注后端纳入启动加载：在启动加载屏阶段预热 GPU 设备与管线，
         // 首笔批注不再支付模块加载 / requestDevice / 着色器编译开销。
         // 开关关闭 / 无 navigator.gpu / 预热失败 → 不阻塞启动（首笔由调度器正常决策/回退）。
         if (DRAW_CONFIG.annotationBackend === 'webgpu' && typeof navigator !== 'undefined' && !!navigator.gpu) {
@@ -406,6 +406,25 @@ async function main_init_all() {
                 const took = await window.main_wgpu_init();
                 if (took) await window.main_wgpu_prewarm();
                 console.log(`[init] wgpu prewarm done in ${(performance.now() - t_wgpu).toFixed(0)}ms (webgpu=${took})`);
+                try {
+                    const snap = window.__VIEWSTAGE_PERF__?.snapshot?.();
+                    if (snap) {
+                        const payload = { summary: snap.summary, counts: snap.counts };
+                        console.info('[init] wgpu perf snapshot after prewarm', payload);
+                        const tauri = window.__TAURI__;
+                        if (tauri?.fs?.writeTextFile) {
+                            const dir = window.cacheDir || (tauri.path?.tempDir ? await tauri.path.tempDir() : '');
+                            if (dir) {
+                                const sep = dir.endsWith('\\') || dir.endsWith('/') ? '' : '\\';
+                                const p = `${dir}${sep}viewstage-wgpu-prewarm.json`;
+                                await tauri.fs.writeTextFile(p, JSON.stringify({ at: Date.now(), tookMs: performance.now() - t_wgpu, webgpu: took, payload }, null, 2));
+                                console.info('[init] wgpu prewarm snapshot written:', p);
+                            }
+                        }
+                    }
+                } catch (e) {
+                    console.warn('[init] failed to write prewarm snapshot:', e);
+                }
             } catch (e) {
                 // 预热失败不阻塞启动：首笔渲染时调度器会重新决策/回退
                 console.warn('[init] wgpu prewarm failed (will retry on first stroke):', e);
