@@ -51,6 +51,17 @@ const GPU_MAP_MODE_READ = (typeof GPUMapMode !== 'undefined' && GPUMapMode.READ)
 /** 全局开关：默认 false（禁用态零行为变化、零分配） */
 let enabled = false;
 
+function probe_should_auto_enable() {
+    try {
+        if (typeof window === 'undefined' || !window) return false;
+        if (window.localStorage && window.localStorage.getItem('viewstage.perfProbe') === '1') return true;
+        if (window.localStorage && window.localStorage.getItem('viewstage.perfProbe') === '0') return false;
+        if (window.location && /(?:[?&])perfProbe=1(?:&|$)/.test(window.location.search || '')) return true;
+    } catch { /* ignore */ }
+    // 默认开启：用于首笔卡顿排查（可用 localStorage viewstage.perfProbe=0 关闭）
+    return true;
+}
+
 /** 当前打开中的帧（null = 无）。字段：atMs / phases / counts / lastMark / lastTs / gpuMs / gpuTsQuality */
 let cur = null;
 /**
@@ -617,3 +628,7 @@ function exposeOnce() {
 }
 
 exposeOnce();
+if (probe_should_auto_enable()) {
+    probe_set_enabled(true);
+    console.info('[wgpu-perf-probe] auto-enabled via viewstage.perfProbe=1; use window.__VIEWSTAGE_PERF__.snapshot()');
+}
