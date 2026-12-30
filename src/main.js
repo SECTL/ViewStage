@@ -3331,6 +3331,7 @@ function main_fetch_export_render_options() {
         penWidth: cfg.penWidth,
         eraserSize: cfg.eraserSize,
         penColor: cfg.penColor,
+        ellipseStrokeEnabled: cfg.ellipseStrokeEnabled === true,
         scale: 1,
         offsetX: 0,
         offsetY: 0,
@@ -3426,34 +3427,55 @@ async function main_compose_annotation_strokes(mergedCtx, strokes) {
     const H = DRAW_CONFIG.canvasH;
     const layer = main_fetch_offscreen_canvas();
     const ctx = layer.ctx;
-    ctx.clearRect(0, 0, W, H);   // 池复用可能带残影；且后续靠 alpha 决定「叠在哪里」
+    ctx.clearRect(0, 0, W, H);   // 重复使用时可能带有影子画布的 alpha 残留（例如被擦除区域）
     let composed = false;
-    for (const run of runs) {
-        if (run.kind === 'erase') {
-            // erase 段：destination-out 擦掉本层已叠上的笔迹（笔锋不参与擦除笔画）
-            await renderStrokesToContext(ctx, run.strokes, { penManager: realPenManager });
-            composed = true;
-            continue;
-        }
-        let url = null;
-        try {
-            url = await main_get_render_backend().export_image({
-                strokes: run.strokes,
-                width: layer.canvas.width,
-                height: layer.canvas.height,
-                renderOptions: main_fetch_export_render_options(),
-            });
-        } catch (err) { url = null; }
+
+    // WGPU/后端优先：整表一次性导出（保留 draw/erase 交错顺序与 destination-out 语义），
+    // 在透明离屏上渲染后再叠到照片上，避免擦除穿透到底图。
+    try {
+        const url = await main_get_render_backend().export_image({
+            strokes,
+            width: layer.canvas.width,
+            height: layer.canvas.height,
+            renderOptions: main_fetch_export_render_options(),
+        });
         const img = url ? await main_load_image_for_export(url) : null;
         if (img) {
-            ctx.globalCompositeOperation = 'source-over';   // 上一段可能是 erase
+            ctx.globalCompositeOperation = 'source-over';
             ctx.drawImage(img, 0, 0, W, H);
-        } else {
-            await renderStrokesToContext(ctx, run.strokes, { penManager: realPenManager });
+            composed = true;
         }
-        composed = true;
+    } catch (err) { /* 回退到逐 run 旧路径 */ }
+
+    if (!composed) {
+        for (const run of runs) {
+            if (run.kind === 'erase') {
+                // erase 段：destination-out 只擦掉已经积的笔迹层历史，不动背景照片
+                await renderStrokesToContext(ctx, run.strokes, { penManager: realPenManager });
+                composed = true;
+                continue;
+            }
+            let url = null;
+            try {
+                url = await main_get_render_backend().export_image({
+                    strokes: run.strokes,
+                    width: layer.canvas.width,
+                    height: layer.canvas.height,
+                    renderOptions: main_fetch_export_render_options(),
+                });
+            } catch (err) { url = null; }
+            const img = url ? await main_load_image_for_export(url) : null;
+            if (img) {
+                ctx.globalCompositeOperation = 'source-over';   // 上一轮可能是 erase
+                ctx.drawImage(img, 0, 0, W, H);
+            } else {
+                await renderStrokesToContext(ctx, run.strokes, { penManager: realPenManager });
+            }
+            composed = true;
+        }
     }
-    ctx.globalCompositeOperation = 'source-over';   // 离屏画布池复用：还原合成模式
+
+    ctx.globalCompositeOperation = 'source-over';   // 防止残留状态被复用，还原合成模式
     if (composed) {
         mergedCtx.globalCompositeOperation = 'source-over';
         mergedCtx.drawImage(layer.canvas, 0, 0, W, H);
@@ -4658,7 +4680,13 @@ function main_get_compare_manager() {
             getDrawMode: () => state.drawMode,
             t: (key, params) => window.i18n?.format_translate(key, params) || key,
             // 每窗格各自一個調度器實例（webgpu 優先，不可用 sticky 回退 canvas2d）
-            schedulerFactory: (opts) => create_render_backend_scheduler(opts),
+            schedulerFactory: (opts) => create_render_backend_scheduler({
+                ...opts,
+                createWebgpuBackend: (wbOpts) => create_webgpu_backend({
+                    ...wbOpts,
+                    readbackPng: (rbOpts) => main_readback_annotation_png(rbOpts),
+                }),
+            }),
             // 實時預覽 stage：主窗口動態 import（canvas2d 路徑零 wgpu 模塊加載）
             previewStageFactory: (opts) => import('./modules/canvas/wgpu/wgpu-annotation-layer.js')
                 .then((mod) => mod.create_preview_stage(opts)),
@@ -4667,7 +4695,9 @@ function main_get_compare_manager() {
             createDragSource: (input) => new DragTapSource(input, { toleranceSet: TOLERANCE.DRAG }),
             createPinchSource: (input) => (DRAW_CONFIG.pinchZoomV2 ? new PinchZoomSourceV2(input) : new PinchZoomSource(input)),
             // Canvas2D 回退/拍照回退：舊算法全量復用
-            rasterizeStrokes: (ctx, strokes, opts) => renderStrokesToContext(ctx, strokes, opts || {}),
+            rasterizeStrokes: (ctx, strokes, opts) => renderStrokesToContext(ctx, strokes, { penManager: realPenManager, ...(opts || {}) }),
+            penManager: realPenManager,
+            readbackPng: (rbOpts) => main_readback_annotation_png(rbOpts),
             // 拍照合成：離屏池與主路徑同一池（尺寸固定 canvasW×canvasH）
             fetchOffscreen: () => main_fetch_offscreen_canvas(),
             releaseOffscreen: (entry) => main_release_offscreen_canvas(entry),

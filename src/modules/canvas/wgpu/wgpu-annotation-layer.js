@@ -409,6 +409,7 @@ export function create_preview_stage(options = {}) {
             penWidth: cfg.penWidth,
             eraserSize: cfg.eraserSize,
             penColor: cfg.penColor,
+            ellipseStrokeEnabled: cfg.ellipseStrokeEnabled === true,
             scale: v.scale,
             offsetX: v.offsetX,
             offsetY: v.offsetY,
@@ -636,7 +637,7 @@ export function create_preview_stage(options = {}) {
         return { x, y, w: x2 - x, h: y2 - y };
     }
 
-    /** 段表 → 一条普通 stroke（storedWidths 逐段宽度与实时预览一致，提交后复用同一份真值） */
+    /** 段表中的连续同质段（同 type；draw 还要求同 color）→ 一条普通 stroke。 */
     function build_stroke(items) {
         const first = items[0];
         const isErase = first.type === 'erase';
@@ -646,34 +647,58 @@ export function create_preview_stage(options = {}) {
             lineWidth: first.lineWidth,
             points: items.map((c) => ({ fromX: c.fromX, fromY: c.fromY, toX: c.toX, toY: c.toY })),
             storedWidths: items.map((c) => c.lineWidth),
+            // 预览分段已由 batch-draw 管理尾部；禁止几何层再自动追加 tessellator tail
+            noTail: true,
         };
         if (isErase) stroke.eraserSize = first.lineWidth;
         return stroke;
     }
 
-    /** 立即提交一条 stroke（在链尾执行，不重复入链） */
+    /**
+     * 段表 → 一组同质 stroke（按 type+color 连续分组，保持顺序）。
+     * draw 按颜色拆分，避免多色批次塌缩为首色；erase 按类型保持擦除语义。
+     */
+    function build_strokes(items) {
+        if (!items || items.length === 0) return [];
+        const groups = [];
+        let cur = null;
+        for (let i = 0; i < items.length; i++) {
+            const it = items[i];
+            const type = it.type === 'erase' ? 'erase' : 'draw';
+            const color = it.color;
+            const same = cur && cur.type === type && (type === 'erase' || cur.color === color);
+            if (!same) {
+                cur = { type, color, items: [] };
+                groups.push(cur);
+            }
+            cur.items.push(it);
+        }
+        return groups.map((g) => build_stroke(g.items));
+    }
+
+    /** 立即提交一批 stroke（在链尾执行，不重复入链） */
     async function submit_now(items) {
         // PERF-PROBE(P1): stage:build_stroke（段表 → stroke；禁用态零开销——透传）
-        const stroke = probe_measure('stage:build_stroke', build_stroke, items);
-        lastSubmit = { items: items.slice(), stroke };
+        const strokes = probe_measure('stage:build_stroke', build_strokes, items);
+        lastSubmit = { items: items.slice(), stroke: strokes[0] || null, strokes };
         const opts = render_options(view || resolve_view());
         let ok;
         if (strokeKind === 'erase') {
             // 文档语义追加：表 = 历史 + 已提交段 + 本段。驻留快照与表一致 →
             // 纯追加只镶嵌/上传/绘制本段（不再走 render_strokes 的 diverged 整表重建）。
-            pendingHistory.push(stroke);
+            for (const stroke of strokes) pendingHistory.push(stroke);
             ok = await layer.render_document(pendingHistory, {
                 ...opts,
                 scissor: historyPx || _full_rect(),
             });
         } else {
-            ok = await layer.render_strokes([stroke], opts);
+            ok = await layer.render_strokes(strokes, opts);
         }
         if (!ok) {
             deactivate(strokeKind === 'erase' ? 'document 提交失败' : 'render_strokes 返回失败');
             return false;
         }
-        stats.strokes += 1;
+        stats.strokes += strokes.length;
         return true;
     }
 

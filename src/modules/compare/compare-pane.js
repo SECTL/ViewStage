@@ -101,6 +101,10 @@ export function create_compare_pane(options = {}) {
         fallbackCanvasFactory = null,
         onActivateRequest = null,
         onHistoryChange = null,
+        penManager = null,
+        exportImage = null,
+        readbackPng = null,
+        createWebgpuBackend = null,
         logger = console,
     } = options;
 
@@ -461,6 +465,9 @@ export function create_compare_pane(options = {}) {
                     onFallback: () => { _size_fallback_canvas(); rasterize_own_surface(history.strokes); },
                 },
             };
+            if (typeof exportImage === 'function') opts.exportImage = exportImage;
+            if (typeof readbackPng === 'function') opts.readbackPng = readbackPng;
+            if (typeof createWebgpuBackend === 'function') opts.createWebgpuBackend = createWebgpuBackend;
             schedulerPromise = Promise.resolve(schedulerFactory(opts))
                 .then((inst) => { scheduler = inst; return inst; })
                 .catch((err) => {
@@ -508,7 +515,7 @@ export function create_compare_pane(options = {}) {
         if (!fallbackCtx) return false;
         fallbackCtx.setTransform(view.dpr, 0, 0, view.dpr, 0, 0);
         fallbackCtx.clearRect(0, 0, view.canvasW, view.canvasH);
-        await rasterizeStrokes(fallbackCtx, list, {});
+        await rasterizeStrokes(fallbackCtx, list, { penManager });
         return true;
     }
 
