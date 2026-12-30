@@ -21,6 +21,8 @@ import { is_palm_by_touch_count, get_palm_center } from '../palm-eraser/palm-era
 // 渲染后端调度（WebGPU / Canvas2D 隔离层）：与主窗口 main.js 复用同一调度器实现，
 // 不新建并行实现；WebGPU 不可用/失败时整体回退既有 Canvas2D 瓦片管线（旧算法零改动）
 import { create_render_backend_scheduler } from '../canvas/render-backend/index.js';
+import { create_preview_sink } from '../canvas/preview-sink.js';
+import { create_webgpu_backend } from '../canvas/render-backend/webgpu-backend.js';
 
 class BlackboardManager {
     constructor() {
@@ -38,6 +40,15 @@ class BlackboardManager {
         this._render_backend = null;
         // 调度器工厂注入点（默认 create_render_backend_scheduler；测试注入替身，零生产影响）
         this._scheduler_factory = null;
+
+        // 实时预览 sink（黑板 scoped，不复用 main 全局 preview sink）
+        this._bb_preview_sink = null;
+        this._bb_preview_sink_batching = 3;
+
+        // 可选导出/readback 钩子（由宿主注入；无注入时保持原行为）
+        this._readback_png = null;
+        this._export_image = null;
+        this._create_webgpu_backend = null;
 
         this.bb_state = {
             canvas_x: 0,
@@ -275,34 +286,47 @@ class BlackboardManager {
     _get_render_backend() {
         if (!this._render_backend) {
             const factory = this._scheduler_factory || create_render_backend_scheduler;
-            this._render_backend = factory({
-                // 容器懒求值：bb_wrapper 由 init() 创建，早于调度器首次使用
+            const opts = {
+                // 容器传值：bb_wrapper 在 init() 早于画布/引擎（见模块顶部开场注释），
+                // 调度层在 init() 才会触碰 DOM；传 getter 可避免构造期拿空。
                 container: () => this.bb_wrapper,
                 getConfig: () => window.DRAW_CONFIG || {},
-                // 归一为主窗口同形状的视图状态（canvasX/canvasY/scale 供 sync/render 使用）
+                // 统一传递黑板同构状态视图状态（canvasX/canvasY/scale 供 sync/render 使用）
                 getState: () => this._bb_render_state(),
                 getStrokes: () => this._current_stroke_history(),
                 hooks: {
-                    // 回退后委派既有瓦片全量/局部重绘（bounds 原样透传，旧算法零改动）
+                    // 回退后委回既有瓦片全量/局部重绘（bounds 原样透传，旧算法零改动）
                     renderAllStrokes: (bounds) => this._render_all_strokes_tiles(bounds),
-                    // 瓦片 DPR 更新：维持黑板既有调用形状 update_visible_tile_dpr(scale, false, true)
+                    // 瓦片 DPR 更新：维持黑板入场时沿用的 update_visible_tile_dpr(scale, false, true)
                     updateTileDpr: (scale) => {
                         if (this.tile_renderer) {
                             this.tile_renderer.update_visible_tile_dpr(scale, false, true);
                         }
                     },
-                    // overlay DPR 更新（实时预览层；本轮仍归 Canvas2D overlay，见 _lazy_init_canvas 注释）
+                    // overlay DPR 更新：实时预览层；底座独立 Canvas2D overlay（见 _lazy_init_canvas 注释）
                     updateOverlayDpr: (scale) => {
                         const bd = this.drawing_engine?.batch_draw;
                         if (bd && typeof bd.update_overlay_dpr === 'function') bd.update_overlay_dpr(scale);
                     },
                     onFallback: (reason) => this._repair_tiles_after_fallback(reason),
                 },
-            });
+            };
+            // 可选导出/readback wiring：与主窗口/compare pane 保持一致的调度器接口形状。
+            if (typeof this._export_image === 'function') opts.exportImage = this._export_image;
+            if (typeof this._readback_png === 'function') opts.readbackPng = this._readback_png;
+            if (typeof this._create_webgpu_backend === 'function') {
+                opts.createWebgpuBackend = this._create_webgpu_backend;
+            } else if (typeof this._readback_png === 'function') {
+                // 提供 readback 时默认注入 webgpu backend 包装（与 main/compare 一致）
+                opts.createWebgpuBackend = (wgpuOpts) => create_webgpu_backend({
+                    ...wgpuOpts,
+                    readbackPng: (rbOpts) => this._readback_png(rbOpts),
+                });
+            }
+            this._render_backend = factory(opts);
         }
         return this._render_backend;
     }
-
     /** 当前页笔画历史（getStrokes 指向：多页切换后自动跟随新页） */
     _current_stroke_history() {
         const page = this.page_manager.get_current_page();
@@ -399,6 +423,54 @@ class BlackboardManager {
      * - Canvas2D：维持既有瓦片增量 add_stroke 行为（旧算法零改动）。
      * @param {Object} stroke - 已提交笔画
      */
+
+    // ====== WGPU 实时预览 sink（黑板 scoped） ======
+    // 与 main_install_preview_sink 同构，但只作用于黑板自己的 batch_draw / wrapper / strokes。
+    // 仅在 WebGPU 后端接管时启用；否则保持 Canvas2D overlay 原路径不变。
+
+    _wgpu_preview_takes_over() {
+        const backend = this._get_render_backend();
+        if (backend.destroyed) return false;
+        if (backend.initialized) return backend.active_backend === 'webgpu';
+        return backend.preferred_backend === 'webgpu';
+    }
+
+    _get_bb_preview_sink() {
+        if (!this._bb_preview_sink) {
+            this._bb_preview_sink = create_preview_sink({
+                batching: this._bb_preview_sink_batching,
+                get_strokes: () => this._current_stroke_history(),
+                get_batch_manager: () => this.drawing_engine?.batch_draw || null,
+                load_stage: async () => {
+                    const mod = await import('../canvas/wgpu/wgpu-annotation-layer.js');
+                    return mod.create_preview_stage({
+                        container: () => this.bb_wrapper,
+                        getConfig: () => window.DRAW_CONFIG || {},
+                        getState: () => this._bb_render_state(),
+                        getStrokes: () => this._current_stroke_history(),
+                        // 与黑板 committed render 同约束：'canvas' 空间，平移/缩放由
+                        // bb_wrapper 的 CSS transform 承担，预览/历史笔迹同一坐标系。
+                        space: 'canvas',
+                        hooks: { onInactive: (reason) => this._bb_preview_sink?._deactivate(reason) },
+                    });
+                },
+            });
+        }
+        return this._bb_preview_sink;
+    }
+
+    _install_bb_preview_sink() {
+        const bdm = this.drawing_engine?.batch_draw;
+        if (!bdm) return;
+        const sink = this._get_bb_preview_sink();
+        if (this._wgpu_preview_takes_over() && !sink.unavailable) {
+            bdm.set_preview_sink(sink);
+            sink.begin();
+        } else {
+            bdm.set_preview_sink(null);
+        }
+    }
+
     async _on_stroke_finalized(stroke) {
         if (this._wgpu_bypasses_tiles()) {
             await this._wgpu_render_all();
@@ -604,7 +676,9 @@ class BlackboardManager {
             get_stroke_history: () => this.page_manager.get_current_page()?.stroke_history || null,
             get_eraser_hint_rect: () => this.bb_wrapper?.parentElement?.getBoundingClientRect() || null,
             render_all_strokes: (bounds) => this._render_all_strokes(bounds),
-            on_stroke_finalized: (stroke, bounds) => this._on_stroke_finalized(stroke, bounds)
+            on_stroke_finalized: (stroke, bounds) => this._on_stroke_finalized(stroke, bounds),
+            // 预览 sink 安装钩子：DrawingEngine 在笔划开始前调用（WGPU 实时预览接管）
+            install_preview_sink: () => this._install_bb_preview_sink()
         });
 
         this.page_manager.init();
