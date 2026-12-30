@@ -848,6 +848,350 @@ function _emit_sample(positions, normals, lineWidths, v, px, py, nx, ny, w) {
 // ---- 单笔画 → 顶点数据 ----
 
 /** 非有限坐标用最近一个有限坐标兜底（新增防御：GPU buffer 不接受 NaN）；就地消毒 scratch */
+// ---- ellipse outline geometry (Canvas2D parity) ----
+
+function _ellipse_fuzzy_contains(r1, r2, percent) {
+    if (!r1 || !r2) return null;
+    const vals = [r1.x, r1.y, r1.w, r1.h, r2.x, r2.y, r2.w, r2.h, percent];
+    for (let i = 0; i < vals.length; i++) {
+        if (!Number.isFinite(vals[i])) return null;
+    }
+    const ix = Math.max(r1.x, r2.x);
+    const iy = Math.max(r1.y, r2.y);
+    const ix2 = Math.min(r1.x + r1.w, r2.x + r2.w);
+    const iy2 = Math.min(r1.y + r1.h, r2.y + r2.h);
+    const iw = Math.max(0, ix2 - ix);
+    const ih = Math.max(0, iy2 - iy);
+    if (iw === 0 || ih === 0) return null;
+    const a1 = r1.w * r1.h;
+    const a2 = r2.w * r2.h;
+    const minA = Math.min(a1, a2);
+    if (!(minA > 0)) return null;
+    if ((iw * ih) / minA * 100 < percent) return null;
+    return a1 >= a2 ? 'r1cr2' : 'r2cr1';
+}
+
+function _ellipse_finite_number(value) {
+    return typeof value === 'number' && Number.isFinite(value);
+}
+
+function _ellipse_valid_segment(seg) {
+    return !!seg
+        && _ellipse_finite_number(seg.fromX)
+        && _ellipse_finite_number(seg.fromY)
+        && _ellipse_finite_number(seg.toX)
+        && _ellipse_finite_number(seg.toY)
+        && _ellipse_finite_number(seg.lineWidth);
+}
+
+function _ellipse_push_vertex(out, x, y, w, colorU32) {
+    const v = out.vertexCount; // current vertex index
+    const o4 = v * 2;           // positions/normals float offset (2 floats per vertex)
+    out.positions[o4] = x;
+    out.positions[o4 + 1] = y;
+    out.positions[o4 + 2] = x;
+    out.positions[o4 + 3] = y;
+    out.normals[o4] = 0;
+    out.normals[o4 + 1] = 0;
+    out.normals[o4 + 2] = 0;
+    out.normals[o4 + 3] = 0;
+    out.lineWidths[v] = w;
+    out.lineWidths[v + 1] = w;
+    out.sides[v] = 0;
+    out.sides[v + 1] = 0;
+    out.colors[v] = colorU32;
+    out.colors[v + 1] = colorU32;
+    out.vertexCount = v + 2;
+    return v; // vertex index of first vertex in sample pair
+}
+
+function _ellipse_push_tri(out, a, b, c) {
+    const o = out.indexCount;
+    out.indices[o] = a;
+    out.indices[o + 1] = b;
+    out.indices[o + 2] = c;
+    out.indexCount = o + 3;
+}
+
+function _ellipse_push_quad(out, a, b, c, d) {
+    _ellipse_push_tri(out, a, b, c);
+    _ellipse_push_tri(out, a, c, d);
+}
+
+function _ellipse_circle_geometry(cx, cy, radius, colorU32, segments = 24) {
+    const r = Math.max(0.5, radius);
+    const segs = Math.max(8, segments | 0);
+    const vertexCount = (1 + segs) * 2;
+    const indexCount = segs * 3;
+    const out = {
+        positions: new Float32Array(vertexCount * 2),
+        normals: new Float32Array(vertexCount * 2),
+        lineWidths: new Float32Array(vertexCount),
+        sides: new Float32Array(vertexCount),
+        colors: new Uint32Array(vertexCount),
+        indices: new Uint32Array(indexCount),
+        vertexCount: 0,
+        indexCount: 0,
+        sampleCount: 1 + segs,
+        triangleCount: segs,
+    };
+    // Filled circle: width encodes diameter so shader halfWidth (lineWidth*0.5) = radius.
+    // side=0 and normal=0 => no expansion.
+    const w = r * 2;
+    const center = _ellipse_push_vertex(out, cx, cy, w, colorU32);
+    let firstRing = -1;
+    let prevRing = -1;
+    for (let i = 0; i < segs; i++) {
+        const a = (i / segs) * Math.PI * 2;
+        const ring = _ellipse_push_vertex(out, cx + Math.cos(a) * r, cy + Math.sin(a) * r, w, colorU32);
+        if (firstRing < 0) firstRing = ring;
+        if (prevRing >= 0) {
+            _ellipse_push_tri(out, center, prevRing, ring);
+        }
+        prevRing = ring;
+    }
+    _ellipse_push_tri(out, center, prevRing, firstRing);
+    return out;
+}
+
+function _ellipse_outline_geometry_from_segments(segments, colorU32) {
+    if (!Array.isArray(segments) || segments.length === 0) return null;
+
+    // FuzzyContains node filtering (Canvas2D parity)
+    const filtered = [];
+    let prevRect = null;
+    for (let i = 0; i < segments.length; i++) {
+        const s = segments[i];
+        if (!_ellipse_valid_segment(s)) continue;
+        const hw = Math.max(0.5, s.lineWidth) / 2;
+        const rect = {
+            x: Math.min(s.fromX, s.toX) - hw,
+            y: Math.min(s.fromY, s.toY) - hw,
+            w: Math.abs(s.toX - s.fromX) + hw * 2,
+            h: Math.abs(s.toY - s.fromY) + hw * 2,
+        };
+        const fc = prevRect ? _ellipse_fuzzy_contains(prevRect, rect, 95) : null;
+        if (fc === 'r1cr2') continue;
+        if (fc === 'r2cr1') filtered.pop();
+        filtered.push(s);
+        prevRect = rect;
+    }
+
+    const nSeg = filtered.length;
+    if (nSeg === 0) return null;
+
+    // Build nodes (Canvas2D parity)
+    let nodes;
+    if (nSeg < 3) {
+        nodes = [];
+        for (let i = 0; i < nSeg; i++) {
+            if (i === 0) nodes.push({ x: filtered[i].fromX, y: filtered[i].fromY, w: filtered[i].lineWidth });
+            nodes.push({ x: filtered[i].toX, y: filtered[i].toY, w: filtered[i].lineWidth });
+        }
+    } else {
+        const raw = filtered.map((s) => ({
+            x: (s.fromX + s.toX) / 2,
+            y: (s.fromY + s.toY) / 2,
+            w: s.lineWidth,
+        }));
+        raw[0] = { x: filtered[0].fromX, y: filtered[0].fromY, w: filtered[0].lineWidth };
+        raw[raw.length - 1] = {
+            x: filtered[filtered.length - 1].toX,
+            y: filtered[filtered.length - 1].toY,
+            w: filtered[filtered.length - 1].lineWidth,
+        };
+        const smoothPts = [];
+        for (let i = 0; i < raw.length - 1; i++) {
+            const p0 = raw[Math.max(0, i - 1)];
+            const p1 = raw[i];
+            const p2 = raw[i + 1];
+            const p3 = raw[Math.min(raw.length - 1, i + 2)];
+            const c1 = { x: p1.x + (p2.x - p0.x) / 6, y: p1.y + (p2.y - p0.y) / 6 };
+            const c2 = { x: p2.x - (p3.x - p1.x) / 6, y: p2.y - (p3.y - p1.y) / 6 };
+            const mx = (p1.x + 3 * c1.x + 3 * c2.x + p2.x) / 8;
+            const my = (p1.y + 3 * c1.y + 3 * c2.y + p2.y) / 8;
+            const mw = p1.w * 0.75 + p2.w * 0.25;
+            if (i === 0) {
+                smoothPts.push({ x: p1.x, y: p1.y, w: p1.w });
+                smoothPts.push({ x: mx, y: my, w: mw });
+            } else {
+                smoothPts.push({ x: mx, y: my, w: mw });
+            }
+        }
+        smoothPts.push({ x: raw[raw.length - 1].x, y: raw[raw.length - 1].y, w: raw[raw.length - 1].w });
+        nodes = smoothPts;
+    }
+
+    const m = nodes.length;
+    if (m < 2) {
+        if (m === 1) {
+            const n0 = nodes[0];
+            if (!_ellipse_finite_number(n0.x) || !_ellipse_finite_number(n0.y) || !_ellipse_finite_number(n0.w)) return null;
+            return _ellipse_circle_geometry(n0.x, n0.y, Math.max(0.5, n0.w) / 2, colorU32);
+        }
+        return null;
+    }
+
+    // Build outer tangent quads (Canvas2D parity)
+    const segs = [];
+    for (let i = 0; i < m - 1; i++) {
+        const n0 = nodes[i];
+        const n1 = nodes[i + 1];
+        const dx = n1.x - n0.x;
+        const dy = n1.y - n0.y;
+        const len = Math.hypot(dx, dy);
+        if (!Number.isFinite(len) || len < 0.5) continue;
+        const r0 = Math.max(0.5, n0.w) / 2;
+        const r1 = Math.max(0.5, n1.w) / 2;
+
+        const Vx = dx / len;
+        const Vy = dy / len;
+        const Px = -Vy;
+        const Py = Vx;
+
+        const dr = r1 - r0;
+        const drSqOverL = (dr * dr) / (len * len);
+        let t1x;
+        let t1y;
+        let t2x;
+        let t2y;
+        if (drSqOverL < 1) {
+            const k = Math.sqrt(1 - drSqOverL);
+            const pComp = -(dr / len);
+            t1x = Vx * pComp + Px * k;
+            t1y = Vy * pComp + Py * k;
+            t2x = Vx * pComp - Px * k;
+            t2y = Vy * pComp - Py * k;
+        } else {
+            t1x = Px; t1y = Py;
+            t2x = -Px; t2y = -Py;
+        }
+
+        segs.push({
+            A: { x: n0.x + t1x * r0, y: n0.y + t1y * r0 },
+            B: { x: n1.x + t1x * r1, y: n1.y + t1y * r1 },
+            C: { x: n1.x + t2x * r1, y: n1.y + t2y * r1 },
+            D: { x: n0.x + t2x * r0, y: n0.y + t2y * r0 },
+            w0: r0 * 2,
+            w1: r1 * 2,
+        });
+    }
+
+    const k = segs.length;
+    if (k === 0) {
+        // No valid quads: for a single-node/dot input (one degenerate segment), return a circle mesh.
+        // For fully filtered/invalid input or degenerate zero-length multi-segment strokes, return null.
+        if (nSeg === 1 && m >= 1) {
+            const s0 = filtered[0];
+            const isDot = s0.fromX === s0.toX && s0.fromY === s0.toY;
+            if (isDot) {
+                const n0 = nodes[0];
+                if (_ellipse_finite_number(n0.x) && _ellipse_finite_number(n0.y) && _ellipse_finite_number(n0.w)) {
+                    return _ellipse_circle_geometry(n0.x, n0.y, Math.max(0.5, n0.w) / 2, colorU32);
+                }
+            }
+        }
+        return null;
+    }
+
+    // Allocate: 4 samples per quad + (1+circleSegs) per node circle
+    const circleSegs = 24;
+    const quadSamples = k * 4;
+    const circleSamplesPerNode = 1 + circleSegs;
+    const nodeCountForCircles = m;
+    const totalSamples = quadSamples + nodeCountForCircles * circleSamplesPerNode;
+    const totalTris = k * 2 + Math.max(0, k - 1) * 2 + nodeCountForCircles * circleSegs;
+    const out = {
+        positions: new Float32Array(totalSamples * 4),
+        normals: new Float32Array(totalSamples * 4),
+        lineWidths: new Float32Array(totalSamples * 2),
+        sides: new Float32Array(totalSamples * 2),
+        colors: new Uint32Array(totalSamples * 2),
+        indices: new Uint32Array(totalTris * 3),
+        vertexCount: 0,
+        indexCount: 0,
+        sampleCount: totalSamples,
+        triangleCount: totalTris,
+    };
+
+    // Emit quads as polygon decomposition: quad i + join i->i+1
+    const quadBase = [];
+    for (let i = 0; i < k; i++) {
+        const s = segs[i];
+        const A = _ellipse_push_vertex(out, s.A.x, s.A.y, s.w0, colorU32);
+        const B = _ellipse_push_vertex(out, s.B.x, s.B.y, s.w1, colorU32);
+        const C = _ellipse_push_vertex(out, s.C.x, s.C.y, s.w1, colorU32);
+        const D = _ellipse_push_vertex(out, s.D.x, s.D.y, s.w0, colorU32);
+        quadBase.push({ A, B, C, D });
+        _ellipse_push_quad(out, A, B, C, D);
+    }
+    for (let i = 0; i < k - 1; i++) {
+        const q0 = quadBase[i];
+        const q1 = quadBase[i + 1];
+        // Join quad (B_i, A_{i+1}, D_{i+1}, C_i)
+        _ellipse_push_quad(out, q0.B, q1.A, q1.D, q0.C);
+    }
+
+    // Node circles (all nodes) to avoid gaps, matching Canvas2D
+    for (let i = 0; i < m; i++) {
+        const n = nodes[i];
+        if (!_ellipse_finite_number(n.x) || !_ellipse_finite_number(n.y) || !_ellipse_finite_number(n.w)) continue;
+        const r = Math.max(0.5, n.w) / 2;
+        const w = r * 2;
+        const center = _ellipse_push_vertex(out, n.x, n.y, w, colorU32);
+        let firstRing = -1;
+        let prevRing = -1;
+        for (let j = 0; j < circleSegs; j++) {
+            const a = (j / circleSegs) * Math.PI * 2;
+            const ring = _ellipse_push_vertex(out, n.x + Math.cos(a) * r, n.y + Math.sin(a) * r, w, colorU32);
+            if (firstRing < 0) firstRing = ring;
+            if (prevRing >= 0) _ellipse_push_tri(out, center, prevRing, ring);
+            prevRing = ring;
+        }
+        if (prevRing >= 0 && firstRing >= 0) _ellipse_push_tri(out, center, prevRing, firstRing);
+    }
+
+    // Trim if we over-allocated due to skipped invalid nodes
+    if (out.vertexCount !== totalSamples * 2 || out.indexCount !== totalTris * 3) {
+        out.positions = out.positions.slice(0, out.vertexCount * 2);
+        out.normals = out.normals.slice(0, out.vertexCount * 2);
+        out.lineWidths = out.lineWidths.slice(0, out.vertexCount);
+        out.sides = out.sides.slice(0, out.vertexCount);
+        out.colors = out.colors.slice(0, out.vertexCount);
+        out.indices = out.indices.slice(0, out.indexCount);
+        out.sampleCount = out.vertexCount / 2;
+        out.triangleCount = out.indexCount / 3;
+    }
+
+    return out;
+}
+
+function _ellipse_segments_for_stroke(stroke, baseWidth) {
+    const pts = stroke.points;
+    if (!Array.isArray(pts) || pts.length < 1) return null;
+    const hasStored = Array.isArray(stroke.storedWidths) && stroke.storedWidths.length > 0;
+    const hasVariable = Array.isArray(stroke.variableWidths) && stroke.variableWidths.length > 0;
+    const segs = [];
+    for (let i = 0; i < pts.length; i++) {
+        const p = pts[i];
+        if (!p) continue;
+        let lw;
+        if (hasStored && stroke.storedWidths[i] !== undefined) lw = stroke.storedWidths[i];
+        else if (hasVariable && stroke.variableWidths[i] !== undefined) lw = stroke.variableWidths[i];
+        else lw = baseWidth;
+        segs.push({ fromX: p.fromX, fromY: p.fromY, toX: p.toX, toY: p.toY, lineWidth: lw });
+    }
+    return segs;
+}
+
+function _build_ellipse_outline_geometry(stroke, options) {
+    const baseWidth = _resolve_base_width(stroke, options);
+    const segs = _ellipse_segments_for_stroke(stroke, baseWidth);
+    if (!segs || segs.length === 0) return null;
+    const color = parse_color(stroke.color || options.penColor || WGPU_GEOMETRY_DEFAULTS.penColor);
+    return _ellipse_outline_geometry_from_segments(segs, color);
+}
+
 function _sanitize_nodes_inplace(count) {
     let lx = 0, ly = 0, hasPrev = false;
     for (let i = 0; i < count; i++) {
@@ -927,19 +1271,19 @@ function _ensure_plan_scratch(count) {
 }
 
 /** 分配一个空的合并组（buffer 定长；content 由发射趟填充） */
-function _alloc_group(samples, quads, strokeCount, isErase, options) {
+function _alloc_group(samples, indexCount, triangleCount, strokeCount, isErase, options) {
     const group = {
         positions: new Float32Array(samples * 4),
         normals: new Float32Array(samples * 4),
         lineWidths: new Float32Array(samples * 2),
         sides: new Float32Array(samples * 2),
         colors: new Uint32Array(samples * 2),
-        indices: new Uint32Array(quads * 6),
+        indices: new Uint32Array(indexCount),
         vertexCount: samples * 2,
-        indexCount: quads * 6,
+        indexCount,
         sampleCount: samples,
         strokeCount,
-        triangleCount: quads * 2,
+        triangleCount,
         lineCap: options.lineCap === 'round' ? 'round' : 'butt',
         lineJoin: options.lineJoin === 'round' ? 'round' : 'bevel',
         erase: isErase === true,
@@ -985,7 +1329,7 @@ function _stroke_geometry(stroke, options, sink) {
             nodeCount = _raw_nodes_into(pts);
             for (let i = 0; i < stored.length; i++) _widthW[i] = stored[i];
             segCount = stored.length;
-            tail = true;
+            tail = stroke.noTail !== true;
         } else {
             // RealPenManager：先按 dist²≥1 过滤，再 full 重算 / limited 常量宽
             const filtered = _filter_nodes_inplace(_raw_nodes_into(pts));
@@ -994,14 +1338,14 @@ function _stroke_geometry(stroke, options, sink) {
                     nodeCount = filtered;
                     for (let i = 0; i < filtered - 1; i++) _widthW[i] = base;
                     segCount = filtered - 1;
-                    tail = true;
+                    tail = stroke.noTail !== true;
                 } else {
                     nodeCount = filtered;
                     segCount = _widths_into(filtered, base, {
                         noStartTaper: stroke.noStartTaper === true,
                         penMinWidthRatio: options.penMinWidthRatio,
                     });
-                    tail = true;
+                    tail = stroke.noTail !== true;
                 }
             }
             // 过滤后不足 2 节点：回落到 stroke-renderer 的普通分支
@@ -1071,36 +1415,59 @@ export function build_stroke_geometry(strokes, options = {}) {
     const opts = { ...WGPU_GEOMETRY_DEFAULTS, ...options };
     _ensure_plan_scratch(strokes.length);
 
-    // ---- 趟 1：逐笔采样数（计数） ----
+    const ellipseMode = opts.ellipseStrokeEnabled === true;
+    const ellipsePlans = new Array(strokes.length).fill(null);
+
+    // ---- pass 1: plan (and prebuild ellipse geometries) ----
     let strokesSeen = 0;
     let drawSamples = 0, eraseSamples = 0;
-    let drawQuads = 0, eraseQuads = 0;
+    let drawIndexCount = 0, eraseIndexCount = 0;
+    let drawTriCount = 0, eraseTriCount = 0;
     let drawCount = 0, eraseCount = 0;
     for (let i = 0; i < strokes.length; i++) {
         const stroke = strokes[i];
         if (!stroke || !Array.isArray(stroke.points) || stroke.points.length < 1) {
             _planSamples[i] = 0;
+            ellipsePlans[i] = null;
             continue;
         }
         strokesSeen++;
+
+        if (ellipseMode && stroke.type !== 'erase') {
+            const g = _build_ellipse_outline_geometry(stroke, opts);
+            ellipsePlans[i] = g;
+            _planSamples[i] = 0;
+            if (g && g.vertexCount > 0 && g.indexCount > 0) {
+                drawSamples += g.sampleCount;
+                drawIndexCount += g.indexCount;
+                drawTriCount += g.triangleCount;
+                drawCount++;
+            } else {
+                ellipsePlans[i] = null;
+            }
+            continue;
+        }
+
         const n = _stroke_geometry(stroke, opts, null);
         _planSamples[i] = n;
         if (n <= 0) continue;
         if (stroke.type === 'erase') {
             eraseSamples += n;
-            eraseQuads += n - 1;
+            eraseIndexCount += (n - 1) * 6;
+            eraseTriCount += (n - 1) * 2;
             eraseCount++;
         } else {
             drawSamples += n;
-            drawQuads += n - 1;
+            drawIndexCount += (n - 1) * 6;
+            drawTriCount += (n - 1) * 2;
             drawCount++;
         }
     }
 
     if (strokesSeen === 0) return null;
 
-    const draw = drawCount > 0 ? _alloc_group(drawSamples, drawQuads, drawCount, false, opts) : null;
-    const erase = eraseCount > 0 ? _alloc_group(eraseSamples, eraseQuads, eraseCount, true, opts) : null;
+    const draw = drawCount > 0 ? _alloc_group(drawSamples, drawIndexCount, drawTriCount, drawCount, false, opts) : null;
+    const erase = eraseCount > 0 ? _alloc_group(eraseSamples, eraseIndexCount, eraseTriCount, eraseCount, true, opts) : null;
     if (!draw && !erase) return null;
 
     const drawSink = draw ? _make_sink(draw) : null;
@@ -1108,10 +1475,25 @@ export function build_stroke_geometry(strokes, options = {}) {
     if (drawSink) drawSink.group = draw;
     if (eraseSink) eraseSink.group = erase;
 
-    // ---- 趟 2：逐笔直接发射进合并 buffer ----
+    // ---- pass 2: emit ----
     for (let i = 0; i < strokes.length; i++) {
-        if (_planSamples[i] <= 0) continue;
         const stroke = strokes[i];
+        const eg = ellipsePlans[i];
+        if (eg && drawSink) {
+            // Copy ellipse geometry buffers and advance sink offsets.
+            drawSink.positions.set(eg.positions, drawSink.vertexOffset * 2);
+            drawSink.normals.set(eg.normals, drawSink.vertexOffset * 2);
+            drawSink.lineWidths.set(eg.lineWidths, drawSink.vertexOffset);
+            drawSink.sides.set(eg.sides, drawSink.vertexOffset);
+            drawSink.colors.set(eg.colors, drawSink.vertexOffset);
+            for (let j = 0; j < eg.indexCount; j++) {
+                drawSink.indices[drawSink.indexOffset + j] = eg.indices[j] + drawSink.vertexOffset;
+            }
+            drawSink.vertexOffset += eg.vertexCount;
+            drawSink.indexOffset += eg.indexCount;
+            continue;
+        }
+        if (_planSamples[i] <= 0) continue;
         if (stroke.type === 'erase') _stroke_geometry(stroke, opts, eraseSink);
         else _stroke_geometry(stroke, opts, drawSink);
     }
