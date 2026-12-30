@@ -597,7 +597,8 @@ class RealtimeBatchDrawManager {
         const q = this._sinkQueue;
         const n = q.length;
         if (n === 0) return false;
-        const leader = this._lastSinkCommand;
+        // ellipse 模式下不插入 leader：轮廓由本批段重建，重复边界段会扰乱 fuzzy/平滑
+        const leader = (!this.ellipseMode && this._lastSinkCommand) ? this._lastSinkCommand : null;
         let items;
         if (leader) {
             items = new Array(n + 1);
@@ -867,7 +868,7 @@ class RealtimeBatchDrawManager {
         const batchK = sink ? this._sinkBatchLimit : 0;
         const batched = batchK >= 2;
         const sinkItems = (sink && !batched)
-            ? (this._lastSinkCommand ? [this._lastSinkCommand] : [])
+            ? ((!this.ellipseMode && this._lastSinkCommand) ? [this._lastSinkCommand] : [])
             : null;
         const sinkQueue = (sink && batched) ? this._sinkQueue : null;
 
@@ -1327,7 +1328,24 @@ class RealtimeBatchDrawManager {
         const tx = this._lastToX, ty = this._lastToY;
         const type = this.lastType || 'draw';
         const color = this.lastColor || (window.DRAW_CONFIG?.penColor) || '#3498db';
+        const baseWidth = (Number.isFinite(this.lastLineWidth) && this.lastLineWidth > 0)
+            ? this.lastLineWidth : 5;
         const lineWidth = Math.max(0.5, this._calc_tail_width());
+        // ellipse 模式：与 Canvas2D _draw_tapered_tip 一致的 4 段锥形尾
+        if (this.ellipseMode && type !== 'erase') {
+            const steps = 4;
+            let px = mx, py = my;
+            const out = [];
+            for (let j = 1; j <= steps; j++) {
+                const tt = j / steps;
+                const width = Math.max(baseWidth * 0.05, baseWidth * (1 - tt * tt));
+                const nx = mx + (tx - mx) * tt;
+                const ny = my + (ty - my) * tt;
+                out.push({ type, fromX: px, fromY: py, toX: nx, toY: ny, color, lineWidth: width });
+                px = nx; py = ny;
+            }
+            return out;
+        }
         return [
             { type, fromX: mx, fromY: my, toX: mx, toY: my, color, lineWidth },
             { type, fromX: mx, fromY: my, toX: tx, toY: ty, color, lineWidth },

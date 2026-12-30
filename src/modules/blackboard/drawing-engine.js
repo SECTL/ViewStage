@@ -212,6 +212,8 @@ export class DrawingEngine {
         this._eraser_speed_state = window.__eraserSpeed?.eraser_speed_create_state() ?? null;
 
         if (this.batch_draw) {
+            // 黑板 scoped WGPU 预览 sink（若 coord 提供安装钩子）；无钩子/非WGPU时保持原 overlay 路径
+            this.coord?.install_preview_sink?.();
             this.batch_draw.batch_draw_init_start();
         }
     }
@@ -641,6 +643,8 @@ export class DrawingEngine {
                 self.cached_draw_color = '#000000';
                 self.cached_draw_line_width = session.palmEraserSize / Math.max(0.001, self._fetch_safe_scale());
                 if (self.batch_draw) {
+                    // 黑板 scoped WGPU 预览 sink（若 coord 提供安装钩子）；无钩子/非WGPU时保持原 overlay 路径
+                    self.coord?.install_preview_sink?.();
                     self.batch_draw.batch_draw_init_start();
                     self.batch_draw.eraserShape = 'square';
                 }
