@@ -307,7 +307,6 @@ async function settings_load_camera_config() {
                 DRAW_CONFIG.penTailDuration = Number(settings.penTailDuration) || 0;
             }
             // 捏合缩放算法：V2 为默认，仅在 Canvas 设置页显式关闭时使用经典算法
-            DRAW_CONFIG.pinchZoomV2 = settings.pinchZoomV2 !== false;
 
             // WebGPU 批注渲染（实验）：默认 canvas2d，仅显式选择 webgpu 时启用，
             // 且运行时还需 navigator.gpu 可用，否则自动回退 Canvas2D 管線。

@@ -76,19 +76,40 @@ document.addEventListener('DOMContentLoaded', async () => {
     
     // ==================== 版本信息加载 ====================
     /**
-     * 加载应用版本号和版权年份
+     * 加载应用版本号、构建身份和版权年份
      */
     async function settings_load_version() {
         if (window.__TAURI__) {
             try {
                 const { invoke } = window.__TAURI__.core;
-                const version = await invoke('app_fetch_version');
-                
+                let buildInfo = null;
+                try {
+                    buildInfo = await invoke('app_fetch_build_info');
+                } catch (_) {
+                    // 兼容旧后端：回退到仅版本号
+                }
+
+                const version = buildInfo?.version || await invoke('app_fetch_version');
+                const displayVersion = buildInfo?.prerelease ? (buildInfo.tag || `v${version}`) : version;
+
                 const versionNumber = document.getElementById('versionNumber');
+                const versionBuildInfo = document.getElementById('versionBuildInfo');
+                const prereleaseBanner = document.getElementById('prereleaseBanner');
+                const prereleaseBannerTag = document.getElementById('prereleaseBannerTag');
                 const currentVersion = document.getElementById('currentVersion');
                 const latestVersion = document.getElementById('latestVersion');
-                
-                if (versionNumber) versionNumber.textContent = version;
+
+                if (versionNumber) versionNumber.textContent = displayVersion;
+                if (versionBuildInfo) {
+                    versionBuildInfo.textContent = buildInfo?.prerelease ? (buildInfo.semver || version) : '';
+                    versionBuildInfo.style.display = buildInfo?.prerelease ? '' : 'none';
+                }
+                if (prereleaseBanner) {
+                    prereleaseBanner.style.display = buildInfo?.prerelease ? 'flex' : 'none';
+                }
+                if (prereleaseBannerTag) {
+                    prereleaseBannerTag.textContent = buildInfo?.prerelease ? (buildInfo.tag || '') : '';
+                }
                 if (currentVersion) currentVersion.textContent = version;
                 if (latestVersion) latestVersion.textContent = version;
             } catch (error) {
@@ -298,10 +319,6 @@ document.addEventListener('DOMContentLoaded', async () => {
                 if (momentumToggle) {
                     momentumToggle.checked = momentumEnabled;
                 }
-                const pinchZoomV2Enabled = settings.pinchZoomV2 !== false;
-                const pinchZoomV2Toggle = document.getElementById('pinchZoomV2Toggle');
-                if (pinchZoomV2Toggle) {
-                    pinchZoomV2Toggle.checked = pinchZoomV2Enabled;
                 }
                 const palmEraserEnabled = settings.palmEraserEnabled !== undefined ? settings.palmEraserEnabled : (window.DRAW_CONFIG?.palmEraserEnabled ?? false);
                 const palmEraserToggle = document.getElementById('palmEraserToggle');
@@ -1059,10 +1076,6 @@ document.addEventListener('DOMContentLoaded', async () => {
         });
     }
 
-    const pinchZoomV2Toggle = document.getElementById('pinchZoomV2Toggle');
-    if (pinchZoomV2Toggle) {
-        pinchZoomV2Toggle.addEventListener('change', async () => {
-            await settings_save_all_local({ pinchZoomV2: pinchZoomV2Toggle.checked });
             const restartModal = document.getElementById('restartModal');
             const modalMessage = restartModal?.querySelector('.modal-message');
             if (modalMessage) {

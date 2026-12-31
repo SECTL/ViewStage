@@ -20,7 +20,7 @@ import {
     history_format_compact
     // 注：MAX_HISTORY_STEPS 为死导入（仅 history.js 与测试使用），已移除
 } from './modules/history.js';
-import { InputSource, DragTapSource, PinchZoomSource, PinchZoomSourceV2, ZoomWallDamper, TOLERANCE, PINCH_IGNORE_NEW_FINGER_AFTER_MS, PINCH_ANNOTATE_SCALE_ARM_PX } from './modules/gesture/index.js';
+import { InputSource, DragTapSource, PinchZoomSourceV2, ZoomWallDamper, TOLERANCE, PINCH_IGNORE_NEW_FINGER_AFTER_MS, PINCH_ANNOTATE_SCALE_ARM_PX } from './modules/gesture/index.js';
 import { CameraManager } from './modules/camera/camera.js'; // camera_format_blob_to_data_url 为死导入，已移除
 import { resetContextState } from './modules/canvas/context-state.js'; // updateContextState 包装器已死，随其移除导入
 import { renderStrokesToContext, getPenEffectMode } from './modules/canvas/stroke-renderer.js';
@@ -745,7 +745,6 @@ const DRAW_CONFIG = {
     palmEraserEnabled: false,
     palmEraserSize: 60,
     momentumEnabled: false,
-    pinchZoomV2: true,
     annotationBackend: 'webgpu',  // 批注渲染后端：webgpu（默认） | canvas2d（一键回退）；无键/旧值由解析层归一为 webgpu，Canvas2D 算法全量保留作回退
     minScale: 0.5,
     maxScale: 3,
@@ -2128,8 +2127,8 @@ function main_setup_gesture_system() {
     };
 
     // ------- 两指捏合（缩放 + 平移） -------
-    const useV2 = DRAW_CONFIG.pinchZoomV2 === true;
-    const pinch = useV2 ? new PinchZoomSourceV2(input) : new PinchZoomSource(input);
+    const useV2 = true;
+    const pinch = new PinchZoomSourceV2(input);
     window._gesturePinch = pinch;
     main_apply_pinch_mode();
 
@@ -4999,7 +4998,7 @@ function main_get_compare_manager() {
             // 每窗格各自一套輸入/手勢（只讀復用 gesture 模塊）
             inputSourceFactory: (element) => new InputSource(element),
             createDragSource: (input) => new DragTapSource(input, { toleranceSet: TOLERANCE.DRAG }),
-            createPinchSource: (input) => (DRAW_CONFIG.pinchZoomV2 ? new PinchZoomSourceV2(input) : new PinchZoomSource(input)),
+            createPinchSource: (input) => new PinchZoomSourceV2(input),
             // Canvas2D 回退/拍照回退：舊算法全量復用
             rasterizeStrokes: (ctx, strokes, opts) => renderStrokesToContext(ctx, strokes, { penManager: realPenManager, ...(opts || {}) }),
             penManager: realPenManager,

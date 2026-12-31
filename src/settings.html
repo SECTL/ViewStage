@@ -186,16 +186,6 @@
                                 <span class="setting-hint" data-i18n="settings.momentumHint">拖拽/缩放释放后画布继续滑行</span>
                             </div>
                         </div>
-                        <div class="setting-item flex-start">
-                            <span class="setting-label" data-i18n="settings.pinchZoomV2">捏合缩放算法 V2</span>
-                            <div style="display:flex;flex-direction:column;align-items:flex-end;gap:4px;">
-                                <label class="toggle-switch">
-                                    <input type="checkbox" id="pinchZoomV2Toggle" checked>
-                                    <span class="toggle-slider"></span>
-                                </label>
-                                <span class="setting-hint" data-i18n="settings.pinchZoomV2Hint">增量式双指缩放，边界处响应更跟手（重启后生效）</span>
-                            </div>
-                        </div>
                         <div class="setting-item flex-start" id="palmEraserItem">
                             <span class="setting-label" data-i18n="settings.palmEraser">手掌擦除</span>
                             <div style="display:flex;flex-direction:column;align-items:flex-end;gap:4px;">
@@ -568,6 +558,10 @@
                 
                 
                 <div class="page" id="pageAbout">
+                    <div class="prerelease-banner" id="prereleaseBanner" style="display:none;">
+                        <span class="prerelease-banner-label" data-i18n="settings.prereleaseWarning">此版本可能会不稳定，请不要在正式环境中使用！！！</span>
+                        <span class="prerelease-banner-tag" id="prereleaseBannerTag"></span>
+                    </div>
                     <div class="about-logo">
                         <img class="logo-icon" src="assets/Square1024x1024Logo.png" alt="ViewStage">
                         <h1>ViewStage</h1>
@@ -575,6 +569,7 @@
                     <div class="about-version">
                         <span class="version-label" data-i18n="settings.version">版本</span>
                         <span class="version-number" id="versionNumber">...</span>
+                        <span class="version-build-info" id="versionBuildInfo"></span>
                     </div>
                     <div class="about-info">
                         <p data-i18n="about.description">ViewStage 是一款用于视频演示和文档批注的应用程序。</p>
