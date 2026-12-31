@@ -125,8 +125,10 @@ const READBACK_FORMATS = ['rgba8unorm', 'bgra8unorm'];
 /** 管线缓存：device →（format → 管线组）。同 device 同格式命中缓存，不同格式各建一套 */
 const PIPELINE_CACHE = new WeakMap();
 
-/** uniform bind group 缓存：管线组 → { draw, erase }（不同格式的管线组 layout 不同） */
-const UNIFORM_BIND_CACHE = new WeakMap();
+// uniform bind group 缓存必须按渲染器实例隔离（键 = 管线组）：分块模式下多个瓦片
+// 渲染器共享同一 device/管线组，但各自持有独立的 uniform buffer（tile-local offset）。
+// 若按管线组全局缓存，所有瓦片会复用首个瓦片的 bind group → uniform 全是 tile0 的
+// offset(0,0) → 每块都画同一片区域（重复内容）。
 
 // ---- 无依赖 PNG 编码（读回导出的 data URL 路径；stored deflate block，无压缩） ----
 
@@ -318,14 +320,20 @@ export function create_wgpu_renderer(canvas, options = {}) {
         return _create_unavailable('canvas 不可用');
     }
 
+    const sharedDevice = options.sharedDevice || null;
+    const sharedMaxTexDim = Number(options.sharedMaxTexDim) || 0;
+    // 每个渲染器实例独立的 uniform bind group 缓存：管线组 → { draw, erase }
+    // （同一渲染器读回可能用不同格式的管线组，故按管线组分开；但不能跨渲染器共享）
+    const uniformBindCache = new WeakMap();
     const state = {
         canvas,
         gpu,
         options,
         device: null,
+        ownsDevice: !sharedDevice,
         context: null,
         format: options.format || (gpu.getPreferredCanvasFormat ? gpu.getPreferredCanvasFormat() : 'bgra8unorm'),
-        pipelines: null,
+        pipelines: options.sharedPipelines || null,
         width: 0,
         height: 0,
         dpr: 1,
@@ -412,29 +420,36 @@ export function create_wgpu_renderer(canvas, options = {}) {
         if (state.device) return true;
         if (state.initPromise) return state.initPromise;
         state.initPromise = (async () => {
-            // PERF-PROBE(P4): prewarm:adapter — 适配器请求。预热与惰性初始化共用
-            // （同一成本、两处受益）：设备初始化第一段，真机 ~1-10ms 量级
-            // （tests/canvas/wgpu/bench/4k-baseline.md）。禁用态透传（零开销）。
-            const adapter = await probe_measure_async('prewarm:adapter',
-                () => state.gpu.requestAdapter({ powerPreference: 'high-performance' }));
-            if (!adapter) throw new Error('requestAdapter 返回空（无 WebGPU 适配器）');
-            // 纹理上限：适配器可能支持高于设备默认值（maxTextureDimension2D 默认 8192，
-            // 许多桌面 GPU 为 16384）。不显式传 requiredLimits 时设备只拿默认值，
-            // 超限表面（逻辑尺寸 × dpr）即触发 WebGPU 校验错误——该类错误异步上报、
-            // 不抛 JS 异常，submit 仅报 Invalid CommandBuffer（静默失败，笔画全丢）。
-            const adapterMaxTex = _finite_positive(adapter.limits && adapter.limits.maxTextureDimension2D);
-            // PERF-PROBE(P4): prewarm:device — 设备请求。区间含上方 requiredLimits
-            // 决策（maxTextureDimension2D 学习逻辑在内）；预热与惰性初始化共用。
-            const device = await probe_measure_async('prewarm:device', () => (adapterMaxTex > 0
-                ? adapter.requestDevice({ requiredLimits: { maxTextureDimension2D: adapterMaxTex } })
-                : adapter.requestDevice()));
-            if (state.destroyed) {
-                device.destroy?.();
-                throw new Error('渲染器已销毁');
+            let adapter = null;
+            let device = sharedDevice;
+            if (!device) {
+                // PERF-PROBE(P4): prewarm:adapter — 适配器请求。预热与惰性初始化共用
+                // （同一成本、两处受益）：设备初始化第一段，真机 ~1-10ms 量级
+                // （tests/canvas/wgpu/bench/4k-baseline.md）。禁用态透传（零开销）。
+                adapter = await probe_measure_async('prewarm:adapter',
+                    () => state.gpu.requestAdapter({ powerPreference: 'high-performance' }));
+                if (!adapter) throw new Error('requestAdapter 返回空（无 WebGPU 适配器）');
+                // 纹理上限：适配器可能支持高于设备默认值（maxTextureDimension2D 默认 8192，
+                // 许多桌面 GPU 为 16384）。不显式传 requiredLimits 时设备只拿默认值，
+                // 超限表面（逻辑尺寸 × dpr）即触发 WebGPU 校验错误——该类错误异步上报、
+                // 不抛 JS 异常，submit 仅报 Invalid CommandBuffer（静默失败，笔画全丢）。
+                const adapterMaxTex = _finite_positive(adapter.limits && adapter.limits.maxTextureDimension2D);
+                // PERF-PROBE(P4): prewarm:device — 设备请求。区间含上方 requiredLimits
+                // 决策（maxTextureDimension2D 学习逻辑在内）；预热与惰性初始化共用。
+                device = await probe_measure_async('prewarm:device', () => (adapterMaxTex > 0
+                    ? adapter.requestDevice({ requiredLimits: { maxTextureDimension2D: adapterMaxTex } })
+                    : adapter.requestDevice()));
+                if (state.destroyed) {
+                    device.destroy?.();
+                    throw new Error('渲染器已销毁');
+                }
+                // 学到的上限：device 优先（实际授予值），adapter 兜底；0 = 未知 → 不钳制
+                state.maxTexDim = _finite_positive(device.limits && device.limits.maxTextureDimension2D)
+                    || adapterMaxTex;
+            } else {
+                state.maxTexDim = _finite_positive(sharedMaxTexDim)
+                    || _finite_positive(device.limits && device.limits.maxTextureDimension2D);
             }
-            // 学到的上限：device 优先（实际授予值），adapter 兜底；0 = 未知 → 不钳制
-            state.maxTexDim = _finite_positive(device.limits && device.limits.maxTextureDimension2D)
-                || adapterMaxTex;
             // resize 可能先于 init 执行（当时上限未知、未钳制）：学到上限后无条件
             // 再钳一次（幂等）。必须在 getContext/configure 之前完成——交换链尺寸由
             // 表面尺寸推导（set_present_rect → canvas.width/height），钳制后自然在限内。
@@ -566,7 +581,7 @@ export function create_wgpu_renderer(canvas, options = {}) {
      * 的最大值（速度重算宽度不会超过基础笔宽），宁可偏大不可偏小。
      */
     function _stroke_bounds(stroke, opts) {
-        const pts = Array.isArray(stroke.points) ? stroke.points : [];
+        const pts = (stroke && Array.isArray(stroke.points)) ? stroke.points : [];
         let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
         for (let i = 0; i < pts.length; i++) {
             const p = pts[i];
@@ -582,10 +597,10 @@ export function create_wgpu_renderer(canvas, options = {}) {
             }
         }
         if (!(minX <= maxX)) return null;   // 空 / 全非有限：永不可见
-        let half = Math.max(Number(stroke.lineWidth) || 0, Number(stroke.eraserSize) || 0,
+        let half = Math.max(Number(stroke && stroke.lineWidth) || 0, Number(stroke && stroke.eraserSize) || 0,
             Number(opts && opts.penWidth) || 0, Number(opts && opts.eraserSize) || 0) / 2;
-        const widths = Array.isArray(stroke.storedWidths) ? stroke.storedWidths
-            : (Array.isArray(stroke.variableWidths) ? stroke.variableWidths : null);
+        const widths = (stroke && Array.isArray(stroke.storedWidths)) ? stroke.storedWidths
+            : (stroke && Array.isArray(stroke.variableWidths) ? stroke.variableWidths : null);
         if (widths) {
             for (let i = 0; i < widths.length; i++) {
                 const w = widths[i];
@@ -608,6 +623,36 @@ export function create_wgpu_renderer(canvas, options = {}) {
         const h = state.height || (state.canvas && state.canvas.height) || 0;
         if (!(w > 0) || !(h > 0)) return null;
         return { minX: 0, minY: 0, maxX: w, maxY: h };
+    }
+
+    /** 可见矩形（画布坐标）优先；未提供时回退到整画布。 */
+    function _resolve_cull_rect(renderOptions) {
+        const full = _canvas_rect();
+        const vr = renderOptions && renderOptions.visibleRect;
+        if (!vr || renderOptions.cullToViewport !== true) return full;
+        const x = Number(vr.x);
+        const y = Number(vr.y);
+        const w = Number(vr.width);
+        const h = Number(vr.height);
+        if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(w) || !Number.isFinite(h)) return full;
+        const pad = Math.max(0, Number(vr.padding) || 0);
+        // world-space cull rect: used by tiled renderers where world coords are global
+        // but the local surface is a tile (full would be local 0..tileW and wrongly clamp).
+        if (renderOptions.cullSpace === 'world') {
+            const minX = x - pad;
+            const minY = y - pad;
+            const maxX = x + w + pad;
+            const maxY = y + h + pad;
+            if (!(maxX > minX) || !(maxY > minY)) return full;
+            return { minX, minY, maxX, maxY };
+        }
+        if (!full) return full;
+        const minX = Math.max(full.minX, x - pad);
+        const minY = Math.max(full.minY, y - pad);
+        const maxX = Math.min(full.maxX, x + w + pad);
+        const maxY = Math.min(full.maxY, y + h + pad);
+        if (!(maxX > minX) || !(maxY > minY)) return full;
+        return { minX, minY, maxX, maxY };
     }
 
     /** CPU 驻留缓冲容量（按需 1.5× 增长；只增不减） */
@@ -1005,10 +1050,10 @@ export function create_wgpu_renderer(canvas, options = {}) {
      * bind group layout 来自管线 getBindGroupLayout，故须按 pipelines 分别建）。
      */
     function ensureUniformBind(pipelines, name) {
-        let entry = UNIFORM_BIND_CACHE.get(pipelines);
+        let entry = uniformBindCache.get(pipelines);
         if (!entry) {
             entry = { draw: null, erase: null };
-            UNIFORM_BIND_CACHE.set(pipelines, entry);
+            uniformBindCache.set(pipelines, entry);
         }
         if (!entry[name]) {
             const layout = pipelines[name].getBindGroupLayout(0);
@@ -1158,6 +1203,41 @@ export function create_wgpu_renderer(canvas, options = {}) {
         if (probe_enabled()) probe_mark('accumulate');
         writeUniforms(renderOptions);
 
+        // 脏区 scissor：增量笔画只触碰自身 bounds，避免整 tile 全量光栅化
+        const [pw, ph] = surfacePixelSize();
+        let scissor = clamp_scissor(renderOptions.scissor, pw, ph);
+        if (!scissor) {
+            let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+            for (let si = 0; si < strokes.length; si++) {
+                const b = _stroke_bounds(strokes[si], renderOptions);
+                if (!b) continue;
+                if (b.minX < minX) minX = b.minX;
+                if (b.minY < minY) minY = b.minY;
+                if (b.maxX > maxX) maxX = b.maxX;
+                if (b.maxY > maxY) maxY = b.maxY;
+            }
+            if (minX <= maxX) {
+                const dpr = state.dpr || 1;
+                const scale = Number.isFinite(renderOptions.scale) ? renderOptions.scale : 1;
+                const offX = Number.isFinite(renderOptions.offsetX) ? renderOptions.offsetX
+                    : (renderOptions.offset && Number.isFinite(renderOptions.offset.x) ? renderOptions.offset.x : 0);
+                const offY = Number.isFinite(renderOptions.offsetY) ? renderOptions.offsetY
+                    : (renderOptions.offset && Number.isFinite(renderOptions.offset.y) ? renderOptions.offset.y : 0);
+                const lxA = minX * scale + offX;
+                const lxB = maxX * scale + offX;
+                const lyA = minY * scale + offY;
+                const lyB = maxY * scale + offY;
+                const x0 = Math.max(0, Math.floor(Math.min(lxA, lxB) * dpr) - 1);
+                const y0 = Math.max(0, Math.floor(Math.min(lyA, lyB) * dpr) - 1);
+                const x1 = Math.min(pw, Math.ceil(Math.max(lxA, lxB) * dpr) + 1);
+                const y1 = Math.min(ph, Math.ceil(Math.max(lyA, lyB) * dpr) + 1);
+                if (x1 > x0 && y1 > y0) {
+                    const area = (x1 - x0) * (y1 - y0);
+                    if (area < pw * ph * 0.6) scissor = { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
+                }
+            }
+        }
+
         const encoder = state.device.createCommandEncoder({ label: 'wgpu-annotation-frame' });
         if (probe_enabled()) probe_count('encoder_creations');
 
@@ -1175,6 +1255,7 @@ export function create_wgpu_renderer(canvas, options = {}) {
         if (probe_enabled()) probe_count('render_passes');
         state.offscreenFresh = false;
         state.offscreenStale = false;   // clear 后内容已定义（整幅清空）
+        if (scissor) accumulate.setScissorRect(scissor.x, scissor.y, scissor.w, scissor.h);
 
         const frame = { drawCalls: 0, eraseCalls: 0, compositeCalls: 1, triangles: 0, vertices: 0 };
         const groups = [['draw', geometry.draw], ['erase', geometry.erase]];
@@ -1288,7 +1369,7 @@ export function create_wgpu_renderer(canvas, options = {}) {
         // 既是 O(N) 顶点开销，也是半透明/擦除笔画的二次累积缺陷）；
         // 整表帧（清空重绘）从 0 开始绘制全部可见区段。
         const rangeFrom = (!needsFull && delta === 'append') ? prevCount : 0;
-        const ranges = _compute_draw_ranges(_canvas_rect(), rangeFrom);
+        const ranges = _compute_draw_ranges(_resolve_cull_rect(renderOptions), rangeFrom);
         r.ranges = ranges;
 
         // 全部被剔除且无需整屏重绘：没有任何可见变化 → 零提交
@@ -1310,10 +1391,23 @@ export function create_wgpu_renderer(canvas, options = {}) {
         let scissor = null;
         if (!needsFull && dirty && !dirty.empty) {
             const dpr = state.dpr || 1;
-            const x0 = Math.max(0, Math.floor(dirty.minX * dpr) - 1);
-            const y0 = Math.max(0, Math.floor(dirty.minY * dpr) - 1);
-            const x1 = Math.min(pw, Math.ceil(dirty.maxX * dpr) + 1);
-            const y1 = Math.min(ph, Math.ceil(dirty.maxY * dpr) + 1);
+            // 脏矩形来自 resident.sections 的 bounds（世界/画布坐标），而离屏表面是
+            // 局部坐标：世界 → 表面局部 = world * scale + offset（着色器同一变换；
+            // 分块瓦片 offset = -tileOrigin）。不换算会把世界坐标直接当局部像素裁剪，
+            // 增量笔画在 tile 内只画到 [worldMinX, worldMaxX] 区间 → 跨瓦片笔画被截断。
+            const scale = Number.isFinite(renderOptions.scale) ? renderOptions.scale : 1;
+            const offX = Number.isFinite(renderOptions.offsetX) ? renderOptions.offsetX
+                : (renderOptions.offset && Number.isFinite(renderOptions.offset.x) ? renderOptions.offset.x : 0);
+            const offY = Number.isFinite(renderOptions.offsetY) ? renderOptions.offsetY
+                : (renderOptions.offset && Number.isFinite(renderOptions.offset.y) ? renderOptions.offset.y : 0);
+            const lxA = dirty.minX * scale + offX;
+            const lxB = dirty.maxX * scale + offX;
+            const lyA = dirty.minY * scale + offY;
+            const lyB = dirty.maxY * scale + offY;
+            const x0 = Math.max(0, Math.floor(Math.min(lxA, lxB) * dpr) - 1);
+            const y0 = Math.max(0, Math.floor(Math.min(lyA, lyB) * dpr) - 1);
+            const x1 = Math.min(pw, Math.ceil(Math.max(lxA, lxB) * dpr) + 1);
+            const y1 = Math.min(ph, Math.ceil(Math.max(lyA, lyB) * dpr) + 1);
             if (x1 > x0 && y1 > y0) {
                 const area = (x1 - x0) * (y1 - y0);
                 if (area < pw * ph * 0.6) scissor = { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
@@ -1808,7 +1902,9 @@ export function create_wgpu_renderer(canvas, options = {}) {
         state.uniform?.destroy?.();
         state.uniform = null;
         try { state.context?.unconfigure?.(); } catch { /* 上下文可能已失效 */ }
-        try { state.device?.destroy?.(); } catch { /* 设备可能已失效 */ }
+        if (state.ownsDevice) {
+            try { state.device?.destroy?.(); } catch { /* 设备可能已失效 */ }
+        }
         state.device = null;
         state.context = null;
         state.pipelines = null;
@@ -1822,6 +1918,9 @@ export function create_wgpu_renderer(canvas, options = {}) {
         get destroyed() { return state.destroyed; },
         get last_frame() { return state.lastFrame; },
         get init_error() { return state.initError; },
+        _device() { return state.device; },
+        _pipelines() { return state.pipelines; },
+        _max_tex_dim() { return state.maxTexDim; },
         init,
         render_strokes,
         render_document,

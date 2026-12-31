@@ -105,6 +105,32 @@ describe('增量帧脏矩形：按表面尺寸夹取（超出包络盒的新增�
             `裁剪区应覆盖新增笔画 x:80..104，实际 {x:${sc.x}, w:${sc.w}}`);
     });
 
+    test('分块瓦片增量帧：脏矩形按 tile-local 坐标裁剪（世界坐标先经 scale/offset 平移）', async () => {
+        const fake = createFakeGpu();
+        installNavigator({ gpu: fake.gpu, devicePixelRatio: 1 });
+        const canvas = createFakeAnnotationCanvas('webgpu', fake.log);
+        const renderer = create_wgpu_renderer(canvas);
+        renderer.resize(200, 100, 1);
+        // 瓦片局部表面 200×100，世界原点在 x=100 → offsetX=-100，世界可见区 [100..300]
+        const opts = {
+            scale: 1, offsetX: -100, offsetY: 0,
+            cullToViewport: true, cullSpace: 'world',
+            visibleRect: { x: 100, y: 0, width: 200, height: 100, padding: 0 },
+        };
+        const first = line(4, 110, 10, 4);              // 世界 x 110..126 → 局部 10..26
+        await renderer.render_document([first], opts);
+        const passes = capturePasses(fake);
+        // 追加跨瓦片笔画：世界 x 20..220 → 局部 -80..120（瓦片内应覆盖局部 0..120）
+        const appended = line(50, 20, 40, 4);
+        await renderer.render_document([first, appended], opts);
+        const scissors = passes[0].scissors;
+        assert.equal(scissors.length, 1, '增量帧应设置脏矩形 scissor');
+        const sc = scissors[0];
+        // 旧实现直接把世界坐标当局部像素：x0≈14, x1 夹到 200 → 丢掉局部 0..14（跨瓦片笔画左侧被截断）
+        assert.equal(sc.x, 0, `脏矩形必须换算到 tile-local 坐标（从局部 0 起），实际 x=${sc.x}`);
+        assert.ok(sc.x + sc.w >= 121, `裁剪区应覆盖局部 0..120，实际 x+w=${sc.x + sc.w}`);
+    });
+
     test('主窗口（交换链 = 表面）：脏矩形裁剪行为不变（两值恒等 → 逐字不变）', async () => {
         const fake = createFakeGpu();
         installNavigator({ gpu: fake.gpu, devicePixelRatio: 1 });
