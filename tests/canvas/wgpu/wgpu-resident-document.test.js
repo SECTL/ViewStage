@@ -15,6 +15,7 @@ import assert from 'node:assert/strict';
 import { installBrowserEnv, installNavigator } from '../../helpers/env.js';
 import { createFakeAnnotationCanvas, createFakeGpu } from '../../helpers/fake-gpu.js';
 import { create_wgpu_renderer } from '../../../src/modules/canvas/wgpu/wgpu-renderer.js';
+import { probe_reset, probe_set_enabled, probe_snapshot } from '../../../src/modules/canvas/wgpu/wgpu-perf-probe.js';
 
 installBrowserEnv(); // window = globalThis
 
@@ -383,6 +384,53 @@ describe('呈现子矩形（present rect）', () => {
         assert.equal(canvas.width, 50);
         assert.equal(canvas.height, 20);
         assert.equal(renderer.set_present_rect({ x: 0, y: 0, w: 200, h: 100 }), null, '整屏 = null（旧行为）');
+    });
+
+    test('present_surface 只合成已驻留纹理，不重复累积笔画', async () => {
+        const { fake, renderer } = setup();
+        await renderer.render_document([line(10)], view);
+        const passCount = countLog(fake, 'beginRenderPass');
+        renderer.set_present_rect({ x: 40, y: 20, w: 80, h: 40 });
+        assert.equal(await renderer.present_surface(), true);
+        assert.equal(countLog(fake, 'beginRenderPass'), passCount + 1);
+        assert.deepEqual(renderer.last_frame, {
+            drawCalls: 0, eraseCalls: 0, compositeCalls: 1, triangles: 0, vertices: 0,
+        });
+    });
+});
+
+describe('跨渲染器笔画几何缓存', () => {
+    test('同一笔画跨瓦片复用几何，选项变化时重新构建', async () => {
+        probe_set_enabled(true);
+        probe_reset();
+        try {
+            const stroke = line(12);
+            const first = setup();
+            const second = setup();
+            await first.renderer.render_document([stroke], view);
+            await second.renderer.render_document([stroke], view);
+            let counts = probe_snapshot().counts;
+            assert.equal(counts.geometry_cache_hits.total, 1);
+
+            stroke.color = '#12ab34';
+            const third = setup();
+            await third.renderer.render_document([stroke], view);
+            const fourth = setup();
+            await fourth.renderer.render_document([stroke], view);
+            const fifth = setup();
+            await fifth.renderer.render_document([stroke], { ...view, penWidth: 42 });
+            counts = probe_snapshot().counts;
+            assert.equal(counts.geometry_cache_hits.total, 2);
+            assert.equal(counts.geometry_cache_misses.total, 3,
+                '笔画颜色及几何选项改变后缓存失效');
+            first.renderer.destroy();
+            second.renderer.destroy();
+            third.renderer.destroy();
+            fourth.renderer.destroy();
+            fifth.renderer.destroy();
+        } finally {
+            probe_set_enabled(false);
+        }
     });
 });
 

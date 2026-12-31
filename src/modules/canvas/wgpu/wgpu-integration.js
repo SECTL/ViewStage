@@ -4,8 +4,8 @@
  * 职责：
  *  - 4x4 WebGPU 瓦片画布：lazy 创建并 append 到 container（canvasWrapper），
  *    每个瓦片独立 canvas + renderer（共享同一 GPU device/pipelines）。
- *  - 高缩放优化（照搬 Canvas2D）：按可见瓦片渲染/同步 DPR；非可见瓦片延后升级、
- *    空闲降级；按脏边界/可见性决定重建范围；stroke bounds + tile rect 裁剪。
+ *  - 高缩放优化（照搬 Canvas2D）：只渲染可见瓦片，离屏瓦片进入视口时再升级 DPR；
+ *    按脏边界/可见性决定重建范围；增量 stroke bounds 索引 + 边缘呈现子矩形。
  *  - 启用条件：getConfig().annotationBackend === 'webgpu' 且 navigator.gpu 存在。
  *  - 任一异常 → console.warn + 自动回退 Canvas2D（销毁瓦片表面、置 failed）。
  *
@@ -31,9 +31,6 @@ import {
 const CANVAS_CLASS = 'wgpu-annotation-canvas';
 const DEFAULT_TILE_COLS = 4;
 const DEFAULT_TILE_ROWS = 4;
-const TILE_UPGRADE_BATCH = 3;
-const DPR_SETTLE_MS = 300;
-const IDLE_SHRINK_MS = 2000;
 
 function _normalize_tile_count(v, fallback) {
     const n = Number(v);
@@ -156,6 +153,7 @@ export function create_wgpu_integration(options = {}) {
 
     // shared GPU resources (can be injected to reuse device/pipelines across surfaces)
     const getSharedGpuResources = typeof options.getSharedGpuResources === 'function' ? options.getSharedGpuResources : null;
+    const strokeBoundsCache = new WeakMap();
     let sharedDevice = options.sharedDevice || null;
     let sharedPipelines = options.sharedPipelines || null;
     let sharedMaxTexDim = Number(options.sharedMaxTexDim) || 0;
@@ -173,16 +171,17 @@ export function create_wgpu_integration(options = {}) {
     const tileInfos = [];
     const tileMap = new Map();
     let allDirty = true;
-    let dprSettleTimerId = null;
-    let idleShrinkTimerId = null;
-    let upgradeRafId = null;
-    let upgradeQueue = null;
-    let upgradeTargetDpr = null;
-    let upgradeToken = 0;
-    let lastDprScale = 0;
-    const queuedUpgradeKeys = new Set();
     let renderChain = Promise.resolve();
     let cachedRenderOrder = [];
+    const strokeSpatialIndex = {
+        source: null,
+        configKey: '',
+        entries: [],
+        bounds: [],
+        buckets: new Map(),
+        runCount: 0,
+        lastKind: null,
+    };
 
     function _serialize_render(task) {
         const run = renderChain.then(task, task);
@@ -193,9 +192,15 @@ export function create_wgpu_integration(options = {}) {
     function _build_tile_infos() {
         tileInfos.length = 0;
         tileMap.clear();
+        _reset_stroke_index();
         for (let r = 0; r < tileRows; r++) {
             for (let c = 0; c < tileCols; c++) {
-                const info = { col: c, row: r, key: _tile_key(c, r), rect: null, canvas: null, renderer: null, dpr: 1, ready: false, dirty: true };
+                const info = {
+                    col: c, row: r, key: _tile_key(c, r), rect: null, canvas: null, renderer: null,
+                    dpr: 1, ready: false, dirty: true, surfaceWidth: 0, surfaceHeight: 0,
+                    surfaceLogicalWidth: 0, surfaceLogicalHeight: 0,
+                    pixelScaleX: 1, pixelScaleY: 1, presentRect: undefined,
+                };
                 tileInfos.push(info);
                 tileMap.set(info.key, info);
             }
@@ -320,7 +325,9 @@ export function create_wgpu_integration(options = {}) {
             throw new Error(`document 渲染失败${cause}`);
         }
         _capture_shared(info.renderer);
-        const needResize = !info.ready || info.dpr !== dpr || info.canvas.width !== Math.max(1, Math.round(info.rect.width * dpr)) || info.canvas.height !== Math.max(1, Math.round(info.rect.height * dpr));
+        const needResize = !info.ready || info.dpr !== dpr
+            || info.surfaceLogicalWidth !== info.rect.width
+            || info.surfaceLogicalHeight !== info.rect.height;
         // Always enforce tile placement/size (防止样式丢失导致 tile 堆叠在 0,0 造成错位)
         info.canvas.style.position = 'absolute';
         info.canvas.style.left = info.rect.x + 'px';
@@ -331,10 +338,18 @@ export function create_wgpu_integration(options = {}) {
         info.canvas.style.zIndex = '3';
         info.canvas.style.backgroundColor = 'transparent';
         if (needResize) {
+            info.renderer.set_present_rect(null);
             info.renderer.resize(info.rect.width, info.rect.height, dpr);
             info.dpr = dpr;
             info.ready = true;
             info.dirty = true;
+            info.surfaceWidth = info.canvas.width;
+            info.surfaceHeight = info.canvas.height;
+            info.surfaceLogicalWidth = info.rect.width;
+            info.surfaceLogicalHeight = info.rect.height;
+            info.pixelScaleX = info.surfaceWidth / info.rect.width;
+            info.pixelScaleY = info.surfaceHeight / info.rect.height;
+            info.presentRect = undefined;
         }
         return info.renderer;
     }
@@ -372,29 +387,7 @@ export function create_wgpu_integration(options = {}) {
         };
     }
 
-    function _cancel_idle_shrink() {
-        if (idleShrinkTimerId != null) { clearTimeout(idleShrinkTimerId); idleShrinkTimerId = null; }
-    }
-
-    function _schedule_idle_shrink() {
-        _cancel_idle_shrink();
-        idleShrinkTimerId = setTimeout(() => {
-            idleShrinkTimerId = null;
-            for (const info of tileInfos) {
-                if (info.renderer && info.dpr > 1 && info.ready) {
-                    // downgrade non-visible tiles lazily by marking; actual resize happens on next use
-                }
-            }
-        }, IDLE_SHRINK_MS);
-    }
-
     function teardown() {
-        _cancel_idle_shrink();
-        if (dprSettleTimerId != null) { clearTimeout(dprSettleTimerId); dprSettleTimerId = null; }
-        if (upgradeRafId != null) { cancelAnimationFrame(upgradeRafId); upgradeRafId = null; }
-        upgradeToken++;
-        upgradeQueue = null;
-        queuedUpgradeKeys.clear();
         for (const info of tileInfos) {
             try { info.renderer?.destroy?.(); } catch { /* noop */ }
             info.renderer = null;
@@ -405,8 +398,16 @@ export function create_wgpu_integration(options = {}) {
             info.ready = false;
             info.dirty = true;
             info.dpr = 1;
+            info.surfaceWidth = 0;
+            info.surfaceHeight = 0;
+            info.surfaceLogicalWidth = 0;
+            info.surfaceLogicalHeight = 0;
+            info.pixelScaleX = 1;
+            info.pixelScaleY = 1;
+            info.presentRect = undefined;
         }
         allDirty = true;
+        _reset_stroke_index();
         sharedDevice = null;
         sharedPipelines = null;
         sharedMaxTexDim = 0;
@@ -432,23 +433,201 @@ export function create_wgpu_integration(options = {}) {
         });
     }
 
-    async function _render_tile(info, strokes, view, opts, dpr, precomputedBounds) {
+    function _cached_stroke_bounds(stroke, opts, cacheable) {
+        if (!cacheable || !stroke || typeof stroke !== 'object') return _stroke_bounds(stroke, opts);
+        const penWidth = Number(opts?.penWidth) || 0;
+        const eraserSize = Number(opts?.eraserSize) || 0;
+        const cached = strokeBoundsCache.get(stroke);
+        if (cached && cached.penWidth === penWidth && cached.eraserSize === eraserSize) return cached.bounds;
+        const bounds = _stroke_bounds(stroke, opts);
+        strokeBoundsCache.set(stroke, { penWidth, eraserSize, bounds });
+        return bounds;
+    }
+
+    function _reset_stroke_index(configKey = '') {
+        strokeSpatialIndex.source = null;
+        strokeSpatialIndex.configKey = configKey;
+        strokeSpatialIndex.entries.length = 0;
+        strokeSpatialIndex.bounds.length = 0;
+        strokeSpatialIndex.buckets.clear();
+        strokeSpatialIndex.runCount = 0;
+        strokeSpatialIndex.lastKind = null;
+    }
+
+    function _tile_keys_for_bounds(bounds) {
+        if (!bounds) return [];
+        const { tw, th, w, h } = _tile_dimensions();
+        if (bounds.minX > w || bounds.minY > h || bounds.maxX < 0 || bounds.maxY < 0) return [];
+        const minX = Math.max(0, bounds.minX);
+        const minY = Math.max(0, bounds.minY);
+        const maxX = Math.min(w, bounds.maxX);
+        const maxY = Math.min(h, bounds.maxY);
+        const startCol = Math.max(0, Math.ceil(minX / tw) - 1);
+        const endCol = Math.min(tileCols - 1, Math.floor(maxX / tw));
+        const startRow = Math.max(0, Math.ceil(minY / th) - 1);
+        const endRow = Math.min(tileRows - 1, Math.floor(maxY / th));
+        const keys = [];
+        for (let row = startRow; row <= endRow; row++) {
+            for (let col = startCol; col <= endCol; col++) keys.push(_tile_key(col, row));
+        }
+        return keys;
+    }
+
+    function _remove_stroke_index_suffix(start) {
+        while (strokeSpatialIndex.entries.length > start) {
+            const index = strokeSpatialIndex.entries.length - 1;
+            const entry = strokeSpatialIndex.entries.pop();
+            strokeSpatialIndex.bounds.pop();
+            for (const key of entry.keys) {
+                const bucket = strokeSpatialIndex.buckets.get(key);
+                if (!bucket) continue;
+                if (bucket[bucket.length - 1] === index) bucket.pop();
+                else {
+                    const position = bucket.lastIndexOf(index);
+                    if (position >= 0) bucket.splice(position, 1);
+                }
+                if (bucket.length === 0) strokeSpatialIndex.buckets.delete(key);
+            }
+        }
+        const last = strokeSpatialIndex.entries[strokeSpatialIndex.entries.length - 1];
+        strokeSpatialIndex.runCount = last ? last.runCountAfter : 0;
+        strokeSpatialIndex.lastKind = last ? last.lastKindAfter : null;
+    }
+
+    function _append_stroke_index_entry(strokes, index, opts) {
+        const stroke = strokes[index];
+        const bounds = _cached_stroke_bounds(stroke, opts, index < strokes.length - 1);
+        const keys = _tile_keys_for_bounds(bounds);
+        const kind = stroke && typeof stroke === 'object'
+            ? (stroke.type === 'erase' ? 'erase' : 'draw')
+            : null;
+        let runCountAfter = strokeSpatialIndex.runCount;
+        if (kind && kind !== strokeSpatialIndex.lastKind) runCountAfter++;
+        const lastKindAfter = kind || strokeSpatialIndex.lastKind;
+        const entry = { stroke, bounds, keys, kind, runCountAfter, lastKindAfter };
+        strokeSpatialIndex.entries.push(entry);
+        strokeSpatialIndex.bounds.push(bounds);
+        strokeSpatialIndex.runCount = runCountAfter;
+        strokeSpatialIndex.lastKind = lastKindAfter;
+        for (const key of keys) {
+            let bucket = strokeSpatialIndex.buckets.get(key);
+            if (!bucket) strokeSpatialIndex.buckets.set(key, bucket = []);
+            bucket.push(index);
+        }
+    }
+
+    function _sync_stroke_index(strokes, opts) {
+        const { w, h } = _tile_dimensions();
+        const configKey = [w, h, tileCols, tileRows, Number(opts?.penWidth) || 0, Number(opts?.eraserSize) || 0].join(':');
+        if (strokeSpatialIndex.configKey !== configKey) _reset_stroke_index(configKey);
+
+        let start;
+        if (strokeSpatialIndex.source === strokes) {
+            start = Math.max(0, Math.min(strokes.length, strokeSpatialIndex.entries.length) - 1);
+        } else {
+            const common = Math.min(strokes.length, strokeSpatialIndex.entries.length);
+            let prefix = 0;
+            while (prefix < common && strokeSpatialIndex.entries[prefix].stroke === strokes[prefix]) prefix++;
+            start = Math.max(0, prefix - 1);
+        }
+        _remove_stroke_index_suffix(start);
+        for (let i = start; i < strokes.length; i++) _append_stroke_index_entry(strokes, i, opts);
+        strokeSpatialIndex.source = strokes;
+        return strokeSpatialIndex;
+    }
+
+    function _index_for_tiles(targetKeys) {
+        const index = new Map();
+        for (const key of targetKeys) {
+            const entries = strokeSpatialIndex.buckets.get(key);
+            if (entries) index.set(key, entries);
+        }
+        return index;
+    }
+
+    function _same_present_rect(a, b) {
+        if (a === undefined) return false;
+        if (a === null || b === null) return a === b;
+        return a.x === b.x && a.y === b.y && a.w === b.w && a.h === b.h;
+    }
+
+    function _desired_present_rect(info, view) {
+        const vr = view && view.visibleRect;
+        if (!vr || ![vr.x, vr.y, vr.width, vr.height].every(Number.isFinite)) {
+            return { applicable: true, rect: null };
+        }
+        const x0 = Math.max(info.rect.x, vr.x);
+        const y0 = Math.max(info.rect.y, vr.y);
+        const x1 = Math.min(info.rect.x + info.rect.width, vr.x + vr.width);
+        const y1 = Math.min(info.rect.y + info.rect.height, vr.y + vr.height);
+        if (x1 <= x0 || y1 <= y0) return { applicable: false, rect: null };
+        if (x0 === info.rect.x && y0 === info.rect.y
+            && x1 === info.rect.x + info.rect.width && y1 === info.rect.y + info.rect.height) {
+            return { applicable: true, rect: null };
+        }
+        const sx = info.pixelScaleX || info.dpr || 1;
+        const sy = info.pixelScaleY || info.dpr || 1;
+        const px = Math.max(0, Math.min(info.surfaceWidth - 1, Math.round((x0 - info.rect.x) * sx)));
+        const py = Math.max(0, Math.min(info.surfaceHeight - 1, Math.round((y0 - info.rect.y) * sy)));
+        const pw = Math.max(1, Math.min(info.surfaceWidth - px, Math.round((x1 - x0) * sx)));
+        const ph = Math.max(1, Math.min(info.surfaceHeight - py, Math.round((y1 - y0) * sy)));
+        if (px === 0 && py === 0 && pw === info.surfaceWidth && ph === info.surfaceHeight) {
+            return { applicable: true, rect: null };
+        }
+        return {
+            applicable: true,
+            rect: { x: px, y: py, w: pw, h: ph },
+        };
+    }
+
+    function _apply_present_style(info) {
+        if (!info.canvas || !info.rect) return;
+        const rect = info.presentRect;
+        const sx = info.pixelScaleX || info.dpr || 1;
+        const sy = info.pixelScaleY || info.dpr || 1;
+        info.canvas.style.left = (info.rect.x + (rect ? rect.x / sx : 0)) + 'px';
+        info.canvas.style.top = (info.rect.y + (rect ? rect.y / sy : 0)) + 'px';
+        info.canvas.style.width = (rect ? rect.w / sx : info.rect.width) + 'px';
+        info.canvas.style.height = (rect ? rect.h / sy : info.rect.height) + 'px';
+    }
+
+    function _apply_tile_present_rect(info, view) {
+        const desired = _desired_present_rect(info, view);
+        if (!desired.applicable) return false;
+        let changed = false;
+        if (!_same_present_rect(info.presentRect, desired.rect)) {
+            info.presentRect = info.renderer.set_present_rect(desired.rect);
+            changed = true;
+        }
+        _apply_present_style(info);
+        return changed;
+    }
+
+    async function _render_tile(info, strokes, view, opts, dpr, precomputedBounds, indexedStrokeIndices) {
         const t0 = _now();
         const r = await _ensure_tile_renderer(info, dpr);
+        const presentRectChanged = _apply_tile_present_rect(info, view);
         const tEnsure = _now();
         const renderOpts = _tile_render_opts(info, view, opts);
         // 裁剪到当前瓦片：renderer 的 _canvas_rect() 是 tile-local(0..w,0..h)，
         // 但笔画坐标是全局 canvas 坐标；不能把全局 tile rect 交给 renderer 去与 local full 求交。
         const tileStrokes = [];
-        for (let i = 0; i < strokes.length; i++) {
-            const s = strokes[i];
-            const sb = precomputedBounds ? precomputedBounds[i] : undefined;
-            if (sb === null) continue; // cheap reject: no bounds
-            if (sb !== undefined && sb !== null && !_rects_overlap(sb, info.rect)) continue; // cheap AABB reject
-            if (_stroke_intersects_tile(s, info.rect, opts, sb === undefined ? undefined : sb)) tileStrokes.push(s);
+        if (indexedStrokeIndices) {
+            for (const index of indexedStrokeIndices) tileStrokes.push(strokes[index]);
+        } else {
+            for (let i = 0; i < strokes.length; i++) {
+                const s = strokes[i];
+                const sb = precomputedBounds ? precomputedBounds[i] : undefined;
+                if (sb === null) continue; // cheap reject: no bounds
+                if (sb !== undefined && sb !== null && !_rects_overlap(sb, info.rect)) continue; // cheap AABB reject
+                if (_stroke_intersects_tile(s, info.rect, opts, sb === undefined ? undefined : sb)) tileStrokes.push(s);
+            }
         }
         const tFilter = _now();
         const ok = await r.render_document(tileStrokes, renderOpts);
+        if (ok && presentRectChanged && !(r.last_frame?.compositeCalls > 0)) {
+            if (!(await r.present_surface())) throw new Error('呈现驻留表面失败');
+        }
         const tRender = _now();
         if (!ok) {
             const cause = r.init_error ? `：${r.init_error.message || r.init_error}` : (r.destroyed ? '：渲染器已销毁' : '');
@@ -510,12 +689,15 @@ export function create_wgpu_integration(options = {}) {
             try {
                 let renderedTiles = 0;
                 let list = null;
-                let listBounds = null;
+                let listTileIndex = null;
                 const ensureListAndBounds = () => {
                     if (list) return;
                     list = Array.isArray(getStrokes?.()) ? getStrokes() : [];
-                    listBounds = new Array(list.length);
-                    for (let i = 0; i < list.length; i++) listBounds[i] = _stroke_bounds(list[i], opts);
+                    const targetKeys = new Set(affected
+                        .filter((info) => visible.has(info.key))
+                        .map((info) => info.key));
+                    _sync_stroke_index(list, opts);
+                    listTileIndex = _index_for_tiles(targetKeys);
                 };
                 for (const info of affected) {
                     const isVisible = visible.has(info.key);
@@ -535,6 +717,7 @@ export function create_wgpu_integration(options = {}) {
                             info.canvas.style.width = info.rect.width + 'px';
                             info.canvas.style.height = info.rect.height + 'px';
                         }
+                        _apply_tile_present_rect(info, view);
                         const renderOpts = _tile_render_opts(info, view, opts);
                         const ok = await info.renderer.render_strokes([stroke], renderOpts);
                         if (!ok) {
@@ -554,7 +737,8 @@ export function create_wgpu_integration(options = {}) {
                             info.canvas.style.width = info.rect.width + 'px';
                             info.canvas.style.height = info.rect.height + 'px';
                         }
-                        await _render_tile(info, list, view, opts, dpr, listBounds);
+                        await _render_tile(info, list, view, opts, dpr,
+                            strokeSpatialIndex.bounds, listTileIndex.get(info.key) || []);
                         renderedTiles++;
                         _perf_log(`add_stroke.rebuild tile=${info.key} dpr=${dpr}`, _now() - tTile, { tile: info.key, dpr, append: false, dirty: info.dirty, ready: info.ready });
                     }
@@ -615,6 +799,7 @@ export function create_wgpu_integration(options = {}) {
         if (allDirty) for (const info of tileInfos) info.dirty = true;
 
         if (list.length === 0) {
+            _reset_stroke_index();
             for (const info of tileInfos) {
                 if (info.renderer) { try { info.renderer.reset_surface(); } catch { /* noop */ } }
                 if (info.canvas) info.canvas.style.visibility = 'hidden';
@@ -630,21 +815,14 @@ export function create_wgpu_integration(options = {}) {
             const opts = _geometry_options(cfg);
             if (probe_enabled()) probe_mark('integration:split_runs');
             const agg = _zero_stats();
-            let runCount = 0;
-            let prevKind = null;
-            for (let i = 0; i < list.length; i++) {
-                const s = list[i];
-                if (!s || typeof s !== 'object') continue;
-                const kind = s.type === 'erase' ? 'erase' : 'draw';
-                if (kind !== prevKind) { runCount++; prevKind = kind; }
-            }
-            agg.runs = runCount;
+            _sync_stroke_index(list, opts);
+            agg.runs = strokeSpatialIndex.runCount;
             agg.strokes = list.length;
-            if (probe_enabled()) { probe_count('runs', runCount); probe_count('strokes', list.length); }
+            if (probe_enabled()) { probe_count('runs', agg.runs); probe_count('strokes', list.length); }
 
-            // Precompute stroke bounds once for cheap tile filtering.
-            const strokeBoundsList = new Array(list.length);
-            for (let i = 0; i < list.length; i++) strokeBoundsList[i] = _stroke_bounds(list[i], opts);
+            const tileStrokeIndex = visible.size < tileInfos.length
+                ? _index_for_tiles(visible)
+                : null;
 
             let renderedTiles = 0;
             const renderOrder = cachedRenderOrder.length === tileInfos.length ? cachedRenderOrder : tileInfos;
@@ -675,7 +853,8 @@ export function create_wgpu_integration(options = {}) {
                         info.canvas.style.width = info.rect.width + 'px';
                         info.canvas.style.height = info.rect.height + 'px';
                     }
-                    const frame = await _render_tile(info, list, view, opts, dpr, strokeBoundsList);
+                    const frame = await _render_tile(info, list, view, opts, dpr,
+                        strokeSpatialIndex.bounds, tileStrokeIndex ? tileStrokeIndex.get(info.key) || [] : null);
                     renderedTiles++;
                     if (probe_enabled()) probe_count('render_calls');
                     if (frame) {
@@ -692,43 +871,6 @@ export function create_wgpu_integration(options = {}) {
             // renderer.render_document() opens its own frame; wrapping the whole tile loop
             // records integration:render_document into the decision frame (same as old single-surface).
             await probe_measure_async('integration:render_document', renderTiles);
-
-            // schedule deferred DPR upgrades for non-visible tiles
-            upgradeQueue = [];
-            for (const info of tileInfos) {
-                if (!visible.has(info.key) && info.ready && info.dpr !== dpr) {
-                    upgradeQueue.push(info);
-                    queuedUpgradeKeys.add(info.key);
-                }
-            }
-            upgradeTargetDpr = dpr;
-            const token = ++upgradeToken;
-            if (upgradeQueue.length > 0) {
-                if (upgradeRafId != null) cancelAnimationFrame(upgradeRafId);
-                const pump = async () => {
-                    upgradeRafId = null;
-                    if (token !== upgradeToken || destroyed || failed) { upgradeQueue = null; queuedUpgradeKeys.clear(); return; }
-                    if (upgradeTargetDpr !== dpr) { upgradeQueue = null; queuedUpgradeKeys.clear(); return; }
-                    let budget = TILE_UPGRADE_BATCH;
-                    while (budget-- > 0 && upgradeQueue && upgradeQueue.length > 0) {
-                        const info = upgradeQueue.shift();
-                        queuedUpgradeKeys.delete(info.key);
-                        if (!info || destroyed || failed) continue;
-                        if (token !== upgradeToken) continue;
-                        if (upgradeTargetDpr !== dpr || info.dpr === dpr) continue;
-                        if (_visible_keys(view).has(info.key)) continue;
-                        try {
-                            if (info.canvas) info.canvas.style.visibility = '';
-                            await _render_tile(info, Array.isArray(getStrokes?.()) ? getStrokes() : list, view, opts, upgradeTargetDpr || dpr);
-                        } catch { /* skip deferred tile */ }
-                    }
-                    if (token === upgradeToken && upgradeQueue && upgradeQueue.length > 0) upgradeRafId = requestAnimationFrame(() => { pump().catch(() => {}); });
-                    else if (!upgradeQueue || upgradeQueue.length === 0) { queuedUpgradeKeys.clear(); }
-                };
-                upgradeRafId = requestAnimationFrame(() => { pump().catch(() => {}); });
-            } else {
-                queuedUpgradeKeys.clear();
-            }
 
             allDirty = false;
             agg.lastFrameMs = _elapsed(t0);
@@ -769,8 +911,13 @@ export function create_wgpu_integration(options = {}) {
         let need = false;
         for (const info of tileInfos) {
             if (!info.ready) { if (visible.has(info.key)) need = true; continue; }
-            if (info.dpr !== dpr && visible.has(info.key)) { need = true; break; }
-            if (info.dirty && visible.has(info.key)) { need = true; break; }
+            if (info.dpr !== dpr && visible.has(info.key)) need = true;
+            if (info.dirty && visible.has(info.key)) need = true;
+            const present = _desired_present_rect(info, view);
+            if (present.applicable && !_same_present_rect(info.presentRect, present.rect)) {
+                info.dirty = true;
+                need = true;
+            }
         }
         // DPR 变化才需要按新分辨率重绘（同 DPR 仅缩放由 CSS transform 处理）
         // DPR change: resize/recreate visible tiles immediately; keep offscreen deferred.
@@ -781,10 +928,9 @@ export function create_wgpu_integration(options = {}) {
                 info.dirty = true;
                 dprChangedVisible = true;
             }
-            // Offscreen DPR mismatch is handled by render_all deferred upgrade queue.
+            // Keep offscreen tiles at their current DPR; they are upgraded when they enter the viewport.
         }
         if (dprChangedVisible) need = true;
-        lastDprScale = scale;
         if (!need) { if (probe_enabled()) { probe_count('sync_view_dedup'); probe_frame_end(); } return true; }
         if (probe_enabled()) probe_frame_end();
         const strokes = Array.isArray(getStrokes?.()) ? getStrokes() : [];

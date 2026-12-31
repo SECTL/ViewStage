@@ -125,6 +125,60 @@ const READBACK_FORMATS = ['rgba8unorm', 'bgra8unorm'];
 /** 管线缓存：device →（format → 管线组）。同 device 同格式命中缓存，不同格式各建一套 */
 const PIPELINE_CACHE = new WeakMap();
 
+/** 跨瓦片共享的有界笔画几何缓存；LRU 容量按 typed-array 字节数计。 */
+const STROKE_GEOMETRY_CACHE = new Map();
+const STROKE_GEOMETRY_CACHE_MAX_BYTES = 32 * 1024 * 1024;
+let strokeGeometryCacheBytes = 0;
+
+function strokeGeometryCacheKey(opts) {
+    return JSON.stringify([
+        opts.lineCap, opts.lineJoin, opts.penEffectMode, opts.penMinWidthRatio,
+        opts.penWidth, opts.eraserSize, opts.penColor, opts.capSegments,
+    ]);
+}
+
+function strokeGeometryByteLength(geometry) {
+    if (!geometry) return 0;
+    let bytes = 0;
+    for (const group of [geometry.draw, geometry.erase]) {
+        if (!group) continue;
+        for (const key of ['positions', 'normals', 'lineWidths', 'sides', 'colors', 'indices']) {
+            bytes += group[key]?.byteLength || 0;
+        }
+    }
+    return bytes;
+}
+
+function buildCachedStrokeGeometry(stroke, opts, signature) {
+    const optionsKey = strokeGeometryCacheKey(opts);
+    const cached = STROKE_GEOMETRY_CACHE.get(stroke);
+    if (cached && cached.signature === signature && cached.optionsKey === optionsKey) {
+        STROKE_GEOMETRY_CACHE.delete(stroke);
+        STROKE_GEOMETRY_CACHE.set(stroke, cached);
+        if (probe_enabled()) probe_count('geometry_cache_hits');
+        return cached.geometry;
+    }
+    if (cached) {
+        STROKE_GEOMETRY_CACHE.delete(stroke);
+        strokeGeometryCacheBytes -= cached.cost;
+    }
+
+    const geometry = probe_measure('geometry_build', build_stroke_geometry, [stroke], opts);
+    const cost = Math.max(256, strokeGeometryByteLength(geometry));
+    if (cost <= STROKE_GEOMETRY_CACHE_MAX_BYTES) {
+        while (strokeGeometryCacheBytes + cost > STROKE_GEOMETRY_CACHE_MAX_BYTES) {
+            const oldest = STROKE_GEOMETRY_CACHE.entries().next().value;
+            if (!oldest) break;
+            STROKE_GEOMETRY_CACHE.delete(oldest[0]);
+            strokeGeometryCacheBytes -= oldest[1].cost;
+        }
+        STROKE_GEOMETRY_CACHE.set(stroke, { signature, optionsKey, geometry, cost });
+        strokeGeometryCacheBytes += cost;
+    }
+    if (probe_enabled()) probe_count('geometry_cache_misses');
+    return geometry;
+}
+
 // uniform bind group 缓存必须按渲染器实例隔离（键 = 管线组）：分块模式下多个瓦片
 // 渲染器共享同一 device/管线组，但各自持有独立的 uniform buffer（tile-local offset）。
 // 若按管线组全局缓存，所有瓦片会复用首个瓦片的 bind group → uniform 全是 tile0 的
@@ -310,8 +364,8 @@ function _create_unavailable(reason) {
  * @param {HTMLCanvasElement|null} canvas
  * @param {Object} [options]
  * @param {string} [options.format] - 画布格式（默认 navigator.gpu.getPreferredCanvasFormat()）
- * @returns {Object} { ready, render_strokes, readback_pixels, readback_png,
- *          resize, destroy, backend, available }
+ * @returns {Object} { ready, render_strokes, render_document, present_surface,
+ *          readback_pixels, readback_png, resize, destroy, backend, available }
  */
 export function create_wgpu_renderer(canvas, options = {}) {
     const gpu = (typeof navigator !== 'undefined' && navigator) ? navigator.gpu : undefined;
@@ -557,21 +611,29 @@ export function create_wgpu_renderer(canvas, options = {}) {
      * 进行中的笔画只会增长尾部）。
      */
     function _stroke_signature(stroke) {
-        // 廉价数值指纹（无字符串、无循环）：LCP 逐笔比较。实测 0.65µs/笔的
-        // 完整字符串哈希在 800 笔页面上就是 0.5ms/事件，这里压到 ~0.1µs。
+        // 廉价数值指纹：LCP 逐笔比较；只遍历短颜色串，不扫描历史点集。
         const pts = Array.isArray(stroke.points) ? stroke.points : null;
         const sw = Array.isArray(stroke.storedWidths) ? stroke.storedWidths : null;
+        const vw = Array.isArray(stroke.variableWidths) ? stroke.variableWidths : null;
         const p0 = pts && pts.length ? pts[0] : null;
         const pN = pts && pts.length ? pts[pts.length - 1] : null;
         const color = typeof stroke.color === 'string' ? stroke.color : '';
         let h = 2166136261;
         h = Math.imul(h ^ (pts ? pts.length : -1), 16777619);
         h = Math.imul(h ^ (sw ? sw.length : -1), 16777619);
+        h = Math.imul(h ^ (vw ? vw.length : -1), 16777619);
         h = Math.imul(h ^ ((stroke.lineWidth || 0) * 100), 16777619);
         h = Math.imul(h ^ ((stroke.eraserSize || 0) * 100), 16777619);
+        h = Math.imul(h ^ (stroke.type === 'erase' ? 1 : 0), 16777619);
+        h = Math.imul(h ^ (stroke.noTail === true ? 1 : 0), 16777619);
+        h = Math.imul(h ^ (stroke.noStartTaper === true ? 1 : 0), 16777619);
+        if (sw?.length) {
+            h = Math.imul(h ^ ((sw[0] * 100) | 0), 16777619);
+            h = Math.imul(h ^ ((sw[sw.length - 1] * 100) | 0), 16777619);
+        }
         if (p0) h = Math.imul(h ^ ((p0.fromX * 100) | 0), 16777619) ^ ((p0.fromY * 100) | 0);
         if (pN) h = Math.imul(h ^ ((pN.toX * 100) | 0), 16777619) ^ ((pN.toY * 100) | 0);
-        h = Math.imul(h ^ color.length, 16777619) ^ (color.charCodeAt(0) || 0);
+        for (let i = 0; i < color.length; i++) h = Math.imul(h ^ color.charCodeAt(i), 16777619);
         return h >>> 0;
     }
 
@@ -755,8 +817,8 @@ export function create_wgpu_renderer(canvas, options = {}) {
     /** 追加一笔：镶嵌 → 写入 CPU 驻留缓冲 → 记账区段（不碰 GPU） */
     function _append_stroke_resident(stroke, opts) {
         const r = state.resident;
-        const one = [stroke];
-        const geometry = probe_measure('geometry_build', build_stroke_geometry, one, opts);
+        const signature = _stroke_signature(stroke);
+        const geometry = buildCachedStrokeGeometry(stroke, opts, signature);
         const v0 = r.used.vertices;
         const i0 = r.used.indices;
         if (!geometry) {
@@ -786,7 +848,7 @@ export function create_wgpu_renderer(canvas, options = {}) {
             r.used.indices = i0 + iCount;
         }
         r.strokes.push(stroke);
-        r.signatures.push(_stroke_signature(stroke));
+        r.signatures.push(signature);
     }
 
     /** 收缩到前 n 笔：区段/快照截断、水位回退、上传水位收紧（GPU 旧字节不再被读） */
@@ -1133,6 +1195,49 @@ export function create_wgpu_renderer(canvas, options = {}) {
         state.presentH = ph;
         state.compositeUvWritten = null;   // 强制下一次呈现重写 uv uniform
         return next;
+    }
+
+    /** 仅把驻留离屏表面重新合成到交换链，不重绘或重镶嵌笔画。 */
+    async function present_surface() {
+        if (state.destroyed || !(await init())) return false;
+        if (probe_enabled()) {
+            probe_gpu_bind(state.device);
+            probe_frame_begin();
+            probe_mark('composite');
+        }
+        ensureOffscreenView();
+        if (state.offscreenFresh || state.offscreenStale) clearOffscreen();
+        const encoder = state.device.createCommandEncoder({ label: 'wgpu-annotation-present-only' });
+        if (probe_enabled()) probe_count('encoder_creations');
+        const currentTexture = state.context.getCurrentTexture();
+        const compositeBind = ensureCompositeBind();
+        writeCompositeUv();
+        const present = encoder.beginRenderPass(with_pass_timestamps({
+            label: 'wgpu-annotation-present',
+            colorAttachments: [{
+                view: currentTexture.createView(),
+                loadOp: 'clear',
+                storeOp: 'store',
+                clearValue: { r: 0, g: 0, b: 0, a: 0 },
+            }],
+        }, 'present'));
+        if (probe_enabled()) probe_count('render_passes');
+        present.setPipeline(state.pipelines.composite);
+        present.setBindGroup(0, compositeBind);
+        present.draw(3);
+        if (probe_enabled()) {
+            probe_count('composite_draw_calls');
+            probe_mark('submit');
+        }
+        present.end();
+        state.device.queue.submit([encoder.finish()]);
+        if (probe_enabled()) {
+            probe_count('submits');
+            if (probe_gpu_active()) await probe_gpu_collect(state.device);
+            probe_frame_end();
+        }
+        state.lastFrame = { drawCalls: 0, eraseCalls: 0, compositeCalls: 1, triangles: 0, vertices: 0 };
+        return true;
     }
 
     /** 写合成 uv 窗口（有变化才写；整屏时为 (0,0,1,1)） */
@@ -1926,6 +2031,7 @@ export function create_wgpu_renderer(canvas, options = {}) {
         render_document,
         reset_surface,
         set_present_rect,
+        present_surface,
         document_stats,
         readback_pixels,
         readback_png,

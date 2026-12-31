@@ -280,6 +280,27 @@ describe('零开销 — 禁用态（默认关闭）', () => {
         assert.equal(snap.capacity, PROBE_RING_CAPACITY);
     });
 
+    test('浏览器模块加载默认禁用，localStorage 显式开启仍生效', async () => {
+        const previous = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+        const url = new URL('../../../src/modules/canvas/wgpu/wgpu-perf-probe.js', import.meta.url);
+        const oldInfo = console.info;
+        console.info = () => {};
+        try {
+            globalThis.localStorage = { getItem: () => null };
+            const defaultProbe = await import(`${url.href}?browser-default=1`);
+            assert.equal(defaultProbe.probe_enabled(), false);
+
+            globalThis.localStorage = { getItem: () => '1' };
+            const optedInProbe = await import(`${url.href}?browser-opt-in=1`);
+            assert.equal(optedInProbe.probe_enabled(), true);
+            optedInProbe.probe_set_enabled(false);
+        } finally {
+            console.info = oldInfo;
+            if (previous) Object.defineProperty(globalThis, 'localStorage', previous);
+            else delete globalThis.localStorage;
+        }
+    });
+
     test('禁用态采集 N 次：performance.now 零调用（无计时器）、无数据、环零增长', () => {
         const spy = spyPerfNow();
         try {

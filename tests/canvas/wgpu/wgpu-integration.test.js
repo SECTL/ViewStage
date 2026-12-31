@@ -370,6 +370,127 @@ describe('render_all — fake GPU 提交形状', () => {
         assert.equal(integration.canvas.style.position, 'absolute');
     });
 
+    test('render_all 缓存已提交笔画 bounds，活动尾笔仍每次重算', async () => {
+        setupGpu();
+        globalThis.window.DRAW_CONFIG.wgpuTileCols = 1;
+        globalThis.window.DRAW_CONFIG.wgpuTileRows = 1;
+        const integration = create_wgpu_integration({
+            container: makeContainer(), getConfig: cfg, getState: () => ({ scale: 1 }), getStrokes: () => [],
+        });
+        const reads = [0, 0];
+        const makeStroke = (index) => ({
+            type: 'draw',
+            color: '#ff0000',
+            lineWidth: 4,
+            points: [{
+                get fromX() { reads[index]++; return 0; },
+                get fromY() { reads[index]++; return 0; },
+                get toX() { reads[index]++; return 10; },
+                get toY() { reads[index]++; return 10; },
+            }],
+        });
+        const list = [makeStroke(0), makeStroke(1)];
+        assert.equal(await integration.render_all(list), true);
+        reads[0] = 0;
+        reads[1] = 0;
+
+        assert.equal(await integration.render_all(list, { _tileDirtyOnly: true }), true);
+        assert.equal(reads[0], 0, '已提交笔画复用缓存 bounds');
+        assert.equal(reads[1], 4, '活动尾笔仍计算四个边界坐标');
+
+        reads[0] = 0;
+        reads[1] = 0;
+        globalThis.window.DRAW_CONFIG.penWidth = 20;
+        assert.equal(await integration.render_all(list, { _tileDirtyOnly: true }), true);
+        assert.equal(reads[0], 4, '边界相关配置变化后使已提交笔画缓存失效');
+        assert.equal(reads[1], 4, '活动尾笔继续重算');
+        integration.destroy();
+    });
+
+    test('render_all 按可见瓦片索引候选笔画，避免每瓦片扫描完整历史', async () => {
+        setupGpu();
+        const rawStrokes = Array.from({ length: 100 }, () => ({
+            type: 'draw',
+            color: '#ff0000',
+            lineWidth: 4,
+            points: [{ fromX: 5, fromY: 5, toX: 10, toY: 10 }],
+        }));
+        let indexedReads = 0;
+        const strokes = new Proxy(rawStrokes, {
+            get(target, property, receiver) {
+                if (typeof property === 'string' && /^\d+$/.test(property)) indexedReads++;
+                return Reflect.get(target, property, receiver);
+            },
+        });
+        const integration = create_wgpu_integration({
+            container: makeContainer(), getConfig: cfg, getState: () => ({ scale: 1 }), getStrokes: () => strokes,
+        });
+
+        assert.equal(await integration.render_all(strokes, {
+            visibleRect: { x: 10, y: 10, width: 10, height: 10 },
+        }), true);
+        assert.equal(integration.stats.tilesRendered, 2, '视口只覆盖两个瓦片');
+        assert.equal(indexedReads, 200,
+            '首次构建索引读取一次历史，渲染阶段只读取相交瓦片的候选笔画');
+
+        indexedReads = 0;
+        assert.equal(await integration.render_all(strokes, {
+            visibleRect: { x: 10, y: 10, width: 10, height: 10 },
+            _tileDirtyOnly: true,
+        }), true);
+        assert.equal(indexedReads, 1, '稳定历史只重算活动尾笔，不重新扫描或重建整段索引');
+        integration.destroy();
+    });
+
+    test('边缘瓦片只呈现视口交集，视口变化后恢复正确 CSS 几何', async () => {
+        setupGpu();
+        const list = [drawStroke()];
+        const integration = create_wgpu_integration({
+            container: makeContainer(), getConfig: cfg, getState: () => ({ scale: 1 }), getStrokes: () => list,
+        });
+        const partialView = { dpr: 1, visibleRect: { x: 10, y: 5, width: 20, height: 10 } };
+        assert.equal(await integration.render_all(list, partialView), true);
+        const canvas = created.find((item) => item.tileKey === '0_0');
+        assert.equal(canvas.width, 20);
+        assert.equal(canvas.height, 10);
+        assert.equal(canvas.style.left, '10px');
+        assert.equal(canvas.style.top, '5px');
+        assert.equal(canvas.style.width, '20px');
+        assert.equal(canvas.style.height, '10px');
+
+        assert.equal(integration.sync_view({
+            dpr: 1, visibleRect: { x: 0, y: 0, width: 50, height: 25 },
+        }), true);
+        await flush();
+        assert.equal(canvas.width, 50, '呈现交换链恢复为完整瓦片');
+        assert.equal(canvas.height, 25);
+        assert.equal(canvas.style.left, '0px');
+        assert.equal(canvas.style.top, '0px');
+        assert.equal(canvas.style.width, '50px');
+        assert.equal(canvas.style.height, '25px');
+        integration.destroy();
+    });
+
+    test('活动尾笔移到另一瓦片后，增量索引更新其候选瓦片', async () => {
+        setupGpu();
+        const stroke = drawStroke();
+        const list = [stroke];
+        const integration = create_wgpu_integration({
+            container: makeContainer(), getConfig: cfg, getState: () => ({ scale: 1 }), getStrokes: () => list,
+        });
+        assert.equal(await integration.render_all(list, {
+            dpr: 1, visibleRect: { x: 0, y: 0, width: 40, height: 10 },
+        }), true);
+
+        stroke.points = [{ fromX: 70, fromY: 5, toX: 80, toY: 15 }];
+        assert.equal(await integration.render_all(list, {
+            dpr: 1, visibleRect: { x: 60, y: 0, width: 30, height: 10 },
+        }), true);
+        assert.equal(integration.stats.tilesRendered, 1);
+        assert.ok(integration.stats.drawCalls > 0, '新瓦片需收到活动尾笔几何');
+        integration.destroy();
+    });
+
     test('分块瓦片共享设备/管线时各自持有独立 uniform bind group（防止所有瓦片画同一区域）', async () => {
         const fake = setupGpu();
         const container = makeContainer();
@@ -517,6 +638,41 @@ describe('sync_view — 视图同步', () => {
         assert.ok(submitCount(fake) > before, 'DPR 变化应重新提交');
         assert.ok(integration.canvas.width > 0, '物理像素随新 DPR 更新');
         assert.equal(integration.stats.surface.dpr, 2);
+    });
+
+    test('高缩放只升级可见瓦片，离屏瓦片进入视口时再升级', async () => {
+        setupGpu();
+        const list = [drawStroke()];
+        const integration = create_wgpu_integration({
+            container: makeContainer(), getConfig: cfg, getState: () => ({ scale: 1 }), getStrokes: () => list,
+        });
+        await integration.render_all(list, { canvasX: 0, canvasY: 0, scale: 1, dpr: 1 });
+        const offscreen = created.filter((canvas) => canvas.tileKey !== '0_0');
+        assert.equal(offscreen.length, 15);
+        assert.ok(offscreen.every((canvas) => canvas.width === 50 && canvas.height === 25));
+
+        assert.equal(integration.sync_view({
+            canvasX: 0, canvasY: 0, scale: 2, dpr: 2,
+            visibleRect: { x: 10, y: 5, width: 20, height: 10 },
+        }), true);
+        await flush();
+        const visibleCanvas = created.find((canvas) => canvas.tileKey === '0_0');
+        assert.equal(visibleCanvas.width, 40, '可见子矩形而不是整块瓦片作为交换链');
+        assert.equal(visibleCanvas.height, 20);
+        assert.ok(offscreen.every((canvas) => canvas.width === 50 && canvas.height === 25),
+            '离屏瓦片不应为当前缩放级别分配高分辨率表面');
+
+        assert.equal(integration.sync_view({
+            canvasX: 0, canvasY: 0, scale: 2, dpr: 2,
+            visibleRect: { x: 60, y: 5, width: 20, height: 10 },
+        }), true);
+        await flush();
+        const newlyVisibleCanvas = created.find((canvas) => canvas.tileKey === '1_0');
+        assert.equal(newlyVisibleCanvas.width, 40, '瓦片进入视口后以当前 DPR 呈现可见子矩形');
+        assert.equal(newlyVisibleCanvas.height, 20);
+        assert.ok(offscreen.filter((canvas) => canvas.tileKey !== '1_0')
+            .every((canvas) => canvas.width === 50 && canvas.height === 25));
+        integration.destroy();
     });
 });
 

@@ -58,8 +58,7 @@ function probe_should_auto_enable() {
         if (window.localStorage && window.localStorage.getItem('viewstage.perfProbe') === '0') return false;
         if (window.location && /(?:[?&])perfProbe=1(?:&|$)/.test(window.location.search || '')) return true;
     } catch { /* ignore */ }
-    // 默认开启：用于首笔卡顿排查（可用 localStorage viewstage.perfProbe=0 关闭）
-    return true;
+    return false;
 }
 
 /** 当前打开中的帧（null = 无）。字段：atMs / phases / counts / lastMark / lastTs / gpuMs / gpuTsQuality */
