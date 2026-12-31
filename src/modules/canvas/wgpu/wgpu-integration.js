@@ -168,8 +168,17 @@ export function create_wgpu_integration(options = {}) {
     let upgradeRafId = null;
     let upgradeQueue = null;
     let upgradeTargetDpr = null;
+    let upgradeToken = 0;
     let lastDprScale = 0;
     const queuedUpgradeKeys = new Set();
+    let renderChain = Promise.resolve();
+    let cachedRenderOrder = [];
+
+    function _serialize_render(task) {
+        const run = renderChain.then(task, task);
+        renderChain = run.catch(() => {});
+        return run;
+    }
 
     function _build_tile_infos() {
         tileInfos.length = 0;
@@ -181,6 +190,7 @@ export function create_wgpu_integration(options = {}) {
                 tileMap.set(info.key, info);
             }
         }
+        cachedRenderOrder = tileInfos.slice().sort((a, b) => (a.key === '0_0' ? 1 : b.key === '0_0' ? -1 : 0));
         allDirty = true;
     }
     _build_tile_infos();
@@ -335,8 +345,8 @@ export function create_wgpu_integration(options = {}) {
         for (let r = sr; r <= er; r++) for (let c = sc; c <= ec; c++) { const info = tileMap.get(_tile_key(c, r)); if (info) info.dirty = true; }
     }
 
-    function _stroke_intersects_tile(stroke, tileRect, opts) {
-        const b = _stroke_bounds(stroke, opts);
+    function _stroke_intersects_tile(stroke, tileRect, opts, precomputedBounds) {
+        const b = precomputedBounds === undefined ? _stroke_bounds(stroke, opts) : precomputedBounds;
         if (!b) return false;
         return _rects_overlap(b, tileRect);
     }
@@ -372,6 +382,7 @@ export function create_wgpu_integration(options = {}) {
         _cancel_idle_shrink();
         if (dprSettleTimerId != null) { clearTimeout(dprSettleTimerId); dprSettleTimerId = null; }
         if (upgradeRafId != null) { cancelAnimationFrame(upgradeRafId); upgradeRafId = null; }
+        upgradeToken++;
         upgradeQueue = null;
         queuedUpgradeKeys.clear();
         for (const info of tileInfos) {
@@ -411,7 +422,7 @@ export function create_wgpu_integration(options = {}) {
         });
     }
 
-    async function _render_tile(info, strokes, view, opts, dpr) {
+    async function _render_tile(info, strokes, view, opts, dpr, precomputedBounds) {
         const t0 = _now();
         const r = await _ensure_tile_renderer(info, dpr);
         const tEnsure = _now();
@@ -421,7 +432,10 @@ export function create_wgpu_integration(options = {}) {
         const tileStrokes = [];
         for (let i = 0; i < strokes.length; i++) {
             const s = strokes[i];
-            if (_stroke_intersects_tile(s, info.rect, opts)) tileStrokes.push(s);
+            const sb = precomputedBounds ? precomputedBounds[i] : undefined;
+            if (sb === null) continue; // cheap reject: no bounds
+            if (sb !== undefined && sb !== null && !_rects_overlap(sb, info.rect)) continue; // cheap AABB reject
+            if (_stroke_intersects_tile(s, info.rect, opts, sb === undefined ? undefined : sb)) tileStrokes.push(s);
         }
         const tFilter = _now();
         const ok = await r.render_document(tileStrokes, renderOpts);
@@ -440,99 +454,127 @@ export function create_wgpu_integration(options = {}) {
     }
 
     async function add_stroke(stroke, view = {}) {
-        if (destroyed) return false;
-        if (!is_enabled()) { teardown(); return false; }
-        if (failed) return false;
-        if (!stroke || typeof stroke !== 'object') return false;
-        _sync_tile_grid_from_config();
+            return _serialize_render(async () => {
+            if (destroyed) return false;
+            if (!is_enabled()) { teardown(); return false; }
+            if (failed) return false;
+            if (!stroke || typeof stroke !== 'object') return false;
+            _sync_tile_grid_from_config();
 
-        const cfg = getConfig() || {};
-        const st = getState() || {};
-        const scale = (view && Number.isFinite(view.scale)) ? view.scale : (Number.isFinite(st.scale) ? st.scale : 1);
-        lastGoodScale = scale;
-        const dpr = (view && Number.isFinite(view.dpr) && view.dpr > 0) ? view.dpr : calc_annotation_dpr(scale, cfg);
-        const opts = _geometry_options(cfg);
-        const t0 = _now();
+            const cfg = getConfig() || {};
+            const st = getState() || {};
+            const scale = (view && Number.isFinite(view.scale)) ? view.scale : (Number.isFinite(st.scale) ? st.scale : 1);
+            lastGoodScale = scale;
+            const dpr = (view && Number.isFinite(view.dpr) && view.dpr > 0) ? view.dpr : calc_annotation_dpr(scale, cfg);
+            const opts = _geometry_options(cfg);
+            const t0 = _now();
 
-        _ensure_tile_rects();
-        const visible = _visible_keys(view);
-        const affected = [];
-        for (const info of tileInfos) {
-            if (_stroke_intersects_tile(stroke, info.rect, opts)) affected.push(info);
-        }
-        if (affected.length === 0) {
-            lastStats = Object.assign(_zero_stats(), { strokes: 1, runs: 1, lastFrameMs: _elapsed(t0), tilesRendered: 0 });
-            return true;
-        }
+            _ensure_tile_rects();
+            const visible = _visible_keys(view);
+            const strokeBounds = _stroke_bounds(stroke, opts);
+            const affected = [];
+            if (strokeBounds) {
+                for (const info of tileInfos) {
+                    // Cheap AABB reject before any heavier per-tile work.
+                    if (!_rects_overlap(strokeBounds, info.rect)) continue;
+                    if (_stroke_intersects_tile(stroke, info.rect, opts, strokeBounds)) affected.push(info);
+                }
+            }
+            if (affected.length === 0) {
+                lastStats = Object.assign(_zero_stats(), { strokes: 1, runs: 1, lastFrameMs: _elapsed(t0), tilesRendered: 0 });
+                return true;
+            }
 
-        try {
-            let renderedTiles = 0;
+            // Mark offscreen affected tiles dirty and bail early if nothing visible is affected.
+            let hasVisibleAffected = false;
             for (const info of affected) {
-                const isVisible = visible.has(info.key);
-                if (!isVisible) {
-                    // 不可见瓦片保持 dirty，进入视野时由完整渲染补齐
-                    info.dirty = true;
-                    continue;
-                }
-                const canAppend = info.ready && !info.dirty && info.dpr === dpr && info.renderer;
-                const tTile = _now();
-                if (canAppend) {
-                    if (info.canvas) {
-                        info.canvas.style.visibility = '';
-                        info.canvas.style.position = 'absolute';
-                        info.canvas.style.left = info.rect.x + 'px';
-                        info.canvas.style.top = info.rect.y + 'px';
-                        info.canvas.style.width = info.rect.width + 'px';
-                        info.canvas.style.height = info.rect.height + 'px';
-                    }
-                    const renderOpts = _tile_render_opts(info, view, opts);
-                    const ok = await info.renderer.render_strokes([stroke], renderOpts);
-                    if (!ok) {
-                        const cause = info.renderer.init_error ? `：${info.renderer.init_error.message || info.renderer.init_error}` : '';
-                        throw new Error(`增量渲染失败${cause}`);
-                    }
-                    renderedTiles++;
-                    _perf_log(`add_stroke.append tile=${info.key} dpr=${dpr}`, _now() - tTile, { tile: info.key, dpr, append: true });
-                } else {
-                    // 瓦片未就绪/脏/需升降 DPR：回退到该瓦片的文档级渲染（仅受影响瓦片）
-                    const list = Array.isArray(getStrokes?.()) ? getStrokes() : [];
-                    if (info.canvas) {
-                        info.canvas.style.visibility = '';
-                        info.canvas.style.position = 'absolute';
-                        info.canvas.style.left = info.rect.x + 'px';
-                        info.canvas.style.top = info.rect.y + 'px';
-                        info.canvas.style.width = info.rect.width + 'px';
-                        info.canvas.style.height = info.rect.height + 'px';
-                    }
-                    await _render_tile(info, list, view, opts, dpr);
-                    renderedTiles++;
-                    _perf_log(`add_stroke.rebuild tile=${info.key} dpr=${dpr}`, _now() - tTile, { tile: info.key, dpr, append: false, dirty: info.dirty, ready: info.ready });
-                }
+                if (visible.has(info.key)) { hasVisibleAffected = true; }
+                else { info.dirty = true; }
             }
-            const totalMs = _elapsed(t0);
-            if (allDirty) allDirty = tileInfos.some((t) => t.dirty);
-            lastStats = Object.assign(_zero_stats(), {
-                strokes: 1,
-                runs: 1,
-                tilesRendered: renderedTiles,
-                lastFrameMs: totalMs,
+            if (!hasVisibleAffected) {
+                if (allDirty) allDirty = tileInfos.some((t) => t.dirty);
+                lastStats = Object.assign(_zero_stats(), { strokes: 1, runs: 1, tilesRendered: 0, lastFrameMs: _elapsed(t0) });
+                return true;
+            }
+
+            try {
+                let renderedTiles = 0;
+                let list = null;
+                let listBounds = null;
+                const ensureListAndBounds = () => {
+                    if (list) return;
+                    list = Array.isArray(getStrokes?.()) ? getStrokes() : [];
+                    listBounds = new Array(list.length);
+                    for (let i = 0; i < list.length; i++) listBounds[i] = _stroke_bounds(list[i], opts);
+                };
+                for (const info of affected) {
+                    const isVisible = visible.has(info.key);
+                    if (!isVisible) {
+                        // 不可见瓦片保持 dirty，进入视野时由完整渲染补齐
+                        info.dirty = true;
+                        continue;
+                    }
+                    const canAppend = info.ready && !info.dirty && info.dpr === dpr && info.renderer;
+                    const tTile = _now();
+                    if (canAppend) {
+                        if (info.canvas) {
+                            info.canvas.style.visibility = '';
+                            info.canvas.style.position = 'absolute';
+                            info.canvas.style.left = info.rect.x + 'px';
+                            info.canvas.style.top = info.rect.y + 'px';
+                            info.canvas.style.width = info.rect.width + 'px';
+                            info.canvas.style.height = info.rect.height + 'px';
+                        }
+                        const renderOpts = _tile_render_opts(info, view, opts);
+                        const ok = await info.renderer.render_strokes([stroke], renderOpts);
+                        if (!ok) {
+                            const cause = info.renderer.init_error ? `：${info.renderer.init_error.message || info.renderer.init_error}` : '';
+                            throw new Error(`增量渲染失败${cause}`);
+                        }
+                        renderedTiles++;
+                        _perf_log(`add_stroke.append tile=${info.key} dpr=${dpr}`, _now() - tTile, { tile: info.key, dpr, append: true });
+                    } else {
+                        // 瓦片未就绪/脏/需升降 DPR：回退到该瓦片的文档级渲染（仅受影响瓦片）
+                        ensureListAndBounds();
+                        if (info.canvas) {
+                            info.canvas.style.visibility = '';
+                            info.canvas.style.position = 'absolute';
+                            info.canvas.style.left = info.rect.x + 'px';
+                            info.canvas.style.top = info.rect.y + 'px';
+                            info.canvas.style.width = info.rect.width + 'px';
+                            info.canvas.style.height = info.rect.height + 'px';
+                        }
+                        await _render_tile(info, list, view, opts, dpr, listBounds);
+                        renderedTiles++;
+                        _perf_log(`add_stroke.rebuild tile=${info.key} dpr=${dpr}`, _now() - tTile, { tile: info.key, dpr, append: false, dirty: info.dirty, ready: info.ready });
+                    }
+                }
+                const totalMs = _elapsed(t0);
+                if (allDirty) allDirty = tileInfos.some((t) => t.dirty);
+                lastStats = Object.assign(_zero_stats(), {
+                    strokes: 1,
+                    runs: 1,
+                    tilesRendered: renderedTiles,
+                    lastFrameMs: totalMs,
+                });
+                _perf_log(`add_stroke.total affected=${affected.length} rendered=${renderedTiles}`, totalMs, { affected: affected.length, rendered: renderedTiles, dpr, scale, allDirty });
+                return true;
+            } catch (err) {
+                _warn('[wgpu-integration] WebGPU 增量渲染失败，回退 Canvas2D 渲染：', err);
+                failed = true;
+                failReason = err && err.message ? err.message : String(err);
+                teardown();
+                lastStats = Object.assign(_zero_stats(), { lastFrameMs: _elapsed(t0) });
+                if (typeof onRuntimeFailure === 'function') {
+                    try { onRuntimeFailure(failReason); } catch { /* noop */ }
+                }
+                return false;
+            }
             });
-            _perf_log(`add_stroke.total affected=${affected.length} rendered=${renderedTiles}`, totalMs, { affected: affected.length, rendered: renderedTiles, dpr, scale, allDirty });
-            return true;
-        } catch (err) {
-            _warn('[wgpu-integration] WebGPU 增量渲染失败，回退 Canvas2D 渲染：', err);
-            failed = true;
-            failReason = err && err.message ? err.message : String(err);
-            teardown();
-            lastStats = Object.assign(_zero_stats(), { lastFrameMs: _elapsed(t0) });
-            if (typeof onRuntimeFailure === 'function') {
-                try { onRuntimeFailure(failReason); } catch { /* noop */ }
-            }
-            return false;
         }
-    }
 
     async function render_all(strokes, view = {}) {
+        return _serialize_render(async () => {
         if (destroyed) return false;
         if (!is_enabled()) { teardown(); return false; }
         if (failed) return false;
@@ -552,6 +594,8 @@ export function create_wgpu_integration(options = {}) {
         const visible = _visible_keys(view);
         const bounds = view && view.bounds ? view.bounds : null;
         if (bounds) {
+            // Bounds-limited render: only mark intersecting tiles dirty; keep others as-is.
+            allDirty = false;
             _mark_bounds_dirty(bounds, 2);
         } else if (!view || view._tileDirtyOnly !== true) {
             // 无 bounds = 全量重绘（与 Canvas2D render_all() 语义一致）
@@ -574,21 +618,44 @@ export function create_wgpu_integration(options = {}) {
 
         try {
             const opts = _geometry_options(cfg);
-            const runs = split_stroke_runs(list);
             if (probe_enabled()) probe_mark('integration:split_runs');
             const agg = _zero_stats();
-            agg.runs = runs.length;
+            let runCount = 0;
+            let prevKind = null;
+            for (let i = 0; i < list.length; i++) {
+                const s = list[i];
+                if (!s || typeof s !== 'object') continue;
+                const kind = s.type === 'erase' ? 'erase' : 'draw';
+                if (kind !== prevKind) { runCount++; prevKind = kind; }
+            }
+            agg.runs = runCount;
             agg.strokes = list.length;
-            if (probe_enabled()) { probe_count('runs', runs.length); probe_count('strokes', list.length); }
+            if (probe_enabled()) { probe_count('runs', runCount); probe_count('strokes', list.length); }
+
+            // Precompute stroke bounds once for cheap tile filtering.
+            const strokeBoundsList = new Array(list.length);
+            for (let i = 0; i < list.length; i++) strokeBoundsList[i] = _stroke_bounds(list[i], opts);
 
             let renderedTiles = 0;
-            const renderOrder = tileInfos.slice().sort((a, b) => (a.key === '0_0' ? 1 : b.key === '0_0' ? -1 : 0));
+            const renderOrder = cachedRenderOrder.length === tileInfos.length ? cachedRenderOrder : tileInfos;
             const renderTiles = async () => {
                 for (const info of renderOrder) {
                     const isVisible = visible.has(info.key);
                     const wasDirty = allDirty || info.dirty;
-                    // 非可见瓦片不渲染：保持 dirty，进入视野/需要时再渲染（高缩放下避免全量 16-tile 成本）
+                    // Skip non-visible tiles early (defer until visible).
                     if (!isVisible) continue;
+                    // When bounds are provided, skip non-intersecting tiles early.
+                    if (bounds) {
+                        const pad = 2;
+                        const b = {
+                            minX: (bounds.minX ?? bounds.x ?? 0) - pad,
+                            minY: (bounds.minY ?? bounds.y ?? 0) - pad,
+                            maxX: (bounds.maxX ?? ((bounds.x ?? 0) + (bounds.width ?? 0))) + pad,
+                            maxY: (bounds.maxY ?? ((bounds.y ?? 0) + (bounds.height ?? 0))) + pad,
+                        };
+                        if (!_rects_overlap(info.rect, b)) continue;
+                    }
+                    // Skip non-visible/non-dirty tiles (already handled by visibility + dirty checks).
                     if (!wasDirty && info.ready && info.dpr === dpr) continue;
                     if (info.canvas) {
                         info.canvas.style.visibility = '';
@@ -598,7 +665,7 @@ export function create_wgpu_integration(options = {}) {
                         info.canvas.style.width = info.rect.width + 'px';
                         info.canvas.style.height = info.rect.height + 'px';
                     }
-                    const frame = await _render_tile(info, list, view, opts, dpr);
+                    const frame = await _render_tile(info, list, view, opts, dpr, strokeBoundsList);
                     renderedTiles++;
                     if (probe_enabled()) probe_count('render_calls');
                     if (frame) {
@@ -625,24 +692,32 @@ export function create_wgpu_integration(options = {}) {
                 }
             }
             upgradeTargetDpr = dpr;
+            const token = ++upgradeToken;
             if (upgradeQueue.length > 0) {
                 if (upgradeRafId != null) cancelAnimationFrame(upgradeRafId);
                 const pump = async () => {
                     upgradeRafId = null;
+                    if (token !== upgradeToken || destroyed || failed) { upgradeQueue = null; queuedUpgradeKeys.clear(); return; }
+                    if (upgradeTargetDpr !== dpr) { upgradeQueue = null; queuedUpgradeKeys.clear(); return; }
                     let budget = TILE_UPGRADE_BATCH;
                     while (budget-- > 0 && upgradeQueue && upgradeQueue.length > 0) {
                         const info = upgradeQueue.shift();
                         queuedUpgradeKeys.delete(info.key);
                         if (!info || destroyed || failed) continue;
+                        if (token !== upgradeToken) continue;
+                        if (upgradeTargetDpr !== dpr || info.dpr === dpr) continue;
                         if (_visible_keys(view).has(info.key)) continue;
                         try {
                             if (info.canvas) info.canvas.style.visibility = '';
                             await _render_tile(info, Array.isArray(getStrokes?.()) ? getStrokes() : list, view, opts, upgradeTargetDpr || dpr);
                         } catch { /* skip deferred tile */ }
                     }
-                    if (upgradeQueue && upgradeQueue.length > 0) upgradeRafId = requestAnimationFrame(() => { pump().catch(() => {}); });
+                    if (token === upgradeToken && upgradeQueue && upgradeQueue.length > 0) upgradeRafId = requestAnimationFrame(() => { pump().catch(() => {}); });
+                    else if (!upgradeQueue || upgradeQueue.length === 0) { queuedUpgradeKeys.clear(); }
                 };
                 upgradeRafId = requestAnimationFrame(() => { pump().catch(() => {}); });
+            } else {
+                queuedUpgradeKeys.clear();
             }
 
             allDirty = false;
@@ -667,6 +742,7 @@ export function create_wgpu_integration(options = {}) {
             }
             return false;
         }
+        });
     }
 
     function sync_view(view = {}) {
@@ -687,11 +763,17 @@ export function create_wgpu_integration(options = {}) {
             if (info.dirty && visible.has(info.key)) { need = true; break; }
         }
         // DPR 变化才需要按新分辨率重绘（同 DPR 仅缩放由 CSS transform 处理）
-        const dprChanged = tileInfos.some((t) => t.ready && t.dpr !== dpr);
-        if (dprChanged) {
-            for (const info of tileInfos) { if (info.dpr !== dpr) info.dirty = true; }
-            need = true;
+        // DPR change: resize/recreate visible tiles immediately; keep offscreen deferred.
+        let dprChangedVisible = false;
+        for (const info of tileInfos) {
+            if (!info.ready || info.dpr === dpr) continue;
+            if (visible.has(info.key)) {
+                info.dirty = true;
+                dprChangedVisible = true;
+            }
+            // Offscreen DPR mismatch is handled by render_all deferred upgrade queue.
         }
+        if (dprChangedVisible) need = true;
         lastDprScale = scale;
         if (!need) { if (probe_enabled()) { probe_count('sync_view_dedup'); probe_frame_end(); } return true; }
         if (probe_enabled()) probe_frame_end();
@@ -701,20 +783,34 @@ export function create_wgpu_integration(options = {}) {
         return true;
     }
 
-    async function prewarm() {
+    async function prewarm(view = {}) {
         if (destroyed || failed || !is_enabled()) return false;
         _sync_tile_grid_from_config();
         return probe_measure_async('prewarm:total', async () => {
             try {
                 const cfg = getConfig() || {};
                 const st = getState() || {};
-                const dpr = calc_annotation_dpr(st.scale || 1, cfg);
+                const scale = (view && Number.isFinite(view.scale)) ? view.scale : (Number.isFinite(st.scale) ? st.scale : 1);
+                const dpr = (view && Number.isFinite(view.dpr) && view.dpr > 0) ? view.dpr : calc_annotation_dpr(scale, cfg);
                 _ensure_tile_rects();
-                // prewarm only first visible-ish tile to create shared device/pipelines
-                const first = tileInfos[0];
-                await probe_measure_async('prewarm:surface', async () => _ensure_tile_renderer(first, dpr));
-                // mark as dirty so real render paints it
-                first.dirty = true;
+                // Pre-create renderers for currently visible tiles (or first tile) at current DPR.
+                // If no visibleRect is provided, avoid prewarming all tiles; use the first tile.
+                const visible = (view && view.visibleRect) ? _visible_keys(view) : new Set([tileInfos[0]?.key].filter(Boolean));
+                const targets = tileInfos.filter((info) => visible.has(info.key));
+                const list = targets.length > 0 ? targets : (tileInfos[0] ? [tileInfos[0]] : []);
+                let first = true;
+                for (const info of list) {
+                    if (!info) continue;
+                    const ensure = () => _ensure_tile_renderer(info, dpr);
+                    if (first) {
+                        await probe_measure_async('prewarm:surface', ensure);
+                        first = false;
+                    } else {
+                        await ensure();
+                    }
+                }
+                // Do not mark tiles dirty incorrectly: _ensure_tile_renderer marks dirty only when
+                // a tile is newly created/resized. Existing clean tiles remain clean.
                 return true;
             } catch (err) {
                 _warn('[wgpu-integration] GPU 预热失败（首笔渲染时重试）：', err);
