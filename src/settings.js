@@ -1075,14 +1075,6 @@ document.addEventListener('DOMContentLoaded', async () => {
         });
     }
 
-            const restartModal = document.getElementById('restartModal');
-            const modalMessage = restartModal?.querySelector('.modal-message');
-            if (modalMessage) {
-                modalMessage.textContent = window.i18n?.format_translate('developer.restartRequired') || '需重启应用生效';
-            }
-            if (restartModal) restartModal.classList.add('active');
-        });
-    }
 
     const palmEraserToggle = document.getElementById('palmEraserToggle');
     if (palmEraserToggle) {
