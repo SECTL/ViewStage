@@ -1199,7 +1199,7 @@ class RealtimeBatchDrawManager {
         this._segmentTimes = [];
         this._release_bounds_box();
         this._limitedTailWidth = null;
-        this.ellipseMode = window.DRAW_CONFIG?.ellipseStrokeEnabled === true;
+        this.ellipseMode = false;
         this._strokeActive = false;
         this._deferredOverlayDpr = null;
         // 笔画级预览接管状态一并复位（delete_all 的完整语义：回到无笔画的初始态）
@@ -1229,7 +1229,7 @@ class RealtimeBatchDrawManager {
         this._penEffectMode = 'off';
         this._strokeStart = true;
         this._strokeActive = true;
-        this.ellipseMode = window.DRAW_CONFIG?.ellipseStrokeEnabled === true;
+        this.ellipseMode = false;
         this._strokeGroupId = (this._strokeGroupId || 0) + 1;
         this._totalSegments = 0;
         this._lastMidX = null;

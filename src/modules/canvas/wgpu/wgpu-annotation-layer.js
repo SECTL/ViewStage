@@ -466,7 +466,6 @@ export function create_preview_stage(options = {}) {
             penWidth: cfg.penWidth,
             eraserSize: cfg.eraserSize,
             penColor: cfg.penColor,
-            ellipseStrokeEnabled: cfg.ellipseStrokeEnabled === true,
             scale: v.scale,
             offsetX: v.offsetX,
             offsetY: v.offsetY,

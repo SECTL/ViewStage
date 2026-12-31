@@ -369,7 +369,6 @@ export function create_wgpu_integration(options = {}) {
             penWidth: cfg.penWidth,
             eraserSize: cfg.eraserSize,
             penColor: cfg.penColor,
-            ellipseStrokeEnabled: cfg.ellipseStrokeEnabled === true,
         };
     }
 

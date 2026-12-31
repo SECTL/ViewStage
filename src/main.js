@@ -3637,7 +3637,6 @@ function main_fetch_export_render_options() {
         penWidth: cfg.penWidth,
         eraserSize: cfg.eraserSize,
         penColor: cfg.penColor,
-        ellipseStrokeEnabled: cfg.ellipseStrokeEnabled === true,
         scale: 1,
         offsetX: 0,
         offsetY: 0,

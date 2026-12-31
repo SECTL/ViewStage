@@ -306,12 +306,6 @@ async function settings_load_camera_config() {
             if (settings.developerMode && settings.penTailDuration !== undefined) {
                 DRAW_CONFIG.penTailDuration = Number(settings.penTailDuration) || 0;
             }
-            if (settings.ellipseStrokeEnabled === true) {
-                DRAW_CONFIG.ellipseStrokeEnabled = true;
-                if (window.batchDrawManager) {
-                    window.batchDrawManager.ellipseMode = true;
-                }
-            }
             // 捏合缩放算法：V2 为默认，仅在 Canvas 设置页显式关闭时使用经典算法
             DRAW_CONFIG.pinchZoomV2 = settings.pinchZoomV2 !== false;
 
