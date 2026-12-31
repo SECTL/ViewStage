@@ -1,48 +1,24 @@
 /**
- * WebGPU 批注渲染 — 接入层（实验特性，默认关闭）
+ * WebGPU 批注渲染 — 接入层（分块瓦片版，对齐 Canvas2D tile renderer）
  *
- * 职责：把第一阶段的 WebGPU 渲染核心接入主画布渲染路径。
- *  - 单一全幅 WebGPU 画布：lazy 创建并 append 到 container（canvasWrapper），
- *    CSS 绝对定位铺满 wrapper、pointer-events:none，叠在 image/video 与瓦片之上、
- *    实时预览 overlay 之下（瓦片 z-index=3，overlay=4，本画布=3 且后插入 → 同层更上）；
- *  - 启用条件：getConfig().annotationBackend === 'webgpu' 且 navigator.gpu 存在，
- *    任一不满足 → enabled=false 且零副作用（不创建 DOM、不请求 GPU）；
- *  - render_all：把笔画表按「连续同类型」切分为 run，按原始顺序逐 run 提交
- *    （draw run 走预乘 source-over 管线，erase run 走 destination-out 等价 blend），
- *    修复第一阶段「按类型分组会打乱 draw/erase 交错顺序」的已知限制；
- *  - prewarm：启动预热（init.js 启动流程调用）——急切建表面并完成设备初始化
- *    （requestAdapter/requestDevice/管线编译），首笔批注零初始化开销；
- *    失败不置 failed、不触发回退（详见 prewarm 注释）；
- *  - 任何异常 → console.warn + 自动回退 Canvas2D（本层置 failed 并销毁画布，
- *    调用方 render_all 返回 false 后继续走原有瓦片路径），不中断用户操作。
+ * 职责：
+ *  - 4x4 WebGPU 瓦片画布：lazy 创建并 append 到 container（canvasWrapper），
+ *    每个瓦片独立 canvas + renderer（共享同一 GPU device/pipelines）。
+ *  - 高缩放优化（照搬 Canvas2D）：按可见瓦片渲染/同步 DPR；非可见瓦片延后升级、
+ *    空闲降级；按脏边界/可见性决定重建范围；stroke bounds + tile rect 裁剪。
+ *  - 启用条件：getConfig().annotationBackend === 'webgpu' 且 navigator.gpu 存在。
+ *  - 任一异常 → console.warn + 自动回退 Canvas2D（销毁瓦片表面、置 failed）。
  *
  * 视图约定（「哪一层负责偏移」的唯一权威说明，改动前必读）：
  *  wgpu 批注表面一律挂在带 CSS transform 的容器（canvasWrapper / bb_wrapper）内：
  *   - 画布 CSS 盒尺寸 = 画布逻辑尺寸（canvasW × canvasH）；
- *   - 容器 transform = `translate3d(canvasX, canvasY, 0) scale(scale)`
- *     （transform-origin: 0 0），与 imageElement / 瓦片 / overlay 共用同一套变换。
- *  ⇒ 对这类表面，「画布坐标 → 屏幕」的平移与缩放由**容器 CSS transform 独家承担**；
- *    着色器必须按**画布坐标系**输出（offset / scale 恒等：scale=1、offset=（0,0）），
- *    仅按当前 scale 推导 DPR 作为光栅分辨率（语义同瓦片 _calc_target_dpr）。
- *  ⇒ 若再把 view.canvasX/canvasY/scale 写进 uniform，就与容器 CSS transform
- *    **叠加两次**：平移时笔迹相对图片错位 2×canvasX，缩放时偏移 scale²·p 且
- *    线宽按 scale² 变粗（px 级错位，与 Cam/图片对不齐）。
- *  仅当表面**不在**该容器内（自带 transform 的贴屏 / 离屏表面，如导出读回）才按
- *  屏幕坐标系着色：view.canvasX/canvasY/scale 原样进 uniform（VIEW_SPACE_SCREEN）。
- *  调用方以 view.space 声明所属空间；主窗口（main.js main_wgpu_render_all /
- *  main_wgpu_sync_view）、黑板（blackboard.js _wgpu_render_all / _wgpu_sync_view）
- *  与预览 stage（wgpu-annotation-layer.js create_preview_stage）均为
- *  VIEW_SPACE_CANVAS，三处一致。
- *
- * 依赖：wgpu-renderer.js（create_wgpu_renderer，内部经 wgpu-stroke-geometry.js 的
- * build_stroke_geometry 生成顶点数据）、wgpu-shaders.js（WGSL）。
+ *   - 容器 transform = `translate3d(canvasX, canvasY, 0) scale(scale)`（transform-origin: 0 0）。
+ *  ⇒ 平移/缩放由容器 CSS transform 独家承担；着色器按画布坐标系输出。
+ *  ⇒ 分块模式下每个瓦片使用 tile-local offset（offsetX=-tile.x, offsetY=-tile.y, scale=1），
+ *    等价于 Canvas2D setTransform(dpr,0,0,dpr,-rect.x*dpr,-rect.y*dpr)，不会与 CSS transform 叠加两次。
+ *  仅当表面不在该容器内（自带 transform 的贴屏/离屏表面）才按屏幕坐标系着色：VIEW_SPACE_SCREEN。
  */
-
 import { create_wgpu_renderer } from './wgpu-renderer.js';
-// PERF-PROBE（wgpu-perf-probe.js，默认关闭）：接入层决策/调度/归因的采集点
-// （P2 = render_all 的 integration:render_document 归因 + integration:stats 标记；
-// P4 = prewarm:total / prewarm:surface 预热 KPI），全部受 probe_enabled() 守卫或
-// probe_measure_async 禁用态透传，禁用态零行为变化（守卫块为纯插入行）。
 import {
     probe_count,
     probe_enabled,
@@ -52,43 +28,41 @@ import {
     probe_measure_async,
 } from './wgpu-perf-probe.js';
 
-/** 批注画布 className（style 由本模块内联设置，避免新增 CSS 规则影响现有样式表） */
 const CANVAS_CLASS = 'wgpu-annotation-canvas';
+const DEFAULT_TILE_COLS = 4;
+const DEFAULT_TILE_ROWS = 4;
+const TILE_UPGRADE_BATCH = 3;
+const DPR_SETTLE_MS = 300;
+const IDLE_SHRINK_MS = 2000;
 
-/**
- * 视图空间（view.space）取值 —— 见文件头「视图约定」。
- * VIEW_SPACE_CANVAS：表面挂在带 CSS transform 的容器内，平移/缩放由容器 CSS
- *   transform 独家承担 → 着色器 offset/scale 恒等（scale=1、offset=（0,0）），
- *   DPR 仍按当前 scale 推导（光栅分辨率）。主窗口 / 黑板 / 预览 stage 都是这一种。
- * VIEW_SPACE_SCREEN：表面自带 transform（不在该容器内），view.canvasX/canvasY/scale
- *   原样进 uniform。缺省值（保持既有低层契约不变）。
- *   wgpu-annotation-layer.js 的预览 stage 有同名同位义的常量（按该文件既有约定
- *   独立复制，不引用接入层）。
- */
-export const VIEW_SPACE_CANVAS = 'canvas';
-export const VIEW_SPACE_SCREEN = 'screen';
+function _normalize_tile_count(v, fallback) {
+    const n = Number(v);
+    if (!Number.isFinite(n)) return fallback;
+    return Math.max(1, Math.min(16, Math.floor(n)));
+}
 
-/** 零统计（初始态 / 空历史 / 失败回退） */
-function _zero_stats() {
+function _resolve_tile_grid(options = {}, cfg = {}) {
+    let cols = options.tileCols ?? cfg.wgpuTileCols ?? cfg.annotationTileCols;
+    let rows = options.tileRows ?? cfg.wgpuTileRows ?? cfg.annotationTileRows;
+    const count = options.tileCount ?? cfg.wgpuTileCount ?? cfg.annotationTileCount;
+    if ((!Number.isFinite(Number(cols)) || !Number.isFinite(Number(rows))) && Number.isFinite(Number(count))) {
+        const n = _normalize_tile_count(count, DEFAULT_TILE_COLS * DEFAULT_TILE_ROWS);
+        cols = Math.ceil(Math.sqrt(n));
+        rows = Math.ceil(n / cols);
+    }
     return {
-        drawCalls: 0,
-        eraseCalls: 0,
-        compositeCalls: 0,
-        triangles: 0,
-        vertices: 0,
-        runs: 0,
-        strokes: 0,
-        lastFrameMs: 0,
+        cols: _normalize_tile_count(cols, DEFAULT_TILE_COLS),
+        rows: _normalize_tile_count(rows, DEFAULT_TILE_ROWS),
     };
 }
 
-/**
- * 把 stroke 表按「连续同类型」切分为 run，保持原始交错顺序。
- * draw/erase 的判定与 stroke-renderer 一致：type === 'erase' 为擦除，其余（含
- * draw/comment/undefined）一律按 draw 处理；非对象条目直接跳过。
- * @param {Array<Object>} strokes
- * @returns {Array<{kind:'draw'|'erase', strokes:Array<Object>}>}
- */
+export const VIEW_SPACE_CANVAS = 'canvas';
+export const VIEW_SPACE_SCREEN = 'screen';
+
+function _zero_stats() {
+    return { drawCalls: 0, eraseCalls: 0, compositeCalls: 0, triangles: 0, vertices: 0, runs: 0, strokes: 0, lastFrameMs: 0 };
+}
+
 export function split_stroke_runs(strokes) {
     const runs = [];
     if (!Array.isArray(strokes)) return runs;
@@ -107,58 +81,128 @@ export function split_stroke_runs(strokes) {
     return runs;
 }
 
-/**
- * 动态 DPR（与 tile-renderer._calc_target_dpr 同公式的本地副本）。
- * 独立复制而非引用瓦片实现：本模块不应依赖瓦片内部逻辑，且便于单独演进。
- * @param {number} scale - 当前画布缩放
- * @param {Object} cfg - DRAW_CONFIG（读 dynamicDprEnabled/baseDpr/dprMin/dprMax/dprStep）
- * @returns {number}
- */
 export function calc_annotation_dpr(scale, cfg = {}) {
     if (cfg.dynamicDprEnabled === false) return cfg.dpr || 1;
     const baseDpr = cfg.baseDpr
         || (typeof window !== 'undefined' ? window.devicePixelRatio : 0)
         || 1;
     const minDpr = cfg.dprMin || 1;
-    const maxDpr = cfg.dprMax || 4;
+    const maxDpr = (cfg.wgpuDprMax != null) ? Math.min((cfg.dprMax || 4), cfg.wgpuDprMax) : (cfg.dprMax || 4);
     const step = cfg.dprStep || 0.25;
     let dpr = (Number.isFinite(scale) ? scale : 1) * baseDpr;
     dpr = Math.ceil(dpr / step) * step;
     return Math.max(minDpr, Math.min(maxDpr, dpr));
 }
 
-/**
- * 创建 WebGPU 批注接入层。
- * @param {Object} [options]
- * @param {HTMLElement} [options.container] - 画布挂载容器（canvasWrapper）
- * @param {() => Object} [options.getConfig] - 读 DRAW_CONFIG
- * @param {() => Object} [options.getState] - 读全局 state（scale 等）
- * @param {() => Array<Object>} [options.getStrokes] - 读当前笔画历史（sync_view 用）
- * @param {(reason: string) => void} [options.onRuntimeFailure] - 运行期失败通知（仅一次）：
- *        render_all 的 catch 是失败的唯一汇聚点——render_strokes 同步失败与 sync_view
- *        fire-and-forget 的异步失败都经此处。failed 置位后以 failReason 调用；上层
- *        （webgpu-backend）据此立即触发 sticky 回退与 Canvas2D 补绘，而非等下一次
- *        渲染入口。钩子抛错不反噬（回退流程优先）。
- * @returns {Object} 接入层句柄
- */
+function _now() {
+    return (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
+}
+function _elapsed(t0) {
+    return Math.max(0, _now() - t0);
+}
+const PERF_DEBUG = () => (typeof globalThis !== 'undefined' && !!globalThis.__VIEWSTAGE_WGPU_DEBUG_PERF__);
+function _perf_log(label, ms, extra) {
+    if (PERF_DEBUG() || ms > 16) {
+        try { console.info(`[wgpu-perf] ${label} ${ms.toFixed(2)}ms`, extra || ''); } catch { /* noop */ }
+    }
+}
+
+function _tile_key(c, r) { return `${c}_${r}`; }
+
+function _stroke_bounds(stroke, opts) {
+    const pts = Array.isArray(stroke?.points) ? stroke.points : [];
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    for (let i = 0; i < pts.length; i++) {
+        const p = pts[i]; if (!p) continue;
+        const xs = [p.fromX, p.toX]; const ys = [p.fromY, p.toY];
+        for (let k = 0; k < 2; k++) {
+            const x = xs[k], y = ys[k];
+            if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
+            if (x < minX) minX = x; if (x > maxX) maxX = x; if (y < minY) minY = y; if (y > maxY) maxY = y;
+        }
+    }
+    if (!(minX <= maxX)) return null;
+    let half = Math.max(Number(stroke.lineWidth) || 0, Number(stroke.eraserSize) || 0,
+        Number(opts?.penWidth) || 0, Number(opts?.eraserSize) || 0) / 2;
+    const widths = Array.isArray(stroke.storedWidths) ? stroke.storedWidths : (Array.isArray(stroke.variableWidths) ? stroke.variableWidths : null);
+    if (widths) for (let i = 0; i < widths.length; i++) { const w = widths[i]; if (Number.isFinite(w) && w / 2 > half) half = w / 2; }
+    const pad = half + 2;
+    return { minX: minX - pad, minY: minY - pad, maxX: maxX + pad, maxY: maxY + pad };
+}
+
+function _rects_overlap(a, b) {
+    if (!a || !b) return false;
+    return a.minX <= b.maxX && a.maxX >= b.minX && a.minY <= b.maxY && a.maxY >= b.minY;
+}
+
 export function create_wgpu_integration(options = {}) {
     const {
         container = null,
         getConfig = () => ({}),
         getState = () => ({}),
-        getStrokes = null,
+        getStrokes = () => [],
         onRuntimeFailure = null,
     } = options;
 
-    let canvas = null;      // 全幅 WebGPU 画布（lazy 创建）
-    let renderer = null;    // 第一阶段渲染核心
-    let destroyed = false;  // destroy() 幂等标记
-    let failed = false;     // 运行期失败 → 已回退 Canvas2D（本次会话不再重试）
-    let failReason = '';
-    let applied = { w: 0, h: 0, dpr: 0 };  // 已写入渲染器的表面尺寸
-    let lastStats = _zero_stats();
+    const _initialGrid = _resolve_tile_grid(options, getConfig() || {});
+    let tileCols = _initialGrid.cols;
+    let tileRows = _initialGrid.rows;
 
-    /** 是否启用：开关为 webgpu 且 navigator.gpu 可用（任意一条不满足即零副作用） */
+    let destroyed = false;
+    let failed = false;
+    let failReason = '';
+    let lastStats = _zero_stats();
+    let lastGoodScale = 1;
+
+    // shared GPU resources
+    let sharedDevice = null;
+    let sharedPipelines = null;
+    let sharedMaxTexDim = 0;
+
+    // tile state
+    const tileInfos = [];
+    const tileMap = new Map();
+    let allDirty = true;
+    let dprSettleTimerId = null;
+    let idleShrinkTimerId = null;
+    let upgradeRafId = null;
+    let upgradeQueue = null;
+    let upgradeTargetDpr = null;
+    let lastDprScale = 0;
+    const queuedUpgradeKeys = new Set();
+
+    function _build_tile_infos() {
+        tileInfos.length = 0;
+        tileMap.clear();
+        for (let r = 0; r < tileRows; r++) {
+            for (let c = 0; c < tileCols; c++) {
+                const info = { col: c, row: r, key: _tile_key(c, r), rect: null, canvas: null, renderer: null, dpr: 1, ready: false, dirty: true };
+                tileInfos.push(info);
+                tileMap.set(info.key, info);
+            }
+        }
+        allDirty = true;
+    }
+    _build_tile_infos();
+
+    function _sync_tile_grid_from_config() {
+        const next = _resolve_tile_grid(options, getConfig() || {});
+        if (next.cols === tileCols && next.rows === tileRows) return false;
+        // remove old tile surfaces but keep shared GPU device/pipelines
+        for (const info of tileInfos) {
+            try { info.renderer?.destroy?.(); } catch { /* noop */ }
+            if (info.canvas && info.canvas.parentNode) {
+                try { info.canvas.parentNode.removeChild(info.canvas); } catch { /* noop */ }
+            }
+        }
+        tileCols = next.cols;
+        tileRows = next.rows;
+        _build_tile_infos();
+        return true;
+    }
+
+    function _warn(...args) { try { console.warn(...args); } catch { /* noop */ } }
+
     function is_enabled() {
         if (destroyed) return false;
         const cfg = getConfig() || {};
@@ -167,92 +211,137 @@ export function create_wgpu_integration(options = {}) {
         return !!gpu;
     }
 
-    /** 销毁画布表面（幂等）；不改变 failed/destroyed 语义 */
-    function teardown() {
-        if (renderer) {
-            try { renderer.destroy(); } catch { /* 设备可能已失效 */ }
-            renderer = null;
-        }
-        if (canvas && canvas.parentNode) {
-            try { canvas.parentNode.removeChild(canvas); } catch { /* 节点可能已移除 */ }
-        }
-        canvas = null;
-        applied = { w: 0, h: 0, dpr: 0 };
-    }
-
-    /** lazy 创建/复用单一全幅画布，并按需 resize（物理像素 = CSS 尺寸 × dpr） */
-    function ensure_surface(w, h, dpr) {
-        if (!canvas) {
-            if (!container || typeof container.appendChild !== 'function') {
-                throw new Error('批注容器不可用（container 缺失）');
-            }
-            if (typeof document === 'undefined' || typeof document.createElement !== 'function') {
-                throw new Error('document 不可用');
-            }
-            const el = document.createElement('canvas');
-            el.className = CANVAS_CLASS;
-            el.style.position = 'absolute';
-            el.style.left = '0px';
-            el.style.top = '0px';
-            el.style.pointerEvents = 'none';
-            el.style.zIndex = '3';   // 与 .canvas-tile 同层，后插入 → 位于瓦片之上
-            el.style.backgroundColor = 'transparent';
-            container.appendChild(el);
-            canvas = el;
-            renderer = create_wgpu_renderer(canvas);
-        }
-        if (!renderer) throw new Error('WebGPU 渲染器创建失败');
-        // 空历史分支（render_all 空表）只隐藏不销毁：非空渲染到来时恢复可见。
-        if (canvas.style.visibility === 'hidden') canvas.style.visibility = '';
-        if (applied.w !== w || applied.h !== h || applied.dpr !== dpr) {
-            renderer.resize(w, h, dpr);
-            canvas.style.width = w + 'px';
-            canvas.style.height = h + 'px';
-            applied = { w, h, dpr };
-        }
-        return renderer;
-    }
-
-    /**
-     * 解析渲染选项（view 覆盖默认值）。
-     *
-     * 空间（view.space，取值见 VIEW_SPACE_* 常量与文件头「视图约定」）决定
-     * **哪一层负责偏移**：
-     *  - VIEW_SPACE_CANVAS：表面在带 CSS transform 的容器（canvasWrapper /
-     *    bb_wrapper）内，平移/缩放已由容器 CSS transform 承担 → 着色器强制按
-     *    画布坐标系输出：scale=1、offset=（0,0），杜绝与 CSS transform 叠加两次；
-     *    DPR 不变（仍按当前 scale 推导，保证缩放着色不掉清晰度）。
-     *  - VIEW_SPACE_SCREEN（缺省）：表面自带 transform，view.canvasX/canvasY/scale
-     *    原样进 uniform（既有低层契约，主要供导出读回等离屏表面使用）。
-     * view.canvasX/canvasY/scale 在两种空间下都随 view 传入（诊断 + screen 空间
-     * 可用），canvas 空间下对着色器变换无效。
-     * @returns {Object} { w, h, dpr, scale, offsetX, offsetY, space, cfg }
-     */
-    function resolve_view(view) {
-        if (probe_enabled()) probe_mark('integration:resolve_view');
+    function _get_dims() {
         const cfg = getConfig() || {};
-        const st = getState() || {};
-        const w = Math.max(1, Number(cfg.canvasW) || 1);
-        const h = Math.max(1, Number(cfg.canvasH) || 1);
-        const dpr = (view && Number.isFinite(view.dpr) && view.dpr > 0)
-            ? view.dpr
-            : calc_annotation_dpr(st.scale || 1, cfg);
-        const canvasSpace = view && view.space === VIEW_SPACE_CANVAS;
-        const scale = (canvasSpace) ? 1
-            : ((view && Number.isFinite(view.scale)) ? view.scale : 1);
-        const offsetX = (canvasSpace) ? 0
-            : ((view && Number.isFinite(view.canvasX)) ? view.canvasX : 0);
-        const offsetY = (canvasSpace) ? 0
-            : ((view && Number.isFinite(view.canvasY)) ? view.canvasY : 0);
-        return {
-            w, h, dpr, scale, offsetX, offsetY,
-            space: canvasSpace ? VIEW_SPACE_CANVAS : VIEW_SPACE_SCREEN,
-            cfg,
-        };
+        return { w: Math.max(1, Number(cfg.canvasW) || 1), h: Math.max(1, Number(cfg.canvasH) || 1) };
     }
 
-    /** 几何层选项：与 main_render_strokes_to_context 读同一份 DRAW_CONFIG */
-    function geometry_options(cfg) {
+    function _tile_dimensions() {
+        const { w, h } = _get_dims();
+        return { tw: Math.max(1, Math.ceil(w / tileCols)), th: Math.max(1, Math.ceil(h / tileRows)), w, h };
+    }
+
+    function _tile_rect(col, row) {
+        const { tw, th, w, h } = _tile_dimensions();
+        return { x: col * tw, y: row * th, width: Math.min(tw, w - col * tw), height: Math.min(th, h - row * th), minX: col * tw, minY: row * th, maxX: Math.min(tw, w - col * tw) + col * tw, maxY: Math.min(th, h - row * th) + row * th };
+    }
+
+    function _visible_keys(view) {
+        const vr = view && view.visibleRect;
+        const { tw, th, w, h } = _tile_dimensions();
+        const keys = new Set();
+        if (!vr || !Number.isFinite(vr.x) || !Number.isFinite(vr.y) || !Number.isFinite(vr.width) || !Number.isFinite(vr.height)) {
+            for (const info of tileInfos) keys.add(info.key);
+            return keys;
+        }
+        const pad = 10;
+        const x0 = Math.max(0, vr.x - pad);
+        const y0 = Math.max(0, vr.y - pad);
+        const x1 = Math.min(w, vr.x + vr.width + pad);
+        const y1 = Math.min(h, vr.y + vr.height + pad);
+        const sc = Math.max(0, Math.floor(x0 / tw));
+        const ec = Math.min(tileCols - 1, Math.floor((x1 - 1) / tw));
+        const sr = Math.max(0, Math.floor(y0 / th));
+        const er = Math.min(tileRows - 1, Math.floor((y1 - 1) / th));
+        for (let r = sr; r <= er; r++) for (let c = sc; c <= ec; c++) keys.add(_tile_key(c, r));
+        return keys;
+    }
+
+    function _ensure_tile_rects() {
+        for (const info of tileInfos) info.rect = _tile_rect(info.col, info.row);
+    }
+
+    function _ensure_tile_canvas(info) {
+        if (info.canvas) return info.canvas;
+        if (!container || typeof container.appendChild !== 'function') throw new Error('批注容器不可用（container 缺失）');
+        if (typeof document === 'undefined') throw new Error('document 不可用');
+        const el = document.createElement('canvas');
+        el.className = CANVAS_CLASS;
+        if (el.dataset) el.dataset.tileKey = info.key;
+        else el.tileKey = info.key;
+        el.style = el.style || {};
+        if (el.style) {
+            el.style.position = 'absolute';
+            el.style.left = info.rect.x + 'px';
+            el.style.top = info.rect.y + 'px';
+            el.style.width = info.rect.width + 'px';
+            el.style.height = info.rect.height + 'px';
+            el.style.pointerEvents = 'none';
+            el.style.zIndex = '3';
+            el.style.backgroundColor = 'transparent';
+        }
+        container.appendChild(el);
+        info.canvas = el;
+        return el;
+    }
+
+    function _capture_shared(renderer) {
+        if (!renderer) return;
+        if (!sharedDevice && typeof renderer._device === 'function') sharedDevice = renderer._device();
+        if (!sharedPipelines && typeof renderer._pipelines === 'function') sharedPipelines = renderer._pipelines();
+        if (!sharedMaxTexDim && typeof renderer._max_tex_dim === 'function') sharedMaxTexDim = renderer._max_tex_dim() || 0;
+    }
+
+    async function _ensure_tile_renderer(info, dpr) {
+        _ensure_tile_rects();
+        _ensure_tile_canvas(info);
+        if (!info.renderer) {
+            info.renderer = create_wgpu_renderer(info.canvas, {
+                sharedDevice,
+                sharedPipelines,
+                sharedMaxTexDim,
+            });
+        }
+        const ok = await info.renderer.init();
+        if (!ok) {
+            const err = info.renderer.init_error;
+            const cause = err ? `：${err.message || err}` : '';
+            throw new Error(`document 渲染失败${cause}`);
+        }
+        _capture_shared(info.renderer);
+        const needResize = !info.ready || info.dpr !== dpr || info.canvas.width !== Math.max(1, Math.round(info.rect.width * dpr)) || info.canvas.height !== Math.max(1, Math.round(info.rect.height * dpr));
+        // Always enforce tile placement/size (防止样式丢失导致 tile 堆叠在 0,0 造成错位)
+        info.canvas.style.position = 'absolute';
+        info.canvas.style.left = info.rect.x + 'px';
+        info.canvas.style.top = info.rect.y + 'px';
+        info.canvas.style.width = info.rect.width + 'px';
+        info.canvas.style.height = info.rect.height + 'px';
+        info.canvas.style.pointerEvents = 'none';
+        info.canvas.style.zIndex = '3';
+        info.canvas.style.backgroundColor = 'transparent';
+        if (needResize) {
+            info.renderer.resize(info.rect.width, info.rect.height, dpr);
+            info.dpr = dpr;
+            info.ready = true;
+            info.dirty = true;
+        }
+        return info.renderer;
+    }
+
+    function _mark_all_dirty() { allDirty = true; for (const info of tileInfos) info.dirty = true; }
+    function _mark_keys_dirty(keys) { for (const key of keys) { const info = tileMap.get(key); if (info) info.dirty = true; } }
+
+    function _mark_bounds_dirty(bounds, padding = 0) {
+        if (!bounds) { _mark_all_dirty(); return; }
+        const { tw, th, w, h } = _tile_dimensions();
+        const minX = Math.max(0, (bounds.minX ?? bounds.x ?? 0) - padding);
+        const minY = Math.max(0, (bounds.minY ?? bounds.y ?? 0) - padding);
+        const maxX = Math.min(w, (bounds.maxX ?? ((bounds.x ?? 0) + (bounds.width ?? 0))) + padding);
+        const maxY = Math.min(h, (bounds.maxY ?? ((bounds.y ?? 0) + (bounds.height ?? 0))) + padding);
+        const sc = Math.max(0, Math.floor(minX / tw));
+        const ec = Math.min(tileCols - 1, Math.floor((maxX - 1) / tw));
+        const sr = Math.max(0, Math.floor(minY / th));
+        const er = Math.min(tileRows - 1, Math.floor((maxY - 1) / th));
+        for (let r = sr; r <= er; r++) for (let c = sc; c <= ec; c++) { const info = tileMap.get(_tile_key(c, r)); if (info) info.dirty = true; }
+    }
+
+    function _stroke_intersects_tile(stroke, tileRect, opts) {
+        const b = _stroke_bounds(stroke, opts);
+        if (!b) return false;
+        return _rects_overlap(b, tileRect);
+    }
+
+    function _geometry_options(cfg) {
         return {
             penEffectMode: cfg.penEffectMode,
             penMinWidthRatio: cfg.penMinWidthRatio,
@@ -263,188 +352,382 @@ export function create_wgpu_integration(options = {}) {
         };
     }
 
-    /**
-     * 全量渲染一批笔画（按 draw/erase run 保序提交）。
-     * @param {Array<Object>} strokes - 笔画历史（与 renderStrokesToContext 同构）
-     * @param {Object} [view] - { canvasX, canvasY, scale, dpr?, bounds?, space? }。
-     *        space=VIEW_SPACE_CANVAS（主窗口/黑板/预览的调用点均传此值）时按画布
-     *        坐标系着色（偏移由容器 CSS transform 承担，详见文件头「视图约定」）；
-     *        缺省为 VIEW_SPACE_SCREEN（view 的 canvasX/canvasY/scale 原样进 uniform）。
-     * @returns {Promise<boolean>} true=WebGPU 已渲染；false=未启用/失败（调用方回退 Canvas2D）
-     */
-    async function render_all(strokes, view = {}) {
+    function _cancel_idle_shrink() {
+        if (idleShrinkTimerId != null) { clearTimeout(idleShrinkTimerId); idleShrinkTimerId = null; }
+    }
+
+    function _schedule_idle_shrink() {
+        _cancel_idle_shrink();
+        idleShrinkTimerId = setTimeout(() => {
+            idleShrinkTimerId = null;
+            for (const info of tileInfos) {
+                if (info.renderer && info.dpr > 1 && info.ready) {
+                    // downgrade non-visible tiles lazily by marking; actual resize happens on next use
+                }
+            }
+        }, IDLE_SHRINK_MS);
+    }
+
+    function teardown() {
+        _cancel_idle_shrink();
+        if (dprSettleTimerId != null) { clearTimeout(dprSettleTimerId); dprSettleTimerId = null; }
+        if (upgradeRafId != null) { cancelAnimationFrame(upgradeRafId); upgradeRafId = null; }
+        upgradeQueue = null;
+        queuedUpgradeKeys.clear();
+        for (const info of tileInfos) {
+            try { info.renderer?.destroy?.(); } catch { /* noop */ }
+            info.renderer = null;
+            if (info.canvas && info.canvas.parentNode) {
+                try { info.canvas.parentNode.removeChild(info.canvas); } catch { /* noop */ }
+            }
+            info.canvas = null;
+            info.ready = false;
+            info.dirty = true;
+            info.dpr = 1;
+        }
+        allDirty = true;
+        sharedDevice = null;
+        sharedPipelines = null;
+        sharedMaxTexDim = 0;
+    }
+
+    function _tile_render_opts(info, view, opts) {
+        const canvasSpace = !!(view && view.space === VIEW_SPACE_CANVAS);
+        const viewScale = canvasSpace ? 1 : ((view && Number.isFinite(view.scale)) ? view.scale : 1);
+        const viewOffsetX = canvasSpace ? 0 : ((view && Number.isFinite(view.canvasX)) ? view.canvasX : 0);
+        const viewOffsetY = canvasSpace ? 0 : ((view && Number.isFinite(view.canvasY)) ? view.canvasY : 0);
+        const tileX = info.rect ? info.rect.x : (info.col * _tile_dimensions().tw);
+        const tileY = info.rect ? info.rect.y : (info.row * _tile_dimensions().th);
+        const ox = -tileX * viewScale + viewOffsetX;
+        const oy = -tileY * viewScale + viewOffsetY;
+        return Object.assign({}, opts, {
+            scale: viewScale,
+            offsetX: ox === 0 ? 0 : ox,
+            offsetY: oy === 0 ? 0 : oy,
+            // 全局坐标裁剪（world-space）：避免 renderer 默认按本地 tile 画布(0..w,0..h)误裁掉全局坐标笔画
+            cullToViewport: true,
+            cullSpace: 'world',
+            visibleRect: { x: tileX, y: tileY, width: info.rect.width, height: info.rect.height, padding: 0 },
+        });
+    }
+
+    async function _render_tile(info, strokes, view, opts, dpr) {
+        const t0 = _now();
+        const r = await _ensure_tile_renderer(info, dpr);
+        const tEnsure = _now();
+        const renderOpts = _tile_render_opts(info, view, opts);
+        // 裁剪到当前瓦片：renderer 的 _canvas_rect() 是 tile-local(0..w,0..h)，
+        // 但笔画坐标是全局 canvas 坐标；不能把全局 tile rect 交给 renderer 去与 local full 求交。
+        const tileStrokes = [];
+        for (let i = 0; i < strokes.length; i++) {
+            const s = strokes[i];
+            if (_stroke_intersects_tile(s, info.rect, opts)) tileStrokes.push(s);
+        }
+        const tFilter = _now();
+        const ok = await r.render_document(tileStrokes, renderOpts);
+        const tRender = _now();
+        if (!ok) {
+            const cause = r.init_error ? `：${r.init_error.message || r.init_error}` : (r.destroyed ? '：渲染器已销毁' : '');
+            throw new Error(`document 渲染失败${cause}`);
+        }
+        info.dirty = false;
+        _perf_log(`render_tile tile=${info.key} strokes=${tileStrokes.length}/${strokes.length} dpr=${dpr}`, tRender - t0, {
+            tile: info.key, strokes: tileStrokes.length, total: strokes.length, dpr,
+            ensureMs: +(tEnsure - t0).toFixed(2), filterMs: +(tFilter - tEnsure).toFixed(2), renderMs: +(tRender - tFilter).toFixed(2),
+            rect: info.rect ? { w: info.rect.width, h: info.rect.height } : null,
+        });
+        return r.last_frame || null;
+    }
+
+    async function add_stroke(stroke, view = {}) {
         if (destroyed) return false;
         if (!is_enabled()) { teardown(); return false; }
         if (failed) return false;
-        // ---- PERF-PROBE：接入层决策帧（resolve + 切 run 的开销单独成帧； ----
-        // ---- 渲染核心的 render_strokes 自带帧圈定，会先封存本帧后开自己的帧） ----
-        if (probe_enabled()) probe_frame_begin();
+        if (!stroke || typeof stroke !== 'object') return false;
+        _sync_tile_grid_from_config();
 
-        const v = resolve_view(view);
-        const list = Array.isArray(strokes) ? strokes : [];
-        const t0 = (typeof performance !== 'undefined' && performance.now)
-            ? performance.now() : Date.now();
-        if (probe_enabled()) probe_mark('integration:split_runs');
+        const cfg = getConfig() || {};
+        const st = getState() || {};
+        const scale = (view && Number.isFinite(view.scale)) ? view.scale : (Number.isFinite(st.scale) ? st.scale : 1);
+        lastGoodScale = scale;
+        const dpr = (view && Number.isFinite(view.dpr) && view.dpr > 0) ? view.dpr : calc_annotation_dpr(scale, cfg);
+        const opts = _geometry_options(cfg);
+        const t0 = _now();
 
-        const runs = split_stroke_runs(list);
-        if (probe_enabled()) {
-            probe_mark('integration:submit_runs');
-            probe_count('render_all_calls');
+        _ensure_tile_rects();
+        const visible = _visible_keys(view);
+        const affected = [];
+        for (const info of tileInfos) {
+            if (_stroke_intersects_tile(stroke, info.rect, opts)) affected.push(info);
         }
-        if (runs.length === 0) {
-            // 空历史（清空 / 撤销到底）：隐藏表面但保留渲染器（设备 / 已编译管线
-            // 保持热），不 teardown。旧实现在此销毁渲染器：启动期摄像头初始化的
-            // render_all([]) 会把 prewarm 刚建好的表面拆掉，下一笔（含对照窗格首笔）
-            // 重新支付 requestAdapter/requestDevice + 管线编译的全量冷启动
-            // （真机 begin.wall 600-1300ms，见 prewarm 注释与 bench/4k-baseline.md）。
-            // reset_surface：清空离屏像素并标记 fresh → 下次 render_document 必
-            // needsFull（clear + 全区段重绘），不残留上一份文档的像素；驻留快照
-            // 保留（同一笔画表回来仍可命中增量路径）。完整 teardown 仅 destroy()
-            // 与失败回退路径使用（见文件下方 teardown()）。
-            if (renderer) { try { renderer.reset_surface(); } catch { /* 表面可能已失效 */ } }
-            if (canvas) canvas.style.visibility = 'hidden';
-            lastStats = Object.assign(_zero_stats(), { lastFrameMs: _elapsed(t0) });
-            if (probe_enabled()) { probe_count('render_all_empty'); probe_frame_end(); }
+        if (affected.length === 0) {
+            lastStats = Object.assign(_zero_stats(), { strokes: 1, runs: 1, lastFrameMs: _elapsed(t0), tilesRendered: 0 });
             return true;
         }
 
         try {
-            const r = ensure_surface(v.w, v.h, v.dpr);
-            const opts = Object.assign(geometry_options(v.cfg), {
-                scale: v.scale,
-                offsetX: v.offsetX,
-                offsetY: v.offsetY,
-            });
-            const stats = _zero_stats();
-            stats.runs = runs.length;
-            stats.strokes = list.length;
-            if (probe_enabled()) { probe_count('runs', runs.length); probe_count('strokes', list.length); }
-            // PERF-PROBE(P2): integration:stats — 接入层自身记账段（stats 装配 →
-            // 渲染核心开帧前的同步前奏；本决策帧由 render_document 内部的
-            // probe_frame_begin 封存，该相位落在决策帧里）。
-            if (probe_enabled()) probe_mark('integration:stats');
-            // 驻留式文档渲染：一次提交覆盖整份历史（内部按快照 LCP 只镶嵌/上传增量，
-            // 并对画布外笔画做绘制期剔除；draw/erase 交错顺序由区间类型切换保持）。
-            // PERF-PROBE(P2): integration:render_document — 接入层归因相位，包裹核心
-            // 调用（await 语义与返回值不变；禁用态 probe_measure_async 透传）。
-            // 相位嵌套：integration:render_document ⊇ 核心帧（resident_sync ⊇
-            // geometry_build）——消费方按名取值，勿跨层求和。
-            const ok = await probe_measure_async('integration:render_document', (l, o) => r.render_document(l, o), list, opts);
-            if (probe_enabled()) probe_count('render_calls');
-            if (!ok) {
-                // 带上底层原因（设备请求失败 / 已销毁），否则回退日志只有「渲染失败」无从定位
-                const cause = r.init_error ? `：${r.init_error.message || r.init_error}` : (r.destroyed ? '：渲染器已销毁' : '');
-                throw new Error(`document 渲染失败${cause}`);
+            let renderedTiles = 0;
+            for (const info of affected) {
+                const isVisible = visible.has(info.key);
+                if (!isVisible) {
+                    // 不可见瓦片保持 dirty，进入视野时由完整渲染补齐
+                    info.dirty = true;
+                    continue;
+                }
+                const canAppend = info.ready && !info.dirty && info.dpr === dpr && info.renderer;
+                const tTile = _now();
+                if (canAppend) {
+                    if (info.canvas) {
+                        info.canvas.style.visibility = '';
+                        info.canvas.style.position = 'absolute';
+                        info.canvas.style.left = info.rect.x + 'px';
+                        info.canvas.style.top = info.rect.y + 'px';
+                        info.canvas.style.width = info.rect.width + 'px';
+                        info.canvas.style.height = info.rect.height + 'px';
+                    }
+                    const renderOpts = _tile_render_opts(info, view, opts);
+                    const ok = await info.renderer.render_strokes([stroke], renderOpts);
+                    if (!ok) {
+                        const cause = info.renderer.init_error ? `：${info.renderer.init_error.message || info.renderer.init_error}` : '';
+                        throw new Error(`增量渲染失败${cause}`);
+                    }
+                    renderedTiles++;
+                    _perf_log(`add_stroke.append tile=${info.key} dpr=${dpr}`, _now() - tTile, { tile: info.key, dpr, append: true });
+                } else {
+                    // 瓦片未就绪/脏/需升降 DPR：回退到该瓦片的文档级渲染（仅受影响瓦片）
+                    const list = Array.isArray(getStrokes?.()) ? getStrokes() : [];
+                    if (info.canvas) {
+                        info.canvas.style.visibility = '';
+                        info.canvas.style.position = 'absolute';
+                        info.canvas.style.left = info.rect.x + 'px';
+                        info.canvas.style.top = info.rect.y + 'px';
+                        info.canvas.style.width = info.rect.width + 'px';
+                        info.canvas.style.height = info.rect.height + 'px';
+                    }
+                    await _render_tile(info, list, view, opts, dpr);
+                    renderedTiles++;
+                    _perf_log(`add_stroke.rebuild tile=${info.key} dpr=${dpr}`, _now() - tTile, { tile: info.key, dpr, append: false, dirty: info.dirty, ready: info.ready });
+                }
             }
-            const frame = r.last_frame || {};
-            stats.drawCalls = frame.drawCalls || 0;
-            stats.eraseCalls = frame.eraseCalls || 0;
-            stats.compositeCalls = frame.compositeCalls || 0;
-            stats.triangles = frame.triangles || 0;
-            stats.vertices = frame.vertices || 0;
-            if (typeof r.document_stats === 'function') stats.document = r.document_stats();
-            stats.lastFrameMs = _elapsed(t0);
-            lastStats = stats;
+            const totalMs = _elapsed(t0);
+            if (allDirty) allDirty = tileInfos.some((t) => t.dirty);
+            lastStats = Object.assign(_zero_stats(), {
+                strokes: 1,
+                runs: 1,
+                tilesRendered: renderedTiles,
+                lastFrameMs: totalMs,
+            });
+            _perf_log(`add_stroke.total affected=${affected.length} rendered=${renderedTiles}`, totalMs, { affected: affected.length, rendered: renderedTiles, dpr, scale, allDirty });
             return true;
         } catch (err) {
-            console.warn('[wgpu-integration] WebGPU 批注渲染失败，回退 Canvas2D 渲染：', err);
-            if (probe_enabled()) probe_frame_end();   // 封存失败帧（失败开销同样是数据）
+            _warn('[wgpu-integration] WebGPU 增量渲染失败，回退 Canvas2D 渲染：', err);
             failed = true;
             failReason = err && err.message ? err.message : String(err);
             teardown();
             lastStats = Object.assign(_zero_stats(), { lastFrameMs: _elapsed(t0) });
-            // 运行期失败通知（唯一汇聚点）：render_strokes 同步失败与 sync_view
-            // fire-and-forget 的异步失败都经此处。failed 已置位、render_all 不会再
-            // 进入 catch → 天然只调用一次。钩子异常不反噬（回退流程优先）。
             if (typeof onRuntimeFailure === 'function') {
-                try { onRuntimeFailure(failReason); } catch { /* 钩子异常不反噬 */ }
+                try { onRuntimeFailure(failReason); } catch { /* noop */ }
             }
             return false;
         }
     }
 
-    /**
-     * 视图同步（缩放/平移收尾时调用）：仅当推导出的 DPR/尺寸变化才全量重绘，
-     * 未变化则直接返回 true。
-     *
-     * 平移不改 DPR → 不重绘：画布内容按画布坐标系存放（view.space=VIEW_SPACE_CANVAS
-     * 时 offset/scale 恒等，见文件头「视图约定」），平移由容器 CSS transform
-     * 整体搬动表面，笔迹与 imageElement/瓦片始終对齐；缩放改 DPR → 全量重绘，
-     * 只是提高光栅分辨率，缩放本身同样由 CSS transform 承担。
-     */
-    function sync_view(view = {}) {
-        if (destroyed || failed || !is_enabled()) return false;
-        if (!canvas) return false;
-        // ---- PERF-PROBE：视图同步决策帧（去重跳过 / DPR 判断各记一帧） ----
-        if (probe_enabled()) { probe_frame_begin(); probe_count('sync_view_calls'); }
-        const v = resolve_view(view);
-        if (v.w === applied.w && v.h === applied.h && v.dpr === applied.dpr) {
-            if (probe_enabled()) { probe_count('sync_view_dedup'); probe_frame_end(); }
+    async function render_all(strokes, view = {}) {
+        if (destroyed) return false;
+        if (!is_enabled()) { teardown(); return false; }
+        if (failed) return false;
+        _sync_tile_grid_from_config();
+
+        if (probe_enabled()) probe_frame_begin();
+        const cfg = getConfig() || {};
+        const st = getState() || {};
+        const scale = (view && Number.isFinite(view.scale)) ? view.scale : (Number.isFinite(st.scale) ? st.scale : 1);
+        lastGoodScale = scale;
+        const dpr = (view && Number.isFinite(view.dpr) && view.dpr > 0) ? view.dpr : calc_annotation_dpr(scale, cfg);
+        const list = Array.isArray(strokes) ? strokes : [];
+        const t0 = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
+        if (probe_enabled()) probe_mark('integration:resolve_view');
+
+        _ensure_tile_rects();
+        const visible = _visible_keys(view);
+        const bounds = view && view.bounds ? view.bounds : null;
+        if (bounds) {
+            _mark_bounds_dirty(bounds, 2);
+        } else if (!view || view._tileDirtyOnly !== true) {
+            // 无 bounds = 全量重绘（与 Canvas2D render_all() 语义一致）
+            _mark_all_dirty();
+        }
+        // _tileDirtyOnly: sync_view 已按 DPR/可见性标记 dirty，不强制全脏
+        if (allDirty) for (const info of tileInfos) info.dirty = true;
+
+        if (list.length === 0) {
+            for (const info of tileInfos) {
+                if (info.renderer) { try { info.renderer.reset_surface(); } catch { /* noop */ } }
+                if (info.canvas) info.canvas.style.visibility = 'hidden';
+                info.dirty = true;
+            }
+            allDirty = true;
+            lastStats = Object.assign(_zero_stats(), { lastFrameMs: _elapsed(t0) });
+            if (probe_enabled()) { probe_count('render_all_calls'); probe_count('render_all_empty'); probe_frame_end(); }
             return true;
         }
-        const strokes = getStrokes ? getStrokes() : [];
-        // render_all 为 async；同步收尾路径不等待结果，异常已在内部回退
-        render_all(strokes, view).catch(() => { /* 已在 render_all 内回退 */ });
+
+        try {
+            const opts = _geometry_options(cfg);
+            const runs = split_stroke_runs(list);
+            if (probe_enabled()) probe_mark('integration:split_runs');
+            const agg = _zero_stats();
+            agg.runs = runs.length;
+            agg.strokes = list.length;
+            if (probe_enabled()) { probe_count('runs', runs.length); probe_count('strokes', list.length); }
+
+            let renderedTiles = 0;
+            const renderOrder = tileInfos.slice().sort((a, b) => (a.key === '0_0' ? 1 : b.key === '0_0' ? -1 : 0));
+            const renderTiles = async () => {
+                for (const info of renderOrder) {
+                    const isVisible = visible.has(info.key);
+                    const wasDirty = allDirty || info.dirty;
+                    // 非可见瓦片不渲染：保持 dirty，进入视野/需要时再渲染（高缩放下避免全量 16-tile 成本）
+                    if (!isVisible) continue;
+                    if (!wasDirty && info.ready && info.dpr === dpr) continue;
+                    if (info.canvas) {
+                        info.canvas.style.visibility = '';
+                        info.canvas.style.position = 'absolute';
+                        info.canvas.style.left = info.rect.x + 'px';
+                        info.canvas.style.top = info.rect.y + 'px';
+                        info.canvas.style.width = info.rect.width + 'px';
+                        info.canvas.style.height = info.rect.height + 'px';
+                    }
+                    const frame = await _render_tile(info, list, view, opts, dpr);
+                    renderedTiles++;
+                    if (probe_enabled()) probe_count('render_calls');
+                    if (frame) {
+                        agg.drawCalls += frame.drawCalls || 0;
+                        agg.eraseCalls += frame.eraseCalls || 0;
+                        agg.compositeCalls += frame.compositeCalls || 0;
+                        agg.triangles += frame.triangles || 0;
+                        agg.vertices += frame.vertices || 0;
+                    }
+                }
+            };
+
+            if (probe_enabled()) probe_mark('integration:stats');
+            // renderer.render_document() opens its own frame; wrapping the whole tile loop
+            // records integration:render_document into the decision frame (same as old single-surface).
+            await probe_measure_async('integration:render_document', renderTiles);
+
+            // schedule deferred DPR upgrades for non-visible tiles
+            upgradeQueue = [];
+            for (const info of tileInfos) {
+                if (!visible.has(info.key) && info.ready && info.dpr !== dpr) {
+                    upgradeQueue.push(info);
+                    queuedUpgradeKeys.add(info.key);
+                }
+            }
+            upgradeTargetDpr = dpr;
+            if (upgradeQueue.length > 0) {
+                if (upgradeRafId != null) cancelAnimationFrame(upgradeRafId);
+                const pump = async () => {
+                    upgradeRafId = null;
+                    let budget = TILE_UPGRADE_BATCH;
+                    while (budget-- > 0 && upgradeQueue && upgradeQueue.length > 0) {
+                        const info = upgradeQueue.shift();
+                        queuedUpgradeKeys.delete(info.key);
+                        if (!info || destroyed || failed) continue;
+                        if (_visible_keys(view).has(info.key)) continue;
+                        try {
+                            if (info.canvas) info.canvas.style.visibility = '';
+                            await _render_tile(info, Array.isArray(getStrokes?.()) ? getStrokes() : list, view, opts, upgradeTargetDpr || dpr);
+                        } catch { /* skip deferred tile */ }
+                    }
+                    if (upgradeQueue && upgradeQueue.length > 0) upgradeRafId = requestAnimationFrame(() => { pump().catch(() => {}); });
+                };
+                upgradeRafId = requestAnimationFrame(() => { pump().catch(() => {}); });
+            }
+
+            allDirty = false;
+            agg.lastFrameMs = _elapsed(t0);
+            agg.tilesRendered = renderedTiles;
+            lastStats = agg;
+            _perf_log(`render_all.total tilesRendered=${renderedTiles}/${tileInfos.length} strokes=${list.length} dpr=${dpr}`, agg.lastFrameMs, {
+                tilesRendered: renderedTiles, tileCount: tileInfos.length, strokes: list.length, dpr, scale,
+                visible: visible.size, bounds: bounds ? { ...bounds } : null,
+            });
+            if (probe_enabled()) { probe_count('render_all_calls'); probe_count('tiles_rendered', renderedTiles); probe_frame_end(); }
+            return true;
+        } catch (err) {
+            _warn('[wgpu-integration] WebGPU 批注渲染失败，回退 Canvas2D 渲染：', err);
+            if (probe_enabled()) probe_frame_end();
+            failed = true;
+            failReason = err && err.message ? err.message : String(err);
+            teardown();
+            lastStats = Object.assign(_zero_stats(), { lastFrameMs: _elapsed(t0) });
+            if (typeof onRuntimeFailure === 'function') {
+                try { onRuntimeFailure(failReason); } catch { /* noop */ }
+            }
+            return false;
+        }
+    }
+
+    function sync_view(view = {}) {
+        if (destroyed || failed || !is_enabled()) return false;
+        const anyReady = tileInfos.some((t) => t.ready || t.canvas);
+        if (!anyReady) return false;
+        if (probe_enabled()) { probe_frame_begin(); probe_count('sync_view_calls'); }
+        const cfg = getConfig() || {};
+        const st = getState() || {};
+        const scale = (view && Number.isFinite(view.scale)) ? view.scale : (Number.isFinite(st.scale) ? st.scale : 1);
+        const dpr = (view && Number.isFinite(view.dpr) && view.dpr > 0) ? view.dpr : calc_annotation_dpr(scale, cfg);
+        _ensure_tile_rects();
+        const visible = _visible_keys(view);
+        let need = false;
+        for (const info of tileInfos) {
+            if (!info.ready) { if (visible.has(info.key)) need = true; continue; }
+            if (info.dpr !== dpr && visible.has(info.key)) { need = true; break; }
+            if (info.dirty && visible.has(info.key)) { need = true; break; }
+        }
+        // DPR 变化才需要按新分辨率重绘（同 DPR 仅缩放由 CSS transform 处理）
+        const dprChanged = tileInfos.some((t) => t.ready && t.dpr !== dpr);
+        if (dprChanged) {
+            for (const info of tileInfos) { if (info.dpr !== dpr) info.dirty = true; }
+            need = true;
+        }
+        lastDprScale = scale;
+        if (!need) { if (probe_enabled()) { probe_count('sync_view_dedup'); probe_frame_end(); } return true; }
+        if (probe_enabled()) probe_frame_end();
+        const strokes = Array.isArray(getStrokes?.()) ? getStrokes() : [];
+        const v2 = Object.assign({}, view, { _tileDirtyOnly: true });
+        render_all(strokes, v2).catch(() => { /* handled inside */ });
         return true;
     }
 
-    /** 销毁：幂等；销毁后 enabled=false、render_all/sync_view 恒 false */
+    async function prewarm() {
+        if (destroyed || failed || !is_enabled()) return false;
+        _sync_tile_grid_from_config();
+        return probe_measure_async('prewarm:total', async () => {
+            try {
+                const cfg = getConfig() || {};
+                const st = getState() || {};
+                const dpr = calc_annotation_dpr(st.scale || 1, cfg);
+                _ensure_tile_rects();
+                // prewarm only first visible-ish tile to create shared device/pipelines
+                const first = tileInfos[0];
+                await probe_measure_async('prewarm:surface', async () => _ensure_tile_renderer(first, dpr));
+                // mark as dirty so real render paints it
+                first.dirty = true;
+                return true;
+            } catch (err) {
+                _warn('[wgpu-integration] GPU 预热失败（首笔渲染时重试）：', err);
+                teardown();
+                return false;
+            }
+        });
+    }
+
     function destroy() {
         if (destroyed) return;
         destroyed = true;
         teardown();
-    }
-
-    /**
-     * 启动预热：急切创建表面并完成 GPU 设备初始化（requestAdapter/requestDevice/
-     * 管线编译），使首笔批注不再支付初始化开销。不渲染任何内容（表面全透明，
-     * pointer-events:none、层语义与首笔渲染后一致，对画面零副作用）。
-     * 失败 → teardown + 返回 false，**不置 failed、不调 onRuntimeFailure**：
-     * 瞬时失败（适配器抖动等）不应触发 sticky 回退；若设备确实创建不出来，
-     * 首笔的 render_all 会走正常失败路径（catch → onRuntimeFailure → 调度器回退）。
-     * 空历史边界：预热建好表面后，若空历史触发 render_all（如清空/撤销到底）
-     * 只隐藏表面（reset_surface 标记离屏 fresh），设备 / 管线保持热——下一笔
-     * 直接复用，不再重付初始化（完整 teardown 仅 destroy() / 失败回退路径）。
-     *
-     * PERF-PROBE(P4) KPI 相位：prewarm:total（全链）⊇ prewarm:surface
-     * （ensure_surface：DOM 画布创建 + 渲染器构造 + resize）+ renderer.init() 的
-     * prewarm:adapter / prewarm:device / prewarm:pipelines（见 wgpu-renderer.js ::
-     * init；预热与惰性初始化共用）。KPI 预期量级见 tests/canvas/wgpu/bench/
-     * 4k-baseline.md（Intel UHD 630/Dawn/D3D12）：adapter ~1-10ms、device ~5-50ms、
-     * pipelines 真机大头之一；首笔收益 = 预热前 begin.wall 600-1300ms → 预热后
-     * <50ms（GPU 工作量搬家不消失，begin.gpu 不变）。
-     * 规格中的 prewarm:texture / prewarm:history / prewarm:first_present 三相位
-     * **当前预热范围不产生**：离屏纹理首渲染才建、预热不铺历史——不硬造采集点；
-     * 历史铺底成本由首笔 render_document 的 integration:render_document 相位观测
-     * （O1 后稳态首笔已 ~3ms，铺底仅 teardown 重建/大数据源切换场景）。
-     * @returns {Promise<boolean>} true=设备已就绪
-     */
-    async function prewarm() {
-        if (destroyed || failed || !is_enabled()) return false;
-        // PERF-PROBE(P4): prewarm:total — 预热全链（resolve_view + ensure_surface +
-        // renderer.init）。禁用态 probe_measure_async 首行短路透传：返回值/失败
-        // 路径与旧版逐字一致（守卫留在包裹之外，早退不产生空帧记录）。
-        return probe_measure_async('prewarm:total', _prewarm_body);
-    }
-
-    /**
-     * 预热本体：抽出为独立函数供 prewarm:total 用 probe_measure_async 包裹
-     * （与 P1 的 _render_document_body 同法：禁用态透传调用，零新增分配）。
-     */
-    async function _prewarm_body() {
-        try {
-            const v = resolve_view({});
-            // PERF-PROBE(P4): prewarm:surface — DOM 画布创建 + 渲染器构造 + resize
-            // 的成本（ensure_surface 全链；禁用态透传，同步调用返回渲染器）。
-            const r = await probe_measure_async('prewarm:surface', () => ensure_surface(v.w, v.h, v.dpr));
-            const ok = await r.init();
-            if (!ok) throw new Error((r.init_error && (r.init_error.message || r.init_error)) || 'WebGPU 渲染器 init 失败');
-            return true;
-        } catch (err) {
-            console.warn('[wgpu-integration] GPU 预热失败（首笔渲染时重试）：', err);
-            teardown();
-            return false;
-        }
     }
 
     const api = {
@@ -453,25 +736,42 @@ export function create_wgpu_integration(options = {}) {
         get failed() { return failed; },
         get fail_reason() { return failReason; },
         get destroyed() { return destroyed; },
-        get canvas() { return canvas; },
+        get canvas() { return tileInfos.find((t) => t.canvas)?.canvas || null; },
+        get canvases() { return tileInfos.map((t) => t.canvas).filter(Boolean); },
         get backend() { return 'webgpu'; },
         get stats() {
+            const readyTile = tileInfos.find((t) => t.ready) || tileInfos[0];
+            const appliedW = readyTile?.ready ? _get_dims().w : 0;
+            const appliedH = readyTile?.ready ? _get_dims().h : 0;
+            const appliedDpr = readyTile?.ready ? (readyTile.dpr || 0) : 0;
             return Object.assign({}, lastStats, {
                 failed,
-                surface: { w: applied.w, h: applied.h, dpr: applied.dpr },
+                tiled: true,
+                tileCount: tileInfos.length,
+                tileCols,
+                tileRows,
+                surface: { w: appliedW, h: appliedH, dpr: appliedDpr },
             });
         },
+        set_tile_grid(cols, rows) {
+            const next = _resolve_tile_grid({ tileCols: cols, tileRows: rows }, {});
+            if (next.cols === tileCols && next.rows === tileRows) return false;
+            for (const info of tileInfos) {
+                try { info.renderer?.destroy?.(); } catch { /* noop */ }
+                if (info.canvas && info.canvas.parentNode) {
+                    try { info.canvas.parentNode.removeChild(info.canvas); } catch { /* noop */ }
+                }
+            }
+            tileCols = next.cols;
+            tileRows = next.rows;
+            _build_tile_infos();
+            return true;
+        },
+        add_stroke,
         render_all,
         sync_view,
         prewarm,
         destroy,
     };
     return api;
-}
-
-/** 经过时间（ms） */
-function _elapsed(t0) {
-    const now = (typeof performance !== 'undefined' && performance.now)
-        ? performance.now() : Date.now();
-    return Math.max(0, now - t0);
 }

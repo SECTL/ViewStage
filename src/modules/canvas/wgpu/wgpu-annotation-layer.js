@@ -239,12 +239,14 @@ export function create_annotation_layer(options = {}) {
  * @returns {number}
  */
 function calc_preview_dpr(scale, cfg = {}) {
+    // 预览层跟随缩放 DPR（不受缩放导致的模糊影响）；性能靠增量提交+脏区 scissor+包络表面保证。
+    if (cfg.wgpuPreviewDpr != null && cfg.wgpuPreviewDpr > 0) return cfg.wgpuPreviewDpr;
     if (cfg.dynamicDprEnabled === false) return cfg.dpr || 1;
     const baseDpr = cfg.baseDpr
         || (typeof window !== 'undefined' ? window.devicePixelRatio : 0)
         || 1;
     const minDpr = cfg.dprMin || 1;
-    const maxDpr = cfg.dprMax || 4;
+    const maxDpr = (cfg.wgpuDprMax != null) ? Math.min((cfg.dprMax || 4), cfg.wgpuDprMax) : (cfg.dprMax || 4);
     const step = cfg.dprStep || 0.25;
     let dpr = (Number.isFinite(scale) ? scale : 1) * baseDpr;
     dpr = Math.ceil(dpr / step) * step;
@@ -679,32 +681,49 @@ export function create_preview_stage(options = {}) {
 
     /** 立即提交一批 stroke（在链尾执行，不重复入链） */
     async function submit_now(items) {
-        // 累积本笔全部段 → 每次重建同一条完整 stroke（与提交后主表面同一份几何）
+        // 累积全量段（用于尾端/统计/调试保持一致）
         for (let i = 0; i < items.length; i++) previewItems.push(items[i]);
-        // PERF-PROBE(P1): stage:build_stroke（段表 → stroke；禁用态零开销——透传）
-        const strokes = probe_measure('stage:build_stroke', build_strokes, previewItems);
-        lastSubmit = { items: previewItems.slice(), stroke: strokes[0] || null, strokes };
         const opts = render_options(view || resolve_view());
         let ok;
         if (strokeKind === 'erase') {
-            // 文档语义：历史 + 当前预览笔画（单条完整笔画，尾部原地改写走驻留后缀重建）
+            // 橡皮擦主体：历史 + 当前预览橡皮擦，一次全量渲染
+            const strokes = probe_measure('stage:build_stroke', build_strokes, previewItems);
+            lastSubmit = { items: previewItems.slice(), stroke: strokes[0] || null, strokes };
             const list = baseHistory.concat(strokes);
             ok = await layer.render_document(list, {
                 ...opts,
                 scissor: historyPx || _full_rect(),
             });
+            if (!ok) {
+                deactivate('document 提交失败');
+                return false;
+            }
+            renderedPreviewStrokes = strokes;
+            stats.strokes += strokes.length;
+            return true;
         } else {
-            // draw：离屏表面只渲染当前预览笔画（历史像素留在主表面），
-            // render_document 在尾笔增长时清空并按完整几何重绘，避免批边界断层。
-            ok = await layer.render_document(strokes, opts);
+            // draw：增量追加（像 Canvas2D overlay 一样只画新增段），避免每次 flush 重建整笔。
+            // 离屏表面持久累积；render_strokes 会按笔画 bounds 自动做 scissor，只光栅脏区。
+            const deltaStrokes = probe_measure('stage:build_stroke', build_strokes, items);
+            lastSubmit = { items: previewItems.slice(), stroke: deltaStrokes[0] || null, strokes: deltaStrokes };
+            if (deltaStrokes.length === 0) return true;
+            ok = await layer.render_strokes(deltaStrokes, opts);
+            if (!ok) {
+                // 回退到全量文档渲染（兼容异常路径）
+                const full = build_strokes(previewItems);
+                ok = await layer.render_document(full, opts);
+                if (!ok) {
+                    deactivate('document 提交失败');
+                    return false;
+                }
+                renderedPreviewStrokes = full;
+                stats.strokes += full.length;
+                return true;
+            }
+            renderedPreviewStrokes = previewItems.length ? build_strokes(previewItems) : renderedPreviewStrokes;
+            stats.strokes += deltaStrokes.length;
+            return true;
         }
-        if (!ok) {
-            deactivate('document 提交失败');
-            return false;
-        }
-        renderedPreviewStrokes = strokes;
-        stats.strokes += strokes.length;
-        return true;
     }
 
     /**

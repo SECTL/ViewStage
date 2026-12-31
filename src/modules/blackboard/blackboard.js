@@ -397,6 +397,52 @@ class BlackboardManager {
         });
     }
 
+    _calc_bb_annotation_dpr(scale) {
+        const cfg = window.DRAW_CONFIG || {};
+        if (cfg.dynamicDprEnabled === false) return cfg.dpr || 1;
+        const baseDpr = cfg.baseDpr || window.devicePixelRatio || 1;
+        const minDpr = cfg.dprMin || 1;
+        const maxDpr = cfg.dprMax || 4;
+        const step = cfg.dprStep || 0.25;
+        let dpr = (Number.isFinite(scale) ? scale : 1) * baseDpr;
+        dpr = Math.ceil(dpr / step) * step;
+        return Math.max(minDpr, Math.min(maxDpr, dpr));
+    }
+
+    _cancel_bb_wgpu_dpr_settle() {
+        if (this._bbWgpuDprSettleTimerId) {
+            clearTimeout(this._bbWgpuDprSettleTimerId);
+            this._bbWgpuDprSettleTimerId = null;
+        }
+    }
+
+    _schedule_bb_wgpu_dpr_sync(scale, force = false) {
+        this._cancel_bb_wgpu_dpr_settle();
+        const run = () => {
+            this._bbWgpuDprSettleTimerId = null;
+            if (this.bb_state.is_zooming && !force) return;
+            const dpr = this._calc_bb_annotation_dpr(scale);
+            const w = this.bb_width || 0;
+            const h = this.bb_height || 0;
+            const surface = this._get_render_backend().stats && this._get_render_backend().stats.surface;
+            const same = surface && surface.w === w && surface.h === h && surface.dpr === dpr;
+            if (same && !force) return;
+            this._bbLastWgpuDprSyncScale = scale;
+            this._get_render_backend().sync_view({
+                canvasX: this.bb_state.canvas_x,
+                canvasY: this.bb_state.canvas_y,
+                scale,
+                space: 'canvas',
+            });
+        };
+        if (force) { run(); return true; }
+        const prev = this._bbLastWgpuDprSyncScale || 0;
+        const cfg = window.DRAW_CONFIG || {};
+        const hysteresis = Math.max(0.15, (cfg.dprStep || 0.25) / Math.max(0.5, cfg.baseDpr || window.devicePixelRatio || 1));
+        this._bbWgpuDprSettleTimerId = setTimeout(run, (prev > 0 && Math.abs(scale - prev) < hysteresis) ? 300 : 300);
+        return true;
+    }
+
     /**
      * 缩放/平移收尾时同步批注层视图（DPR/尺寸变化才重绘，未变化零开销）。
      * Canvas2D 路径（开关关闭 / 已整体回退）为空路径。
@@ -408,12 +454,16 @@ class BlackboardManager {
      */
     _wgpu_sync_view() {
         if (!this._wgpu_bypasses_tiles()) return false;
-        return this._get_render_backend().sync_view({
+        const view = {
             canvasX: this.bb_state.canvas_x,
             canvasY: this.bb_state.canvas_y,
             scale: this.bb_state.scale,
             space: 'canvas',
-        });
+        };
+        if (this.bb_state.is_zooming) {
+            return this._schedule_bb_wgpu_dpr_sync(view.scale, false);
+        }
+        return this._schedule_bb_wgpu_dpr_sync(view.scale, true);
     }
 
     /**

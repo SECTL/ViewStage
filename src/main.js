@@ -151,17 +151,75 @@ function main_wgpu_fallback_to_canvas2d(reason) {
 async function main_wgpu_render_all(bounds) {
     const backend = main_get_render_backend();
     await backend.init();
+    const vr = typeof main_fetch_visible_rect === 'function' ? main_fetch_visible_rect() : null;
     return backend.render_strokes(state.strokeHistory, {
         canvasX: state.canvasX,
         canvasY: state.canvasY,
         scale: state.scale,
         bounds,
+        visibleRect: vr ? { x: vr.x, y: vr.y, width: vr.width, height: vr.height, padding: 0 } : undefined,
         // 视图约定：'canvas' = 画布坐标系（平移/缩放已由 canvasWrapper 的 CSS
         // transform 承担，着色器 offset/scale 必须恒等，见 wgpu-integration.js）
         space: 'canvas',
         // 不传 dpr：由 WebGPU 接入层按 calc_annotation_dpr(scale) 动态推导，
         // 与瓦片路径 update_visible_tile_dpr 同语义，并保证 sync_view 判定一致
     });
+}
+
+let _wgpuDprSettleTimerId = null;
+let _lastWgpuDprSyncScale = 0;
+const _WGPU_DPR_SETTLE_MS = 300;
+
+function _calc_main_annotation_dpr(scale) {
+    if (DRAW_CONFIG.dynamicDprEnabled === false) return DRAW_CONFIG.dpr || 1;
+    const baseDpr = DRAW_CONFIG.baseDpr || window.devicePixelRatio || 1;
+    const minDpr = DRAW_CONFIG.dprMin || 1;
+    const maxDpr = (DRAW_CONFIG.wgpuDprMax != null) ? Math.min((DRAW_CONFIG.dprMax || 4), DRAW_CONFIG.wgpuDprMax) : (DRAW_CONFIG.dprMax || 4);
+    const step = DRAW_CONFIG.dprStep || 0.25;
+    let dpr = (Number.isFinite(scale) ? scale : 1) * baseDpr;
+    dpr = Math.ceil(dpr / step) * step;
+    return Math.max(minDpr, Math.min(maxDpr, dpr));
+}
+
+function _cancel_wgpu_dpr_settle() {
+    if (_wgpuDprSettleTimerId !== null) {
+        clearTimeout(_wgpuDprSettleTimerId);
+        _wgpuDprSettleTimerId = null;
+    }
+}
+
+function _schedule_wgpu_dpr_sync(scale, force = false) {
+    _cancel_wgpu_dpr_settle();
+    const run = () => {
+        _wgpuDprSettleTimerId = null;
+        if (state.isZooming && !force) return;
+        const dpr = _calc_main_annotation_dpr(scale);
+        const w = Math.max(1, Number(DRAW_CONFIG.canvasW) || 1);
+        const h = Math.max(1, Number(DRAW_CONFIG.canvasH) || 1);
+        const surface = main_get_render_backend().stats && main_get_render_backend().stats.surface;
+        const same = surface && surface.w === w && surface.h === h && surface.dpr === dpr;
+        if (same && !force) return;
+        _lastWgpuDprSyncScale = scale;
+        const vr = typeof main_fetch_visible_rect === 'function' ? main_fetch_visible_rect() : null;
+        main_get_render_backend().sync_view({
+            canvasX: state.canvasX,
+            canvasY: state.canvasY,
+            scale: scale,
+            visibleRect: vr ? { x: vr.x, y: vr.y, width: vr.width, height: vr.height, padding: 0 } : undefined,
+            space: 'canvas',
+        });
+    };
+
+    if (force) {
+        run();
+        return true;
+    }
+
+    const prevScale = _lastWgpuDprSyncScale || 0;
+    const hysteresis = Math.max(0.15, (DRAW_CONFIG.dprStep || 0.25) / Math.max(0.5, DRAW_CONFIG.baseDpr || window.devicePixelRatio || 1));
+    _wgpuDprSettleTimerId = setTimeout(run, _WGPU_DPR_SETTLE_MS);
+    if (prevScale > 0 && Math.abs(scale - prevScale) < hysteresis) return true;
+    return true;
 }
 
 /**
@@ -178,12 +236,17 @@ async function main_wgpu_render_all(bounds) {
  */
 function main_wgpu_sync_view() {
     if (!main_wgpu_bypasses_tiles()) return false;
-    return main_get_render_backend().sync_view({
+    const view = {
         canvasX: state.canvasX,
         canvasY: state.canvasY,
         scale: state.scale,
         space: 'canvas',
-    });
+    };
+    if (state.isZooming) {
+        _schedule_wgpu_dpr_sync(view.scale, false);
+        return true;
+    }
+    return _schedule_wgpu_dpr_sync(view.scale, true);
 }
 
 // ===== 实时预览接管（Live preview → WGPU 表面，2026-12-14 overlay 迁移） =====
@@ -219,8 +282,8 @@ function main_wgpu_preview_takes_over() {
     const backend = main_get_render_backend();
     if (backend.destroyed) return false;
     if (backend.initialized) return backend.active_backend === 'webgpu';
-    // preferred_backend 是调度器暴露的只读 getter（render-backend/index.js），
-    // 不可当函数调用——真实模块形态与早期 mock（函数）不一致曾导致首笔落笔即崩溃
+    // preferred_backend 是单一事实源的只读 getter（render-backend/index.js），
+    // 不可直接赋值。基于实际模块动态判断（mock 下也可靠），做首笔初始化决策。
     return backend.preferred_backend === 'webgpu';
 }
 
@@ -3104,8 +3167,28 @@ async function main_submit_stroke() {
         await history_execute_command(cmd, false);
 
         if (state.currentStroke.type === 'erase') {
-            if (window.tileRenderer) {
-                // WebGPU 开启时 main_render_all_strokes 内部改为 GPU 全量渲染
+            // WebGPU 接管时走后端渲染（不依赖 tileRenderer 是否已初始化）
+            if (main_wgpu_bypasses_tiles() || (DRAW_CONFIG.annotationBackend === 'webgpu' && typeof navigator !== 'undefined' && !!navigator.gpu)) {
+                const backend = main_get_render_backend();
+                await backend.init();
+                const core = backend && backend.core;
+                let ok = false;
+                if (core && typeof core.add_stroke === 'function') {
+                    const vr = typeof main_fetch_visible_rect === 'function' ? main_fetch_visible_rect() : null;
+                    ok = await core.add_stroke(state.currentStroke, {
+                        canvasX: state.canvasX,
+                        canvasY: state.canvasY,
+                        scale: state.scale,
+                        visibleRect: vr ? { x: vr.x, y: vr.y, width: vr.width, height: vr.height, padding: 0 } : undefined,
+                        space: 'canvas',
+                    });
+                } else {
+                    ok = await main_wgpu_render_all(strokeBounds);
+                }
+                if (!ok && window.tileRenderer) {
+                    await main_render_all_strokes(strokeBounds);
+                }
+            } else if (window.tileRenderer) {
                 await main_render_all_strokes(strokeBounds);
             }
         } else {
@@ -3116,8 +3199,24 @@ async function main_submit_stroke() {
             const wantsWebgpu = DRAW_CONFIG.annotationBackend === 'webgpu'
                 && typeof navigator !== 'undefined' && !!navigator.gpu;
             if (wantsWebgpu || main_wgpu_bypasses_tiles()) {
-                // WebGPU 接管：新笔画同样走全量保序提交（draw/erase run 顺序）
-                if (!(await main_wgpu_render_all()) && window.tileRenderer) {
+                // WebGPU 接管：增量绘制（与 Canvas2D add_stroke 一致），仅追加新笔画到受影响瓦片
+                const backend = main_get_render_backend();
+                await backend.init();
+                const core = backend && backend.core;
+                let ok = false;
+                if (core && typeof core.add_stroke === 'function') {
+                    const vr = typeof main_fetch_visible_rect === 'function' ? main_fetch_visible_rect() : null;
+                    ok = await core.add_stroke(state.currentStroke, {
+                        canvasX: state.canvasX,
+                        canvasY: state.canvasY,
+                        scale: state.scale,
+                        visibleRect: vr ? { x: vr.x, y: vr.y, width: vr.width, height: vr.height, padding: 0 } : undefined,
+                        space: 'canvas',
+                    });
+                } else {
+                    ok = await main_wgpu_render_all(strokeBounds);
+                }
+                if (!ok && window.tileRenderer) {
                     await window.tileRenderer.add_stroke(state.currentStroke);
                 }
             } else if (window.tileRenderer) {
@@ -4626,6 +4725,7 @@ window.main_wgpu_init = main_wgpu_init;
 window.main_wgpu_prewarm = main_wgpu_prewarm;
 window.main_wgpu_render_all = main_wgpu_render_all;
 window.main_wgpu_bypasses_tiles = main_wgpu_bypasses_tiles;
+window.main_get_render_backend = main_get_render_backend;
 window.main_fetch_visible_rect = main_fetch_visible_rect;
 window.main_update_camera_video_style = main_update_camera_video_style;
 window.main_update_settings_controls_state = main_update_settings_controls_state;
