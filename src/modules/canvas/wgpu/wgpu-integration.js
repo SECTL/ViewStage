@@ -154,10 +154,20 @@ export function create_wgpu_integration(options = {}) {
     let lastStats = _zero_stats();
     let lastGoodScale = 1;
 
-    // shared GPU resources
-    let sharedDevice = null;
-    let sharedPipelines = null;
-    let sharedMaxTexDim = 0;
+    // shared GPU resources (can be injected to reuse device/pipelines across surfaces)
+    const getSharedGpuResources = typeof options.getSharedGpuResources === 'function' ? options.getSharedGpuResources : null;
+    let sharedDevice = options.sharedDevice || null;
+    let sharedPipelines = options.sharedPipelines || null;
+    let sharedMaxTexDim = Number(options.sharedMaxTexDim) || 0;
+    function _resolve_external_shared() {
+        if (sharedDevice) return;
+        const ext = getSharedGpuResources ? (getSharedGpuResources() || null) : null;
+        if (ext && ext.device) {
+            sharedDevice = ext.device;
+            sharedPipelines = sharedPipelines || ext.pipelines || null;
+            sharedMaxTexDim = sharedMaxTexDim || Number(ext.maxTexDim) || 0;
+        }
+    }
 
     // tile state
     const tileInfos = [];
@@ -293,6 +303,7 @@ export function create_wgpu_integration(options = {}) {
     }
 
     async function _ensure_tile_renderer(info, dpr) {
+        _resolve_external_shared();
         _ensure_tile_rects();
         _ensure_tile_canvas(info);
         if (!info.renderer) {
@@ -835,6 +846,14 @@ export function create_wgpu_integration(options = {}) {
         get canvas() { return tileInfos.find((t) => t.canvas)?.canvas || null; },
         get canvases() { return tileInfos.map((t) => t.canvas).filter(Boolean); },
         get backend() { return 'webgpu'; },
+        get_shared_gpu_resources() {
+            // return live resources (captured from first initialized tile) for reuse by other surfaces
+            return {
+                device: sharedDevice || null,
+                pipelines: sharedPipelines || null,
+                maxTexDim: sharedMaxTexDim || 0,
+            };
+        },
         get stats() {
             const readyTile = tileInfos.find((t) => t.ready) || tileInfos[0];
             const appliedW = readyTile?.ready ? _get_dims().w : 0;

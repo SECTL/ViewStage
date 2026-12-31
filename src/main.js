@@ -474,6 +474,20 @@ function main_get_preview_sink() {
                     // 笔迹/图片错位。常量见 wgpu-annotation-layer.js
                     space: 'canvas',
                     hooks: { onInactive: (reason) => renderPreviewSink?._deactivate(reason) },
+                    // Reuse tile-integration WebGPU device/pipelines to avoid a second WGPU stack (cold start + memory).
+                    getSharedGpuResources: () => {
+                        try {
+                            const backend = main_get_render_backend();
+                            const wgpu = backend && backend.backends && backend.backends.webgpu;
+                            const fn = (wgpu && typeof wgpu.get_shared_gpu_resources === 'function')
+                                ? wgpu.get_shared_gpu_resources.bind(wgpu)
+                                : (wgpu && wgpu.core && typeof wgpu.core.get_shared_gpu_resources === 'function'
+                                    ? wgpu.core.get_shared_gpu_resources.bind(wgpu.core)
+                                    : null);
+                            if (fn) return fn();
+                        } catch (_) { /* noop */ }
+                        return null;
+                    },
                 });
                 _previewStage = stage;
                 return stage;
@@ -489,6 +503,8 @@ function main_get_preview_sink() {
             // 会话状态机（begin/end 不交错、失败回放）在 preview-sink.js 内实现并单测。
             load_stage: _load_preview_stage,
         });
+        // Expose stage for cross-surface WebGPU device sharing (no behavior change).
+        renderPreviewSink.get_stage = () => _previewStage;
         // Prewarm the same stage instance the sink will use (no throw, deduped by caller).
         renderPreviewSink.prewarm = async () => {
             try {

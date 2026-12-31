@@ -55,8 +55,16 @@ export function resolve_annotation_backend(requested) {
  * @returns {Object} 批注层句柄
  */
 export function create_annotation_layer(options = {}) {
-    const { canvas = null, rendererOptions = {}, penManager = null } = options;
+    const { canvas = null, penManager = null } = options;
     const requested = resolve_annotation_backend(options.backend);
+    const rendererOptions = { ...(options.rendererOptions || {}) };
+    // Allow sharing device/pipelines with another WGPU surface (e.g. tile integration <-> preview stage).
+    const sharedGpu = options.sharedGpu || null;
+    if (sharedGpu) {
+        if (sharedGpu.device && !rendererOptions.sharedDevice) rendererOptions.sharedDevice = sharedGpu.device;
+        if (sharedGpu.pipelines && !rendererOptions.sharedPipelines) rendererOptions.sharedPipelines = sharedGpu.pipelines;
+        if (sharedGpu.maxTexDim && !rendererOptions.sharedMaxTexDim) rendererOptions.sharedMaxTexDim = sharedGpu.maxTexDim;
+    }
 
     let active = 'canvas2d';
     let core = null;
@@ -134,6 +142,14 @@ export function create_annotation_layer(options = {}) {
         get ready() { return destroyed ? false : (active === 'webgpu' ? core.ready : true); },
         get core_renderer() { return core; },
         get destroyed() { return destroyed; },
+        get_shared_gpu_resources() {
+            if (!core) return { device: null, pipelines: null, maxTexDim: 0 };
+            return {
+                device: typeof core._device === 'function' ? core._device() : null,
+                pipelines: typeof core._pipelines === 'function' ? core._pipelines() : null,
+                maxTexDim: typeof core._max_tex_dim === 'function' ? (core._max_tex_dim() || 0) : 0,
+            };
+        },
 
         /** 等待 WebGPU 核心就绪（canvas2d 恒 true）；初始化失败则已回退 */
         async when_ready() {
@@ -381,6 +397,9 @@ export function create_preview_stage(options = {}) {
         space = VIEW_SPACE_SCREEN,
     } = options;
     const canvasSpace = space === VIEW_SPACE_CANVAS;
+    const getSharedGpuResources = typeof options.getSharedGpuResources === 'function'
+        ? options.getSharedGpuResources
+        : null;
 
     let canvas = null;      // 预览画布（整条会话复用；核心跨笔复用）
     let layer = null;       // 当前批注层（首次真正渲染时创建；跨笔复用核心）
@@ -488,7 +507,10 @@ export function create_preview_stage(options = {}) {
             try { layer.destroy(); } catch { /* 设备可能已失效 */ }
             layer = null;
         }
-        layer = create_annotation_layer({ canvas, backend });
+        const sharedGpu = getSharedGpuResources ? (getSharedGpuResources() || undefined) : (options.sharedGpu || undefined);
+        // Only pass when it actually has a device (avoid locking in an empty stub).
+        const effectiveShared = (sharedGpu && sharedGpu.device) ? sharedGpu : undefined;
+        layer = create_annotation_layer({ canvas, backend, sharedGpu: effectiveShared });
         return layer;
     }
 
@@ -1056,6 +1078,11 @@ export function create_preview_stage(options = {}) {
         backend: 'preview-stage',
         /** 无副作用探测（不创建资源） */
         get available() { return is_available(); },
+        /** Expose WebGPU device/pipelines for reuse by other surfaces (tile integration / preview). */
+        get_shared_gpu_resources() {
+            if (layer && typeof layer.get_shared_gpu_resources === 'function') return layer.get_shared_gpu_resources();
+            return { device: null, pipelines: null, maxTexDim: 0 };
+        },
         /** 本笔预览会话是否进行中（begin 置真、end 置假；表面可能尚未建立） */
         get active() { return activeFlag && !destroyed; },
         /** 是否已 sticky 不可用（本会话不再尝试） */
