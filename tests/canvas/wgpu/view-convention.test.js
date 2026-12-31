@@ -446,13 +446,11 @@ describe('view 約定 — 預覽 stage（create_preview_stage）', () => {
         const previewCanvas = stage.canvas;
 
         assert.notEqual(previewCanvas, mainCanvas, '預覽與主畫布分離');
-        // Envelope-sized offscreen: surface is sized to stroke envelope (not full canvas) to save GPU memory/bandwidth.
-        assert.equal(stage.stats.surface.dpr, 3);
-        assert.ok(stage.stats.surface.w > 0 && stage.stats.surface.w <= 200);
-        assert.ok(stage.stats.surface.h > 0 && stage.stats.surface.h <= 100);
+        // 離屏表面（無視口約束）= 主畫布邏輯尺寸 × 同一 DPR，與主畫布同源同公式
+        assert.deepEqual(stage.stats.surface, { w: 200, h: 100, dpr: 3 });
         assert.ok(mainCanvas.width > 0);
         assert.equal(previewCanvas.width, Math.round(parseFloat(previewCanvas.style.width) * 3),
-            '預覽畫布像素 = 包絡 CSS × 同一 DPR');
+            '預覽畫布像素 = 子矩形 CSS × 同一 DPR');
         assert.equal(previewCanvas.height, Math.round(parseFloat(previewCanvas.style.height) * 3));
         assert.ok(parseFloat(previewCanvas.style.width) < 200, '呈現只覆蓋筆畫包絡（無全屏白框）');
     });;;

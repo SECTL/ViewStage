@@ -895,10 +895,10 @@ describe('preview stage 接線採样（P1/P8，fake GPU）', () => {
         probe_set_enabled(true);
         probe_reset();
         assert.equal(await stage.begin([drawStroke()]), true);
-        assert.equal(await stage.submit_segments([segItem(40, 'draw')]), true);     // 铺史 + 首段
-        assert.equal(await stage.submit_segments([segItem(2000, 'draw')]), true);   // 远跳 → 超出历史矩形 → 重放
-        assert.equal(await stage.submit_segments([segItem(2000, 'draw')]), true);   // 落在新历史矩形内 → 零重放
-        assert.equal(await stage.end([segItem(2000, 'draw')]), true);
+        assert.equal(await stage.submit_segments([segItem(40)]), true);     // 铺史 + 首段
+        assert.equal(await stage.submit_segments([segItem(2000)]), true);   // 远跳 → 超出历史矩形 → 重放
+        assert.equal(await stage.submit_segments([segItem(2050)]), true);   // 落在新历史矩形内 → 零重放
+        assert.equal(await stage.end([segItem(2060)]), true);
         probe_frame_end();
         const snap = probe_snapshot();
         assert.ok('stage:replay' in snap.summary.phases, '缺少 phase: stage:replay');
