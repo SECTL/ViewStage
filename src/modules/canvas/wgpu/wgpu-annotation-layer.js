@@ -239,7 +239,7 @@ export function create_annotation_layer(options = {}) {
  * @returns {number}
  */
 function calc_preview_dpr(scale, cfg = {}) {
-    // 预览层跟随缩放 DPR（不受缩放导致的模糊影响）；性能靠增量提交+脏区 scissor+包络表面保证。
+    // Preview DPR: prefer explicit preview DPR; otherwise follow annotation DPR policy.
     if (cfg.wgpuPreviewDpr != null && cfg.wgpuPreviewDpr > 0) return cfg.wgpuPreviewDpr;
     if (cfg.dynamicDprEnabled === false) return cfg.dpr || 1;
     const baseDpr = cfg.baseDpr
@@ -251,6 +251,35 @@ function calc_preview_dpr(scale, cfg = {}) {
     let dpr = (Number.isFinite(scale) ? scale : 1) * baseDpr;
     dpr = Math.ceil(dpr / step) * step;
     return Math.max(minDpr, Math.min(maxDpr, dpr));
+}
+
+/**
+ * Cap DPR so the offscreen surface stays within a pixel budget.
+ * Preserves aspect/coords (only lowers resolution) and never goes below 0.25.
+ * @param {number} w logical width
+ * @param {number} h logical height
+ * @param {number} dpr
+ * @param {number} [maxPixels]
+ * @returns {number}
+ */
+function cap_dpr_for_budget(w, h, dpr, maxPixels = PREVIEW_MAX_SURFACE_PIXELS) {
+    const ww = Math.max(1, Number(w) || 1);
+    const hh = Math.max(1, Number(h) || 1);
+    let out = (Number.isFinite(dpr) && dpr > 0) ? dpr : 1;
+    const limit = (Number.isFinite(maxPixels) && maxPixels > 0) ? maxPixels : PREVIEW_MAX_SURFACE_PIXELS;
+    const pixels = () => Math.ceil(ww * out) * Math.ceil(hh * out);
+    if (pixels() <= limit) return out;
+    // Scale DPR down to fit budget; keep it positive.
+    const fit = Math.sqrt(limit / (ww * hh));
+    out = Math.min(out, fit);
+    // Guard against ceil() pushing us over budget.
+    while (out > 0.25 && pixels() > limit) out = Math.max(0.25, +(out - 0.25).toFixed(4));
+    if (pixels() > limit) {
+        // Final fallback: derive a DPR that definitely fits.
+        out = Math.max(0.25, Math.floor(fit * 1000) / 1000);
+        while (out > 0.25 && pixels() > limit) out = Math.max(0.25, +(out - 0.25).toFixed(4));
+    }
+    return Math.max(0.25, out);
 }
 
 /** 预览画布 className（样式由本模块内联设置，避免新增 CSS 规则影响现有样式表） */
@@ -295,6 +324,11 @@ const DRAW_GROWTH_QUANTUM = 128;
  */
 const ERASE_HISTORY_PAD_MIN = 512;
 const ERASE_HISTORY_PAD_RATIO = 0.5;
+/**
+ * Pixel budget for the preview offscreen surface (w*dpr * h*dpr).
+ * When exceeded, preview DPR is capped (coords/aspect preserved) to limit GPU memory/bandwidth.
+ */
+const PREVIEW_MAX_SURFACE_PIXELS = 8_000_000;
 
 
 /**
@@ -368,7 +402,8 @@ export function create_preview_stage(options = {}) {
     let baseHistory = [];        // begin 记录的历史笔画（committed 快照）
     let previewItems = [];       // 本笔已收到的全部增量段
     let renderedPreviewStrokes = []; // 最近一次成功渲染的预览 stroke 表
-    let historyPx = null;        // erase：历史已铺过的物理矩形（增长落在其内 → 零重放）
+    let historyPx = null;
+    let eraseMergeBuf = []; // reusable merge buffer to avoid per-submit allocations on erase path        // erase：历史已铺过的物理矩形（增长落在其内 → 零重放）
     const stats = { begins: 0, submits: 0, strokes: 0, segments: 0, failures: 0, submitsOk: 0, presentsShrunk: 0, replays: 0 };
 
     function _log(level, message, extra) {
@@ -393,7 +428,7 @@ export function create_preview_stage(options = {}) {
         const w = Math.max(1, Number(cfg.canvasW) || 1);
         const h = Math.max(1, Number(cfg.canvasH) || 1);
         const scale = Number.isFinite(st.scale) ? st.scale : 1;
-        const dpr = calc_preview_dpr(scale, cfg);
+        const dpr = cap_dpr_for_budget(w, h, calc_preview_dpr(scale, cfg), cfg.wgpuPreviewMaxPixels);
         return {
             w, h, dpr,
             scale: canvasSpace ? 1 : scale,
@@ -689,7 +724,11 @@ export function create_preview_stage(options = {}) {
             // 橡皮擦主体：历史 + 当前预览橡皮擦，一次全量渲染
             const strokes = probe_measure('stage:build_stroke', build_strokes, previewItems);
             lastSubmit = { items: previewItems.slice(), stroke: strokes[0] || null, strokes };
-            const list = baseHistory.concat(strokes);
+            // Reuse merge buffer to avoid per-submit allocation (hot path for erase).
+            const list = eraseMergeBuf;
+            list.length = 0;
+            for (let i = 0; i < baseHistory.length; i++) list.push(baseHistory[i]);
+            for (let i = 0; i < strokes.length; i++) list.push(strokes[i]);
             ok = await layer.render_document(list, {
                 ...opts,
                 scissor: historyPx || _full_rect(),
@@ -707,7 +746,18 @@ export function create_preview_stage(options = {}) {
             const deltaStrokes = probe_measure('stage:build_stroke', build_strokes, items);
             lastSubmit = { items: previewItems.slice(), stroke: deltaStrokes[0] || null, strokes: deltaStrokes };
             if (deltaStrokes.length === 0) return true;
-            ok = await layer.render_strokes(deltaStrokes, opts);
+            // 提供紧凑脏区提示：renderer 仍可自行计算，但直接给出本批 bounds 可省去重复扫描。
+            // 仅在恒等变换下使用原始段坐标；screen-space 变换时交给 renderer 按 stroke bounds 计算。
+            const noTransform = (opts.scale == null || opts.scale === 1) && !opts.offsetX && !opts.offsetY;
+            const dirty = noTransform ? _segments_rect(items) : null;
+            const dpr = (view && view.dpr) || 1;
+            const scissor = dirty ? {
+                x: Math.floor(dirty.x * dpr),
+                y: Math.floor(dirty.y * dpr),
+                w: Math.max(1, Math.ceil((dirty.x2 - dirty.x) * dpr)),
+                h: Math.max(1, Math.ceil((dirty.y2 - dirty.y) * dpr)),
+            } : null;
+            ok = await layer.render_strokes(deltaStrokes, scissor ? { ...opts, scissor } : opts);
             if (!ok) {
                 // 回退到全量文档渲染（兼容异常路径）
                 const full = build_strokes(previewItems);
@@ -720,7 +770,8 @@ export function create_preview_stage(options = {}) {
                 stats.strokes += full.length;
                 return true;
             }
-            renderedPreviewStrokes = previewItems.length ? build_strokes(previewItems) : renderedPreviewStrokes;
+            // draw 分支不重建全量 preview stroke 数组：erase 重放才需要 renderedPreviewStrokes，
+            // 逐次 flush 重建会把 O(n^2) CPU 开销带进实时预览热路径。
             stats.strokes += deltaStrokes.length;
             return true;
         }
@@ -767,7 +818,12 @@ export function create_preview_stage(options = {}) {
         // forceFull：驻留表不变（历史 + 已渲染预览笔画仍在），只清空离屏并按新 scissor
         // 全区间重画。旧路径靠 render_strokes 的 diverged 标记触发整表重建，
         // 会把整份历史重新镶嵌/上传（800 笔实测 ~0.5s/次，是卡顿的大头）。
-        const ok = await layer.render_document(baseHistory.concat(renderedPreviewStrokes), {
+        // Reuse merge buffer to avoid per-replay allocation.
+        const replayList = eraseMergeBuf;
+        replayList.length = 0;
+        for (let i = 0; i < baseHistory.length; i++) replayList.push(baseHistory[i]);
+        for (let i = 0; i < renderedPreviewStrokes.length; i++) replayList.push(renderedPreviewStrokes[i]);
+        const ok = await layer.render_document(replayList, {
             ...render_options(view),
             scissor,
             forceFull: true,
@@ -912,6 +968,7 @@ export function create_preview_stage(options = {}) {
                 baseHistory = [];
                 previewItems = [];
                 renderedPreviewStrokes = [];
+                eraseMergeBuf.length = 0;
                 historyPx = null;
                 return true;
             });
@@ -945,8 +1002,9 @@ export function create_preview_stage(options = {}) {
 
     /**
      * 预热：急切建立表面（画布入容器 + 创建批注层）并完成核心初始化
-     * （requestAdapter/requestDevice/管线编译），**不渲染、不呈现、不开始笔画
-     * 会话**（画布保持隐藏的初始态）。
+     * （requestAdapter/requestDevice/管线编译），再用一次隐藏的空文档渲染预热
+     * 真实预览渲染路径（configure/离屏/合成绑定等），**不呈现可见像素、不开始
+     * 笔画会话**（画布保持隐藏，渲染后 reset 清空表面）。
      * 目的：进入对照模式时把 GPU 冷启动成本从「第一笔」关键路径搬到进入对照的
      * 空档——窗格首笔实测 begin.wall 冷 600-1300ms vs 热 <50ms（见
      * wgpu-integration.prewarm 注释与 bench/4k-baseline.md），预览层与窗格调度器
@@ -965,12 +1023,28 @@ export function create_preview_stage(options = {}) {
             if (!layer) reset_layer();
             if (!layer) return false;
             const ok = await layer.when_ready();
-            if (ok && layer.active_backend === 'webgpu') return true;
-            // init 失败（layer 内部已回退 Canvas2D）：丢弃预热层，首笔按既有惰性
-            // 路径重建——预热不留下半初始化状态
-            try { layer.destroy(); } catch { /* 设备可能已失效 */ }
-            layer = null;
-            return false;
+            if (!ok || layer.active_backend !== 'webgpu') {
+                // init 失败（layer 内部已回退 Canvas2D）：丢弃预热层，首笔按既有惰性
+                // 路径重建——预热不留下半初始化状态
+                try { layer.destroy(); } catch { /* 设备可能已失效 */ }
+                layer = null;
+                return false;
+            }
+            // 预热真实渲染路径（表面配置/离屏/合成），但不产生可见像素：
+            // 画布仍 hidden，随后 reset() 清空离屏像素与表面状态，保留 device/管线/缓冲。
+            try {
+                // Warm up device/pipelines with a tiny surface to avoid allocating a full-canvas
+                // offscreen texture at high DPR during prewarm (real size is set on first stroke).
+                const v = resolve_view();
+                const warmDpr = Math.min(1, v.dpr);
+                layer.resize(1, 1, warmDpr);
+                await layer.render_document([], { ...render_options({ ...v, w: 1, h: 1, dpr: warmDpr }), scissor: { x: 0, y: 0, w: 1, h: 1 } });
+                if (layer && !layer.destroyed) layer.reset();
+            } catch {
+                // 预热渲染失败不 sticky：保留已初始化的 device/管线（若仍可用），首笔再走正常路径。
+                try { if (layer && !layer.destroyed) layer.reset(); } catch { /* ignore */ }
+            }
+            return layer.active_backend === 'webgpu' && layer.ready;
         } catch {
             try { if (layer) layer.destroy(); } catch { /* 设备可能已失效 */ }
             layer = null;
