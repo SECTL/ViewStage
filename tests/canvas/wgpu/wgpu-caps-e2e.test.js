@@ -278,7 +278,9 @@ describe('离屏累积 — 重绘保留既有笔迹', () => {
             await renderer.render_strokes(strokes, { scale: 1 });
             assert.equal(passes.length, 4, '两帧 × 双 pass');
             assert.equal(passes[2].loadOp, 'load', '第二帧累积 pass 必须 load（既有笔迹保留）');
-            assert.equal(passes[3].loadOp, 'clear', '合成 pass 仍为 clear');
+            // 优化：增量脏区渲染时 present 也使用 load + scissor，只重合成脏区（避免全屏 clear+composite）
+            assert.equal(passes[3].loadOp, 'load', '增量脏区帧：合成 pass 使用 load+scissor（非全屏 clear）');
+            assert.ok(passes[3].scissors.length >= 1, '增量脏区帧：合成 pass 应设置 scissor');
             assert.equal(fake.device.buffers.length, buffersAfterFirst, '同等规模几何不得重建 buffer');
             assert.equal(fake.device.textures.length, texturesAfterFirst, '不得重建离屏纹理');
             assert.equal(fake.log.filter(e => e[0] === 'destroyBuffer').length, 0, '无 buffer 销毁');
