@@ -319,7 +319,6 @@ document.addEventListener('DOMContentLoaded', async () => {
                 if (momentumToggle) {
                     momentumToggle.checked = momentumEnabled;
                 }
-                }
                 const palmEraserEnabled = settings.palmEraserEnabled !== undefined ? settings.palmEraserEnabled : (window.DRAW_CONFIG?.palmEraserEnabled ?? false);
                 const palmEraserToggle = document.getElementById('palmEraserToggle');
                 if (palmEraserToggle) {
