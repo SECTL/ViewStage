@@ -13,7 +13,6 @@ async function developer_options_init() {
     let savedDevMode = true;
     let savedFrameDelta = 60;
     let savedTailDuration = 30;
-    let savedEllipseStroke = false;
 
     if (invoke) {
         try {
@@ -35,7 +34,6 @@ async function developer_options_init() {
             savedTailDuration = window.DRAW_CONFIG?.penTailDuration
                 ?? s.penTailDuration
                 ?? 30;
-            savedEllipseStroke = s.ellipseStrokeEnabled === true;
         } catch (_) {
             savedWidthRatio = window.DRAW_CONFIG?.penMinWidthRatio ?? 0.4;
             savedMaxScale = window.DRAW_CONFIG?.maxScaleImage ?? 4;
@@ -45,7 +43,7 @@ async function developer_options_init() {
         savedMaxScale = window.DRAW_CONFIG?.maxScaleImage ?? 4;
     }
 
-    developer_options_show_main(savedWidthRatio, savedMaxScale, savedPerfMonitor, savedPerfInterval, savedDevMode, savedFrameDelta, savedTailDuration, savedEllipseStroke);
+    developer_options_show_main(savedWidthRatio, savedMaxScale, savedPerfMonitor, savedPerfInterval, savedDevMode, savedFrameDelta, savedTailDuration);
 }
 
 const PERF_INTERVAL_OPTIONS = [
@@ -86,7 +84,7 @@ function devClearSelectOpts(select) {
     }
 }
 
-function developer_options_show_main(currentWidthRatio, currentMaxScale, perfMonitorEnabled, perfMonitorInterval, devModeEnabled, currentFrameDelta, currentTailDuration, ellipseStrokeEnabled) {
+function developer_options_show_main(currentWidthRatio, currentMaxScale, perfMonitorEnabled, perfMonitorInterval, devModeEnabled, currentFrameDelta, currentTailDuration) {
     const invoke = window.__TAURI__?.core?.invoke;
     const page = document.getElementById('pageDevOptions');
     if (!page) return;
@@ -200,16 +198,6 @@ function developer_options_show_main(currentWidthRatio, currentMaxScale, perfMon
             <div style="display:flex;align-items:center;gap:6px;">
                 <input type="number" id="devTailDurationInput" class="dev-number-input" value="${currentTailDurationVal}" min="0" max="500" step="1">
                 <span style="font-size:12px;color:var(--color-muted, #888);">ms</span>
-            </div>
-        </div>
-        <div class="setting-item">
-            <span class="setting-label">${_tk('developer.ellipseStroke')}<span class="experimental-badge">${_tk('developer.experimental')}</span></span>
-            <div style="display:flex;flex-direction:column;align-items:flex-end;gap:4px;">
-                <label class="toggle-switch">
-                    <input type="checkbox" id="devEllipseStrokeToggle"${ellipseStrokeEnabled ? ' checked' : ''}>
-                    <span class="toggle-slider"></span>
-                </label>
-                <span class="setting-hint">${_tk('developer.restartRequired')}</span>
             </div>
         </div>
     `;
@@ -379,14 +367,4 @@ function developer_options_show_main(currentWidthRatio, currentMaxScale, perfMon
     })();
 
     // 椭圆笔迹渲染开关（需重启生效）
-    (function setup_ellipse_stroke_toggle() {
-        const toggle = document.getElementById('devEllipseStrokeToggle');
-        if (!toggle) return;
-        toggle.addEventListener('change', () => {
-            const enabled = toggle.checked;
-            if (invoke) {
-                invoke('settings_save_all', { settings: { ellipseStrokeEnabled: enabled, developerMode: true } });
-            }
-        });
-    })();
 }
