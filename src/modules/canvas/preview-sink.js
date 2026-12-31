@@ -4,7 +4,8 @@
  * 协议（batch-draw 调用方视角）：
  *   - begin()            一条笔画开始：确保 stage 就绪，并把当前历史记录进预览会话；
  *   - submit_segments(s) 一次 flush 的增量段：stage 就绪后直接转发，否则缓存补放；
- *   - end(tail)          一条笔画结束：末段收尾 + 复位预览表面；
+ *   - end(tail)          一条笔画结束：复位预览表面（tail 记入回放快照；预览
+ *                        stage 按整笔累积重建，几何已含终点收尾，不再追加）；
  *   - batching           K 段合并提交能力（batch-draw 据此攒批）；0 = 不合并；
  *   - unavailable        sticky 不可用（调用方据此卸载 sink、回退 Canvas2D overlay）。
  *
@@ -153,7 +154,7 @@ export function create_preview_sink(options = {}) {
     }
 
     /**
-     * 一条笔画结束：末段收尾 + 复位预览表面。
+     * 一条笔画结束：复位预览表面（tail 仅记入回放快照，stage 已含完整几何收尾）。
      * 等 in-flight begin（含补放）收口后再调用 stage.end；若期间已有新的一笔
      * begin 接管，则放弃收尾（新会话会重新 begin 表面）。
      * @param {Array<Object>} [tail]

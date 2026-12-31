@@ -3,8 +3,8 @@
  *
  * 覆盖 batch-draw.js 的 sink 合并提交路径（2026-12-15 优化）：
  *  - 能力协商：未声明 batching 的 sink 保持「一 flush 一提交」的原始节奏；
- *  - K 合并：提交节奏 = 攒够 K 段一次提交，items = [上一批末段（前导节点）, ...本批新段]；
- *  - 硬语义：顺序不乱、无丢段、无空洞、前导节点跨批 ribbon 连续；
+ *  - K 合并：提交节奏 = 攒够 K 段一次提交，items = 本批新增段（不补前导节点）；
+ *  - 硬语义：顺序不乱、无丢段、无重复节点（预览 stage 按整笔累积重建几何）；
  *  - handle_end 补齐残留未提交段（不丢段）；
  *  - 笔效宽度逐字不变（合并只改提交节奏，不改段表内容）；
  *  - 擦除去重有序（items 的 type 序列与命令序列逐字一致）；
@@ -119,18 +119,17 @@ function runStroke(sink, list, { fakeClockStep = 0 } = {}) {
     return { flushRet: ret, endRet, clock };
 }
 
-/** 从提交序列还原「净段表」：每批首项是前导节点（重复上一批末段），剔除 */
+/** 从提交序列还原净段表：每段只提交一次，直接按提交顺序拼接 */
 function netSegments(sink) {
     const out = [];
-    sink.submits.forEach((items, i) => {
-        const start = (i === 0) ? 0 : 1;   // 首批无前导节点
-        for (let j = start; j < items.length; j++) out.push(items[j]);
+    sink.submits.forEach((items) => {
+        for (let j = 0; j < items.length; j++) out.push(items[j]);
     });
     return out;
 }
 
-/** 本批净段数（= 段数 - 前导） */
-const newCount = (items, index) => items.length - (index === 0 ? 0 : 1);
+/** 本批净段数（无前导节点，即 items.length） */
+const newCount = (items) => items.length;
 
 const key = (c) => `${c.type}|${c.fromX},${c.fromY}|${c.toX},${c.toY}|${c.lineWidth}`;
 
@@ -148,7 +147,7 @@ describe('预览提交合并 — 能力协商', () => {
             raf.flush();
         }
         assert.equal(sink.submits.length, 4, '每个 flush 一次提交');
-        assert.equal(sink.submits[3].length, 2, '前导节点 + 本批新段');
+        assert.equal(sink.submits[3].length, 1, '只含本批新段（无前导节点）');
         m.batch_draw_handle_end();
     });
 
@@ -168,17 +167,16 @@ describe('预览提交合并 — 能力协商', () => {
 
 // ==================== B. K 合并行为 ====================
 
-describe('预览提交合并 — K 合并节奏与前导节点', () => {
-    test('K=3：每批 = 前导节点 + 3 个新段，提交次数 = ceil(N/3)', () => {
+describe('预览提交合并 — K 合并节奏与无重复段', () => {
+    test('K=3：每批 = 3 个新增段，提交次数 = ceil(N/3)', () => {
         const sink = makeSink(3);
         const list = [];
         for (let i = 0; i < 6; i++) list.push(seg(i * 10, 0, i * 10 + 10, 0));
         runStroke(sink, list);
         assert.equal(sink.submits.length, 2, '6 段 / 3 = 2 次提交');
-        assert.equal(sink.submits[0].length, 3, '首批无前导节点');
-        assert.equal(sink.submits[1].length, 4, '前导节点 + 3 新段');
-        assert.equal(key(sink.submits[1][0]), key(sink.submits[0][2]), '前导节点 = 上一批末段');
-        assert.equal(sink.submits[1][0], sink.submits[0][2], '前导节点即上一批末段对象（ribbon 连续）');
+        assert.equal(sink.submits[0].length, 3, '首批 3 个新段');
+        assert.equal(sink.submits[1].length, 3, '第二批 3 个新段（不补前导节点）');
+        assert.notEqual(sink.submits[1][0], sink.submits[0][2], '批间不重复提交上一批末段');
     });
 
     test('顺序不乱/无空洞/无丢段：净段表与命令表逐字一致', () => {
@@ -187,7 +185,7 @@ describe('预览提交合并 — K 合并节奏与前导节点', () => {
         for (let i = 0; i < 10; i++) list.push(seg(i * 10, i, i * 10 + 10, i + 1));
         runStroke(sink, list);
         const net = netSegments(sink);
-        assert.equal(net.length, list.length, '净段数 = 命令数（不丢段、前导不重复计数）');
+        assert.equal(net.length, list.length, '净段数 = 命令数（不丢段、无重复段）');
         for (let i = 0; i < list.length; i++) {
             assert.equal(key(net[i]), key(list[i]), `第 ${i} 段顺序/内容一致`);
             assert.equal(net[i].fromX, list[i].fromX);
@@ -196,16 +194,19 @@ describe('预览提交合并 — K 合并节奏与前导节点', () => {
         }
     });
 
-    test('前导节点跨批连续：任意相邻两批，后批首项 === 前批末项', () => {
+    test('批间无重复段：相邻批的首项不是前批末项，拼接结果与命令表逐段一致', () => {
         const sink = makeSink(3);
         const list = [];
         for (let i = 0; i < 12; i++) list.push(seg(i * 7, i % 5, i * 7 + 7, (i % 5) + 1));
         runStroke(sink, list);
-        assert.ok(sink.submits.length >= 3, '多批才有跨批连续性');
+        assert.ok(sink.submits.length >= 3, '多批才有跨批边界');
         for (let i = 1; i < sink.submits.length; i++) {
-            assert.equal(sink.submits[i][0], sink.submits[i - 1][sink.submits[i - 1].length - 1],
-                `第 ${i} 批首项 = 第 ${i - 1} 批末项`);
+            assert.notEqual(sink.submits[i][0], sink.submits[i - 1][sink.submits[i - 1].length - 1],
+                `第 ${i} 批首项不得是上一批末段（避免重复节点）`);
         }
+        const net = netSegments(sink);
+        assert.equal(net.length, list.length);
+        for (let i = 0; i < list.length; i++) assert.equal(key(net[i]), key(list[i]));
     });
 
     test('K=2：每批新段不超过 K（3 段 / K=2 → 2 次提交，每批 2 新段）', () => {
@@ -214,7 +215,7 @@ describe('预览提交合并 — K 合并节奏与前导节点', () => {
         runStroke(sink, list);
         assert.equal(sink.submits.length, 2);
         assert.equal(sink.submits[0].length, 2, '首批 = 2 新段');
-        assert.equal(sink.submits[1].length, 2, '前导 + 末批残留 1 段（handle_end 补齐）');
+        assert.equal(sink.submits[1].length, 1, '末批残留 1 段（handle_end 补齐，不补前导）');
         const net = netSegments(sink);
         assert.equal(net.length, 3);
         assert.equal(key(net[2]), key(list[2]));
@@ -246,7 +247,7 @@ describe('预览提交合并 — K 合并节奏与前导节点', () => {
         m.batch_draw_create_command('draw', 70, 0, 80, 0, '#ff0000', 6);
         raf.flush();
         assert.equal(sink.submits.length, 2, '攒满 K 再提交');
-        assert.equal(newCount(sink.submits[1], 1), 3, '第二批 K 个新段 + 前导');
+        assert.equal(newCount(sink.submits[1]), 3, '第二批 K 个新段');
     });
 });
 
@@ -262,8 +263,7 @@ describe('预览提交合并 — handle_end 补齐与预览延迟上限', () => 
         const net = netSegments(sink);
         assert.equal(net.length, 5, '残留段被 handle_end 补齐，一段不丢');
         for (let i = 0; i < list.length; i++) assert.equal(key(net[i]), key(list[i]));
-        assert.equal(sink.submits[sink.submits.length - 1][0], sink.submits[sink.submits.length - 2][sink.submits[sink.submits.length - 2].length - 1],
-            '补齐批也带前导节点（ribbon 连续）');
+        assert.equal(net.length, 5, '补齐批只含残留的新段（无前导重复）');
     });
 
     test('handle_end 补齐后再走末段收尾：tail 仍是 3 段（提交次序 = 增量 → tail → end）', async () => {
