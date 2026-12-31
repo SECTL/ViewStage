@@ -10,7 +10,8 @@
  * 故取 K=3，并把启动开关交给 sink 能力协商（见 set_preview_sink）。
  *
  * 语义不变式：合并只改「提交节奏」，不改段表内容 —— 笔效宽度逐字按原节奏算、
- * 每批仍以「上一批末段」为前导节点补入，跨批 ribbon 连续性与逐 flush 提交一致；
+ * 每批只交本批新增段（不再补前导节点：预览 stage 按整笔累积重建完整几何，
+ * 重复前导段会在整笔中产生重复节点并把批边界画成毛刺）；
  * 落笔收尾（handle_end）与运行期回退都把残留未提交段补齐，不丢段不乱序。
  */
 
@@ -101,8 +102,6 @@ class RealtimeBatchDrawManager {
         // ---- WebGPU 实时预览接管（sink 协议，见 set_preview_sink） ----
         // 未安装 sink 时全部绘制路径与改造前逐字一致（Canvas2D overlay 现状）。
         this._previewSink = null;
-        // 上一批已提交的末段：作为下一批的前导节点补入，保证增量 ribbon 跨批连续
-        this._lastSinkCommand = null;
         // ---- 预览提交合并（K 点/批）状态 ----
         this._sinkBatchLimit = 0;        // 合并上限 K；0 = 不合并（sink 未声明 batching 能力）
         this._sinkBatchGateMs = SINK_BATCH_GATE_MS;
@@ -229,7 +228,6 @@ class RealtimeBatchDrawManager {
         // 合并上限随 sink 重新协商（卸载 = 0）
         this._sinkBatchLimit = this._parse_sink_batching(this._previewSink);
         if (!this._previewSink) {
-            this._lastSinkCommand = null;
             this._sinkLastSubmitMs = 0;
             // 注意：此处不清 _sinkQueue —— 卸载瞬间可能还有未提交残留段，
             // 由 take_sink_pending() 或下一次 flush 的安全网接管（绝不丢段）
@@ -581,7 +579,7 @@ class RealtimeBatchDrawManager {
     }
 
     /**
-     * 提交合并缓冲中的一批增量段：[上一批末段（前导节点）, ...本批新段]。
+     * 提交合并缓冲中的一批新增段（每段只提交一次，不补前导节点）。
      *
      * 生命周期（对象池安全边界）：交出的 items 数组中，**段对象不由本类池化复用**
      * —— 预览桥 recorded 会把它们留到整笔结束（失败回放真值），预览 stage 的
@@ -597,19 +595,8 @@ class RealtimeBatchDrawManager {
         const q = this._sinkQueue;
         const n = q.length;
         if (n === 0) return false;
-        // ellipse 模式下不插入 leader：轮廓由本批段重建，重复边界段会扰乱 fuzzy/平滑
-        const leader = (!this.ellipseMode && this._lastSinkCommand) ? this._lastSinkCommand : null;
-        let items;
-        if (leader) {
-            items = new Array(n + 1);
-            items[0] = leader;
-            for (let i = 0; i < n; i++) items[i + 1] = q[i];
-            q.length = 0;                 // 交出的是副本：原数组复位复用
-        } else {
-            items = q;                    // 本笔首批（无前导节点）：直接交出，之后不再改写
-            this._sinkQueue = [];
-        }
-        this._lastSinkCommand = items[items.length - 1];
+        const items = q;
+        this._sinkQueue = [];
         this._sinkLastSubmitMs = performance.now();
         try {
             const p = sink.submit_segments(items);
@@ -867,9 +854,7 @@ class RealtimeBatchDrawManager {
         const sink = this._previewSink;
         const batchK = sink ? this._sinkBatchLimit : 0;
         const batched = batchK >= 2;
-        const sinkItems = (sink && !batched)
-            ? ((!this.ellipseMode && this._lastSinkCommand) ? [this._lastSinkCommand] : [])
-            : null;
+        const sinkItems = (sink && !batched) ? [] : null;
         const sinkQueue = (sink && batched) ? this._sinkQueue : null;
 
         if (!sink) this._sync_overlay_transform();
@@ -946,7 +931,7 @@ class RealtimeBatchDrawManager {
             }
 
             // sink 接管：收集本批增量段（含笔效宽度）。合并模式下先入缓冲队列，
-            // 前导节点（上一批已提交末段）到提交时才补入 —— 语义与逐 flush 提交一致
+            // 每段只交一次（预览 stage 负责整笔累积重建几何）。
             if (sinkItems || sinkQueue) {
                 const item = {
                     type: cmd.type,
@@ -957,7 +942,6 @@ class RealtimeBatchDrawManager {
                 };
                 if (sinkItems) {
                     sinkItems.push(item);
-                    this._lastSinkCommand = item;
                 } else {
                     sinkQueue.push(item);
                 }
@@ -1138,7 +1122,7 @@ class RealtimeBatchDrawManager {
             this.batch_draw_calc_adjust_fps(drawTime, count);
         }
 
-        // WebGPU 接管：把本批增量段（含前导节点）提交进预览表面。
+        // WebGPU 接管：把本批增量段提交进预览表面。
         // sink 内部串行化提交；失败时的回退由 sink 自行处理（卸载 + overlay 回放）。
         if (sink) {
             if (batched) {
@@ -1220,7 +1204,6 @@ class RealtimeBatchDrawManager {
         this._deferredOverlayDpr = null;
         // 笔画级预览接管状态一并复位（delete_all 的完整语义：回到无笔画的初始态）
         this._previewSink = null;
-        this._lastSinkCommand = null;
         // 合并提交状态复位：本笔已无 sink，残留段整笔作废（delete_all 语义）
         this._sinkQueue.length = 0;
         this._sinkBatchLimit = 0;
@@ -1278,7 +1261,6 @@ class RealtimeBatchDrawManager {
             });
         }
 
-        this._lastSinkCommand = null;
         if (this._previewSink) {
             // WGPU 接管：本笔预览改画 GPU 预览表面，overlay 保持隐藏（不外露旧像素）
             this.hide_overlay();
@@ -1317,7 +1299,8 @@ class RealtimeBatchDrawManager {
     }
 
     /**
-     * 末段收尾段表（WGPU 预览用）：与 overlay 尾笔同一起止点。
+     * 末段收尾段表（sink 协议 / 回退回放用）：与 overlay 尾笔同一起止点。
+     * 正常 WGPU 预览按整笔累积重建，几何层已含终点收尾，stage 会忽略该表。
      * 三段节点 [mid,mid]→[mid,to]→[to,to]：几何层首段线性到中点、末段二次
      * 到终点，合计覆盖 [lastMid, lastTo] 全程（单段 stroke 只到 midpoint 会留缺口）。
      * @returns {Array<Object>} 收尾段表（无末段时为空）
@@ -1363,7 +1346,7 @@ class RealtimeBatchDrawManager {
 
         const sink = this._previewSink;
         if (sink) {
-            // ==== WGPU 接管：末段收尾提交进 GPU 预览表面，随后销毁该表面 ====
+            // ==== WGPU 接管：结束预览会话并复位预览表面（tail 交 sink 记录） ====
             // 本笔自此只由主路径全量渲染；预览表面与主批注表面物理隔离，
             // 同一笔迹从不同时存在于两条管线 —— 提交不双绘（提交前也不双绘）。
             // 合并提交收尾：handle_flush 可能只攒了 <K 段，先把残留一次提交

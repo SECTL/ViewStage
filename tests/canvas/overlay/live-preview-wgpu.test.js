@@ -7,15 +7,17 @@
  *     - begin 懒化：只记录状态，零 GPU 工作，画布保持隐藏；
  *     - 首批提交才建表面：首帧即呈现子矩形（不再整屏 present）；
  *     - draw 跳过历史铺底；erase 按包络盒铺历史（scissor=子矩形）并在
- *       包络盒增长时整表重建；draw 增长只扩呈现矩形；
- *     - submit_segments：增量追加（draw/erase 分组与全量路径一致）、串行化、
- *       历史不被重绘（双绘防线）、预览不写历史、视图整笔固定；
- *     - end：末段收尾 + 预览表面复位；提交后主表面全量渲染不重不漏；
+ *       包络盒增长时整表重建；draw 增长按整笔累积重绘（与最终提交同几何）；
+ *     - submit_segments：增量段只累积、每帧按整笔全部段重建一条 stroke
+ *       （draw/erase 分组与全量路径一致）、串行化、历史不被重绘（双绘防线）、
+ *       预览不写历史、视图整笔固定；
+ *     - end：整笔几何已含终点收尾（不追加合成尾段）+ 预览表面复位；
+ *       提交后主表面全量渲染不重不漏；
  *     - 运行期失败 → sticky 不可用 + onInactive 回调（调用方回退 Canvas2D overlay）；
  *     - destroy 幂等。
  *  B. batch-draw sink 接管/回退：
  *     - 无 sink 时 overlay 行为逐字不变（既有测试守住，此处补关键不变量）；
- *     - 有 sink 时不碰 overlay/瓦片、增量提交（前导节点保证 ribbon 连续）；
+ *     - 有 sink 时不碰 overlay/瓦片、每段只提交一次（不补前导节点）；
  *     - init_start 隐藏/恢复 overlay；handle_end 走 sink 分支（末段收尾 + 卸载 + 不清 overlay）；
  *     - 原样回放（rawWidth 不做笔效重算）。
  *  C. 源码契约：main.js 接线（动态 import 工厂 / 两点安装 / 失败回退回放）与
@@ -267,15 +269,14 @@ describe('预览 stage — begin 懒化（只记录状态）与首批提交建�
         assert.equal(submitted[0].h, Math.round(parseFloat(stage.canvas.style.height) * 2));
     });
 
-    test('end 的末段作为首次渲染：建表面、子矩形呈现、提交一次', async () => {
+    test('end 传入 tail 不再追加提交：整笔累积几何已含终点收尾（与最终提交一致）', async () => {
         const stage = makeStage();
         await stage.begin([drawStroke()]);
         const submits = logCount(fake.log, 'submit');
         assert.equal(await stage.end([seg(0, 0, 10, 0)]), true);
-        assert.equal(logCount(fake.log, 'submit'), submits + 1);
-        assert.ok(stage.canvas, '末段建立了表面');
-        assert.ok(parseFloat(stage.canvas.style.width) < 200, '同样收缩为子矩形');
-        assert.equal(stage.canvas.style.visibility, 'hidden', '收尾后隐藏');
+        assert.equal(logCount(fake.log, 'submit'), submits, 'end 不追加合成尾段；无增量段时零 GPU 工作');
+        assert.equal(stage.active, false);
+        assert.equal(container.childCount, 0, '整笔未提交过增量 → 不建表面');
     });
 
     test('跨笔复位：第二笔首批的累积 pass 首帧 clear（不残留上一笔预览）', async () => {
@@ -324,7 +325,7 @@ describe('预览 stage — draw 跳过历史铺底 / erase 按包络盒铺底', 
         assert.ok(sw <= 200 * 2 && sh <= 100 * 2, '夹取到离屏表面范围');
     });
 
-    test('draw 包络盒增长：只扩展呈现矩形，不重建、不重绘历史', async () => {
+    test('draw 包络盒增长：整笔累积重绘（clear 全量），不再按批叠加导致边界错位', async () => {
         const stage = makeStage();
         await stage.begin([drawStroke()]);
         await stage.submit_segments([seg(0, 0, 10, 0)]);
@@ -332,9 +333,45 @@ describe('预览 stage — draw 跳过历史铺底 / erase 按包络盒铺底', 
         const drawsBefore = logCount(fake.log, 'drawIndexed');
         assert.equal(await stage.submit_segments([seg(10, 0, 150, 0)]), true);
         const passes = fake.log.filter((e) => e[0] === 'beginRenderPass');
-        assert.equal(passes.length, passesBefore + 2, '只有本段的累积 + 呈现（无重建）');
-        assert.deepEqual(passes.slice(-2).map((e) => e[1]), ['load', 'clear']);
-        assert.equal(logCount(fake.log, 'drawIndexed'), drawsBefore + 1, '历史不重绘');
+        assert.equal(passes.length, passesBefore + 2, '重建帧：累积（clear 重绘）+ 呈现');
+        assert.deepEqual(passes.slice(-2).map((e) => e[1]), ['clear', 'clear']);
+        assert.equal(logCount(fake.log, 'drawIndexed'), drawsBefore + 1,
+            '只画一条完整笔画（历史不重绘、无前导段叠加）');
+        const stroke = stage.last_submit.stroke;
+        assert.equal(stroke.points.length, 2, '第二次提交包含前批 + 新批全部段');
+        assert.deepEqual(stroke.points[0], { fromX: 0, fromY: 0, toX: 10, toY: 0 });
+        assert.deepEqual(stroke.points[1], { fromX: 10, fromY: 0, toX: 150, toY: 0 });
+        assert.equal(stroke.noTail, undefined, '不禁止几何层 tail：与提交后最终笔画同一几何');
+    });
+
+    test('多批 6 段累积为同一条完整 stroke：无前导重复、无批边界断点', async () => {
+        const stage = makeStage();
+        await stage.begin([drawStroke()]);
+        const batches = [
+            [seg(0, 0, 10, 0), seg(10, 0, 20, 5)],
+            [seg(20, 5, 30, 8), seg(30, 8, 40, 6)],
+            [seg(40, 6, 50, 2), seg(50, 2, 60, 0)],
+        ];
+        for (const batch of batches) {
+            const drawsBefore = logCount(fake.log, 'drawIndexed');
+            assert.equal(await stage.submit_segments(batch), true);
+            assert.equal(logCount(fake.log, 'drawIndexed'), drawsBefore + 1,
+                '每次提交只画一条完整 stroke（不按批切分/不叠前导段）');
+        }
+        assert.equal(stage.last_submit.strokes.length, 1, '连续同色 draw 合并为单条 stroke');
+        const stroke = stage.last_submit.stroke;
+        assert.equal(stroke.points.length, 6, '整笔包含全部 6 段');
+        assert.equal(stage.last_submit.items.length, 6, '段表无重复前导节点');
+        const expected = [
+            [0, 0, 10, 0], [10, 0, 20, 5], [20, 5, 30, 8],
+            [30, 8, 40, 6], [40, 6, 50, 2], [50, 2, 60, 0],
+        ];
+        for (let i = 0; i < expected.length; i++) {
+            assert.deepEqual(
+                [stroke.points[i].fromX, stroke.points[i].fromY, stroke.points[i].toX, stroke.points[i].toY],
+                expected[i], `第 ${i} 段顺序与坐标保持原样`);
+        }
+        assert.equal(stroke.noTail, undefined, '与最终提交同走几何 tail 路径');
     });
 
     // 增长/重放语义需要「历史矩形（512px 摊销余量）装不下新包络盒」的画布，
@@ -344,7 +381,7 @@ describe('预览 stage — draw 跳过历史铺底 / erase 按包络盒铺底', 
         return makeStage();
     };
 
-    test('erase 包络盒增长：一次整表复位 → 重建历史 + 已提交段（新 scissor 更大）', async () => {
+    test('erase 包络盒增长：一次整表复位 → 重建历史 + 完整擦除笔画（新 scissor 更大）', async () => {
         const stage = largeStage();
         await stage.begin([drawStroke()]);
         await stage.submit_segments([seg(0, 0, 10, 0, { type: 'erase', lineWidth: 24 })]);
@@ -352,15 +389,15 @@ describe('预览 stage — draw 跳过历史铺底 / erase 按包络盒铺底', 
         const drawsBefore = logCount(fake.log, 'drawIndexed');
         assert.equal(await stage.submit_segments([seg(10, 0, 900, 0, { type: 'erase', lineWidth: 24 })]), true);
         const scissors = fake.log.filter((e) => e[0] === 'setScissorRect');
-        assert.equal(scissors.length, scissorsBefore + 2, '重放 pass + 本段追加各一次 scissor');
+        assert.equal(scissors.length, scissorsBefore + 2, '重放 pass + 整笔累积重建各一次 scissor');
         assert.ok(scissors[scissors.length - 2][3] > scissors[0][3], '新历史矩形比旧盒宽');
-        // 重放帧：历史 1 次 + 已提交段 1 次；随后本段再 1 次
-        assert.equal(logCount(fake.log, 'drawIndexed'), drawsBefore + 3);
+        // 重放帧：历史 + 已渲染预览笔画（均按当前文档全量重绘）；随后本段整体重绘：历史 + 新完整笔画
+        assert.equal(logCount(fake.log, 'drawIndexed'), drawsBefore + 4);
         const pipelines = fake.log.filter((e) => e[0] === 'setPipeline').map((e) => e[1]);
-        assert.deepEqual(pipelines.slice(-5), [
+        assert.deepEqual(pipelines.slice(-6), [
             'wgpu-annotation-draw', 'wgpu-annotation-erase', 'wgpu-annotation-composite',
-            'wgpu-annotation-erase', 'wgpu-annotation-composite',
-        ], '重放 = 历史 + 已提交段同 pass，之后才是本段');
+            'wgpu-annotation-draw', 'wgpu-annotation-erase', 'wgpu-annotation-composite',
+        ], '重放 = 历史 + 预览笔画同 pass；随后提交帧整体重建历史 + 完整预览笔画');
     });
 
     test('erase 重放走 forceFull：驻留几何不重新镶嵌/上传（只传本段）', async () => {
@@ -403,8 +440,9 @@ describe('预览 stage — draw 跳过历史铺底 / erase 按包络盒铺底', 
         await stage.submit_segments([seg(900, 0, 950, 0, { type: 'erase', lineWidth: 24 })]);    // 落在摊销后的历史矩形内
         assert.equal(stage.stats.replays, replays, '零重放');
         assert.equal(fake.log.filter((e) => e[0] === 'setScissorRect').length, scissors + 1,
-            '只有本段追加的 scissor（无重放 pass）');
-        assert.equal(logCount(fake.log, 'drawIndexed'), draws + 1, '只画本段（历史不重绘）');
+            '只有重绘文档的 scissor（无额外重放 pass）');
+        assert.equal(logCount(fake.log, 'drawIndexed'), draws + 2,
+            '整份文档重绘：历史 + 完整擦除笔画（几何驻留，仅重画）');
     });
 
     test('呈现盒增长有界（回归）：连续越界不再复利膨胀到整幅画布', async () => {
@@ -471,7 +509,7 @@ describe('预览 stage — submit_segments（增量追加 / 不双绘）', () =>
         assert.deepEqual(pipelines.slice(-2), ['wgpu-annotation-erase', 'wgpu-annotation-composite']);
     });
 
-    test('连续提交串行化：第二段追加时累积 pass load（保留既有内容，不重绘、不覆盖）', async () => {
+    test('连续提交串行化：每帧按累积整笔重绘（clear），批边界不叠加不双绘', async () => {
         const stage = makeStage();
         await stage.begin([drawStroke()]);
         const p1 = stage.submit_segments([seg(0, 0, 10, 0)]);
@@ -481,9 +519,10 @@ describe('预览 stage — submit_segments（增量追加 / 不双绘）', () =>
         // 每帧两个 pass：偶数下标 = 离屏累积、奇数下标 = 合成（合成恒 clear 交换链）
         const passes = fake.log.filter((e) => e[0] === 'beginRenderPass');
         const accumulate = passes.filter((_, i) => i % 2 === 0).map((e) => e[1]);
-        // 帧1（首批，建立表面）clear、帧2（增量2）load
-        assert.deepEqual(accumulate, ['clear', 'load'], '既有内容跨提交保留（增量模型）');
-        assert.equal(logCount(fake.log, 'drawIndexed'), 2, '两次增量各画一次（无历史）');
+        // 尾笔原地改写走整表 rebuild：两帧都 clear 后按完整几何重绘
+        assert.deepEqual(accumulate, ['clear', 'clear'], '每帧整笔重绘（无批边界叠加）');
+        assert.equal(logCount(fake.log, 'drawIndexed'), 2, '两次提交各画一条完整笔画（无历史/前导叠加）');
+        assert.equal(stage.last_submit.stroke.points.length, 2, '第二次提交为累积整笔');
     });
 
     test('未激活（begin 前 / end 后）提交一律 false，不触达 GPU', async () => {
@@ -586,7 +625,7 @@ describe('预览 stage — 视图语义（DPR/缩放与主路径一致）', () =
 });
 
 describe('预览 stage — end / destroy（表面销毁 / 幂等）', () => {
-    test('end：先提交末段收尾（3 段节点覆盖 [lastMid, lastTo]），再复位预览表面（保留核心）', async () => {
+    test('end：整笔几何已含终点收尾，不追加末段提交；只复位预览表面（保留核心）', async () => {
         const stage = makeStage();
         await stage.begin([drawStroke()]);
         await stage.submit_segments([seg(0, 0, 10, 0)]);
@@ -596,9 +635,8 @@ describe('预览 stage — end / destroy（表面销毁 / 幂等）', () => {
         const tail = [seg(5, 0, 5, 0), seg(5, 0, 10, 0), seg(10, 0, 10, 0)];
         assert.equal(await stage.end(tail), true);
 
-        assert.equal(logCount(fake.log, 'submit'), submitsBefore + 1, '末段收尾应有一次提交');
-        const submit = stage.last_submit;
-        assert.deepEqual(submit.stroke.points.map((p) => [p.fromX, p.toX]), [[5, 5], [5, 10], [10, 10]]);
+        assert.equal(logCount(fake.log, 'submit'), submitsBefore, '不再追加合成尾段（否则末端多叠一段且与最终不一致）');
+        assert.equal(stage.last_submit.stroke.points.length, 1, '最近提交仍是完整预览笔画');
         assert.equal(stage.active, false, '预览表面随即复位');
         assert.equal(stage.canvas.style.visibility, 'hidden', '复位后隐藏（不残留预览像素）');
         assert.equal(logCount(fake.log, 'destroyDevice'), devicesBefore, '核心跨笔复用（不逐笔重建 device）');
@@ -731,7 +769,7 @@ describe('预览 stage — 运行期失败与 sticky 回退', () => {
         assert.equal(ok, false);
         assert.equal(stage.unavailable, true);
         assert.equal(inactive.length, 1);
-        assert.equal(inactive[0], 'render_strokes 返回失败');
+        assert.equal(inactive[0], 'document 提交失败');
         // 之后不再尝试
         const submits = logCount(fake.log, 'submit');
         assert.equal(await stage.submit_segments([seg(0, 0, 10, 0)]), false);
@@ -859,7 +897,7 @@ describe('batch-draw — sink 接管与回退', () => {
         assert.equal(sink.submits.length, 1, '首个增量段仍提交给 GPU 预览');
     });
 
-    test('增量语义：第二批 = 前导节点 + 新段（ribbon 跨批连续，不重绘全量）', () => {
+    test('增量语义：第二批只交新增段（不补前导节点，预览 stage 按整笔累积重建几何）', () => {
         const sink = makeSink();
         m.set_preview_sink(sink);
         m.batch_draw_init_start();
@@ -867,10 +905,9 @@ describe('batch-draw — sink 接管与回退', () => {
         draw([seg(10, 0, 20, 0)]);
         assert.equal(sink.submits.length, 2);
         const second = sink.submits[1];
-        assert.equal(second.length, 2, '前导节点（上一批末段）+ 本批新段');
-        assert.deepEqual([second[0].fromX, second[0].toX], [0, 10]);
-        assert.deepEqual([second[1].fromX, second[1].toX], [10, 20]);
-        assert.equal(second[1].lineWidth, 6);
+        assert.equal(second.length, 1, '只含本批新段（无前导重复）');
+        assert.deepEqual([second[0].fromX, second[0].toX], [10, 20]);
+        assert.equal(second[0].lineWidth, 6);
     });
 
     test('擦除段的 sink 提交：type=erase、宽度来自命令；瓦片 eraser 零调用', () => {
@@ -1073,7 +1110,7 @@ describe('源码契约 — main.js 接线与双绘防线', () => {
         const beginBody = layerSrc.slice(beginAt, submitAt);
         assert.ok(!/render_(document|strokes)/.test(beginBody), 'begin 只记录状态，不渲染');
         assert.ok(/reset_layer\(\);/.test(layerSrc));
-        assert.ok(/render_document\(pendingHistory, \{/.test(layerSrc), 'erase 按包络盒铺历史');
+        assert.ok(/render_document\(baseHistory, \{/.test(layerSrc), 'erase 按包络盒铺历史');
         assert.ok(/scissor: historyPx/.test(layerSrc), '铺底 scissor = 历史矩形（呈现盒 + 摊销余量）');
         assert.ok(/forceFull: true/.test(layerSrc), '增长重放用 forceFull（不重新镶嵌历史）');
         assert.ok(/_replay_erase\(historyPx\)/.test(layerSrc), '增长重放到摊销后的历史矩形');

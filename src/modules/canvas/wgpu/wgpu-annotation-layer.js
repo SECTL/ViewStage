@@ -360,11 +360,12 @@ export function create_preview_stage(options = {}) {
     // ---- 延迟建立的表面状态（begin 只记录，首段/末段才触达 GPU） ----
     let surfaceReady = false;    // 本笔是否已建立/使用过表面（复位标记）
     let strokeKind = null;       // 本笔类型（'draw' | 'erase'），由首段决定
-    // erase 的文档表 = begin 记录的历史 + 本笔已提交的段笔画（按序追加）。
-    // 走 render_document 而非 render_strokes：驻留快照始终与表一致，增长重放
-    // 只需 forceFull 的 GPU 重绘，不再重新镶嵌整份历史（旧路径因 diverged 整表重建）。
-    let pendingHistory = [];
-    let historyCount = 0;        // pendingHistory 中属于 begin 历史的前缀长度
+    // 本笔增量段累积表：预览每批都按「整笔全部段」重建同一条 stroke 再整表重绘，
+    // 保证实时几何与提交后的完整笔画完全一致（按批切分会让曲线起点/法线/宽度在
+    // 批边界错位，出现毛刺与台阶）。erase 的文档表 = begin 历史 + 当前预览笔画。
+    let baseHistory = [];        // begin 记录的历史笔画（committed 快照）
+    let previewItems = [];       // 本笔已收到的全部增量段
+    let renderedPreviewStrokes = []; // 最近一次成功渲染的预览 stroke 表
     let historyPx = null;        // erase：历史已铺过的物理矩形（增长落在其内 → 零重放）
     const stats = { begins: 0, submits: 0, strokes: 0, segments: 0, failures: 0, submitsOk: 0, presentsShrunk: 0, replays: 0 };
 
@@ -647,8 +648,8 @@ export function create_preview_stage(options = {}) {
             lineWidth: first.lineWidth,
             points: items.map((c) => ({ fromX: c.fromX, fromY: c.fromY, toX: c.toX, toY: c.toY })),
             storedWidths: items.map((c) => c.lineWidth),
-            // 预览分段已由 batch-draw 管理尾部；禁止几何层再自动追加 tessellator tail
-            noTail: true,
+            // 预览按整笔累积重建，几何层与提交后的完整笔画同一路径（含 tail 收尾），
+            // 不再按批切分后禁止 tail（否则批边界与终点都会与最终结果不一致）。
         };
         if (isErase) stroke.eraserSize = first.lineWidth;
         return stroke;
@@ -678,26 +679,30 @@ export function create_preview_stage(options = {}) {
 
     /** 立即提交一批 stroke（在链尾执行，不重复入链） */
     async function submit_now(items) {
+        // 累积本笔全部段 → 每次重建同一条完整 stroke（与提交后主表面同一份几何）
+        for (let i = 0; i < items.length; i++) previewItems.push(items[i]);
         // PERF-PROBE(P1): stage:build_stroke（段表 → stroke；禁用态零开销——透传）
-        const strokes = probe_measure('stage:build_stroke', build_strokes, items);
-        lastSubmit = { items: items.slice(), stroke: strokes[0] || null, strokes };
+        const strokes = probe_measure('stage:build_stroke', build_strokes, previewItems);
+        lastSubmit = { items: previewItems.slice(), stroke: strokes[0] || null, strokes };
         const opts = render_options(view || resolve_view());
         let ok;
         if (strokeKind === 'erase') {
-            // 文档语义追加：表 = 历史 + 已提交段 + 本段。驻留快照与表一致 →
-            // 纯追加只镶嵌/上传/绘制本段（不再走 render_strokes 的 diverged 整表重建）。
-            for (const stroke of strokes) pendingHistory.push(stroke);
-            ok = await layer.render_document(pendingHistory, {
+            // 文档语义：历史 + 当前预览笔画（单条完整笔画，尾部原地改写走驻留后缀重建）
+            const list = baseHistory.concat(strokes);
+            ok = await layer.render_document(list, {
                 ...opts,
                 scissor: historyPx || _full_rect(),
             });
         } else {
-            ok = await layer.render_strokes(strokes, opts);
+            // draw：离屏表面只渲染当前预览笔画（历史像素留在主表面），
+            // render_document 在尾笔增长时清空并按完整几何重绘，避免批边界断层。
+            ok = await layer.render_document(strokes, opts);
         }
         if (!ok) {
-            deactivate(strokeKind === 'erase' ? 'document 提交失败' : 'render_strokes 返回失败');
+            deactivate('document 提交失败');
             return false;
         }
+        renderedPreviewStrokes = strokes;
         stats.strokes += strokes.length;
         return true;
     }
@@ -715,14 +720,14 @@ export function create_preview_stage(options = {}) {
         surfaceReady = true;
         // PERF-PROBE(P1): stage:present_rect（禁用态零开销——透传）
         const px = probe_measure('stage:present_rect', _apply_present_rect);
-        if (strokeKind === 'erase' && historyCount > 0) {
+        if (strokeKind === 'erase' && baseHistory.length > 0) {
             // 历史一次铺进「呈现盒 + 摊销余量」：后续包络盒增长落在这个更大的
             // 历史矩形内时零重放（旧实现只铺紧凑盒，下一次 1px 增长就整表重建）。
             const base = px || _full_rect();
             const pad = Math.max(ERASE_HISTORY_PAD_MIN,
                 Math.round(Math.max(base.w, base.h) * ERASE_HISTORY_PAD_RATIO));
             historyPx = _pad_rect(base, pad);
-            const ok = await layer.render_document(pendingHistory, {
+            const ok = await layer.render_document(baseHistory, {
                 ...render_options(view),
                 // 历史只铺进历史矩形（物理像素、相对离屏表面）：盒外内容永远不会被呈现
                 scissor: historyPx,
@@ -739,11 +744,11 @@ export function create_preview_stage(options = {}) {
      * @param {{x,y,w,h}} scissor - 历史矩形（物理像素，通常比呈现盒大一圈以摊销重画）
      */
     async function _replay_erase(scissor) {
-        if (historyCount === 0) return;
-        // forceFull：驻留表不变（历史 + 已提交段仍在），只清空离屏并按新 scissor
+        if (baseHistory.length === 0) return;
+        // forceFull：驻留表不变（历史 + 已渲染预览笔画仍在），只清空离屏并按新 scissor
         // 全区间重画。旧路径靠 render_strokes 的 diverged 标记触发整表重建，
         // 会把整份历史重新镶嵌/上传（800 笔实测 ~0.5s/次，是卡顿的大头）。
-        const ok = await layer.render_document(pendingHistory, {
+        const ok = await layer.render_document(baseHistory.concat(renderedPreviewStrokes), {
             ...render_options(view),
             scissor,
             forceFull: true,
@@ -812,8 +817,9 @@ export function create_preview_stage(options = {}) {
             // PERF-PROBE(P1): stage:begin（状态记录本体；禁用态零开销——
             // probe_measure_async 透传，语义与原代码一致）
             return probe_measure_async('stage:begin', async () => {
-                pendingHistory = Array.isArray(strokes) ? strokes.slice() : [];
-                historyCount = pendingHistory.length;   // 前缀 = 已提交历史（其后为预览段）
+                baseHistory = Array.isArray(strokes) ? strokes.slice() : [];
+                previewItems = [];
+                renderedPreviewStrokes = [];
                 view = resolve_view();      // 视图整笔冻结（后续提交一律用它）
                 strokeRect = null;
                 strokeKind = null;
@@ -872,7 +878,9 @@ export function create_preview_stage(options = {}) {
             // 嵌套：末段收尾内部含 stage:submit，消费方按名取值勿跨层求和）
             return probe_measure_async('stage:end', async () => {
                 try {
-                    if (tailItems.length > 0) await _submit_batch(tailItems);
+                    // 整笔预览几何已与提交后的完整笔画一致（含终点收尾），
+                    // 旧「末段补 3 节点」只适用于按批切分模型，这里不再追加，
+                    // 否则会在已完整的笔画末端多叠一段、且与最终提交形状不同。
                 } catch (err) {
                     _log('warn', '[preview-stage] 末段收尾失败：', err);
                     if (!unavailable) deactivate(err && err.message ? err.message : String(err));
@@ -882,8 +890,9 @@ export function create_preview_stage(options = {}) {
                 // 保留核心与 device（下一笔 begin 复用；离屏内容由 reset 清空后再铺底），
                 // 只复位表面：预览像素不残留，且不逐笔重复编译管线。
                 try { if (layer) layer.reset(); } catch { /* 设备可能已失效 */ }
-                pendingHistory = [];
-                historyCount = 0;
+                baseHistory = [];
+                previewItems = [];
+                renderedPreviewStrokes = [];
                 historyPx = null;
                 return true;
             });
