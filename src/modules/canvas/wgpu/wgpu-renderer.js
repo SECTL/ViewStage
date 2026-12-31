@@ -122,11 +122,6 @@ const GPU_MAP_MODE_READ = (typeof GPUMapMode !== 'undefined' && GPUMapMode.READ)
 /** 读回支持的纹理格式（均可作 render attachment；bgra8unorm 常见于画布首选格式） */
 const READBACK_FORMATS = ['rgba8unorm', 'bgra8unorm'];
 
-/** scissor 是否覆盖整个当前 present 目标（此时对 composite pass 裁剪是安全的 no-op 优化） */
-function _scissor_covers_present(scissor, pw, ph) {
-    return !!(scissor && scissor.x === 0 && scissor.y === 0 && scissor.w === pw && scissor.h === ph);
-}
-
 /** 管线缓存：device →（format → 管线组）。同 device 同格式命中缓存，不同格式各建一套 */
 const PIPELINE_CACHE = new WeakMap();
 
@@ -302,7 +297,6 @@ function _create_unavailable(reason) {
         available: false,
         ready: false,
         reason,
-        prewarm: async () => false,
         render_strokes: async () => false,
         resize: () => {},
         destroy: () => {},
@@ -368,7 +362,6 @@ export function create_wgpu_renderer(canvas, options = {}) {
         compositeUniform: null,   // 合成 uv 窗口（vec4：offset.xy + scale.zw）
         compositeUvData: null,
         compositeUvWritten: null,
-        presentValid: false,
         destroyed: false,
         readyFlag: false,
         initPromise: null,
@@ -1136,11 +1129,8 @@ export function create_wgpu_renderer(canvas, options = {}) {
             // 量化格数；begin 不得引入 resize。
             if ((w0 !== pw || h0 !== ph) && probe_enabled()) probe_count('swapchain_resizes');
         }
-        const prevPresentW = state.presentW;
-        const prevPresentH = state.presentH;
         state.presentW = pw;
         state.presentH = ph;
-        if (prevPresentW !== pw || prevPresentH !== ph) state.presentValid = false;
         state.compositeUvWritten = null;   // 强制下一次呈现重写 uv uniform
         return next;
     }
@@ -1192,19 +1182,6 @@ export function create_wgpu_renderer(canvas, options = {}) {
      * 可用 'butt'/'bevel' 覆盖）+ { scale, offsetX/offsetY 或 offset:{x,y} }
      * @returns {Promise<boolean>} 是否成功（不可用 / 已销毁返回 false）
      */
-    /**
-     * 轻量预热：确保 init() 与管线/缓冲/离屏表面就绪，但不提交笔画渲染。
-     * @returns {Promise<boolean>} 可用且已就绪返回 true；已销毁/不可用/初始化失败返回 false
-     */
-    async function prewarm() {
-        if (state.destroyed) return false;
-        const ok = await init();
-        if (!ok) return false;
-        const [pw, ph] = surfacePixelSize();
-        if (pw > 0 && ph > 0) ensureOffscreenView();
-        return true;
-    }
-
     async function render_strokes(strokes, renderOptions = {}) {
         if (state.destroyed) return false;
         if (!(await init())) return false;
@@ -1266,19 +1243,18 @@ export function create_wgpu_renderer(canvas, options = {}) {
 
         // ---- pass 1：离屏累积（load 保留既有笔迹，新建纹理首帧 clear） ----
         const offscreenView = ensureOffscreenView();
-        const offscreenWasFresh = state.offscreenFresh;
         const accumulate = encoder.beginRenderPass(with_pass_timestamps({
             label: 'wgpu-annotation-accumulate',
             colorAttachments: [{
                 view: offscreenView,
-                loadOp: offscreenWasFresh ? 'clear' : 'load',
+                loadOp: state.offscreenFresh ? 'clear' : 'load',
                 storeOp: 'store',
                 clearValue: { r: 0, g: 0, b: 0, a: 0 },
             }],
         }, 'accumulate'));
         if (probe_enabled()) probe_count('render_passes');
         state.offscreenFresh = false;
-        state.offscreenStale = false;   // clear �������Ѷ��壨������գ�
+        state.offscreenStale = false;   // clear 后内容已定义（整幅清空）
         if (scissor) accumulate.setScissorRect(scissor.x, scissor.y, scissor.w, scissor.h);
 
         const frame = { drawCalls: 0, eraseCalls: 0, compositeCalls: 1, triangles: 0, vertices: 0 };
@@ -1309,25 +1285,16 @@ export function create_wgpu_renderer(canvas, options = {}) {
         // PERF-PROBE: accumulate phase = uniform 写入 + encoder + pass1 编码 + 上传
         if (probe_enabled()) probe_mark('composite');
 
-        // ---- pass 2������ �� �������ϳɣ���ֻ�����Ӿ��Σ� ----
+        // ---- pass 2：离屏 → 交换链合成（可只呈现子矩形） ----
         const currentTexture = state.context.getCurrentTexture();
-        // �Ƚ� bind ��д uv����֡ uniform �� ensureCompositeBind �������� render_document ͬ��ע�ͣ�
+        // 先建 bind 再写 uv（首帧 uniform 由 ensureCompositeBind 创建，见 render_document 同处注释）
         const compositeBind = ensureCompositeBind();
         writeCompositeUv();
-        // ��������� scissor �� offscreen �� load+scissor ���������ȵģ��� present ��Чʱ
-        // ������ load+scissor ֻ���ϳ�������򣬱������������ء�
-        // offscreenWasFresh ��ζ�� offscreen ������գ����� scissor ��Χ���͸����
-        // �� present ����ȫ������ʽ��դ����Ч������/�޾���ʱ����ȫ�����ϳɡ�
-        // present scissor �������͵� present ���棻���Ǹ���ȫ������������塣
-        const presentScissor = (scissor && !offscreenWasFresh && state.presentValid)
-            ? clamp_scissor(scissor, state.presentW, state.presentH)
-            : null;
-        const partialPresent = !!(presentScissor && !_scissor_covers_present(presentScissor, state.presentW, state.presentH));
         const present = encoder.beginRenderPass(with_pass_timestamps({
             label: 'wgpu-annotation-present',
             colorAttachments: [{
                 view: currentTexture.createView(),
-                loadOp: partialPresent ? 'load' : 'clear',
+                loadOp: 'clear',
                 storeOp: 'store',
                 clearValue: { r: 0, g: 0, b: 0, a: 0 },
             }],
@@ -1335,17 +1302,9 @@ export function create_wgpu_renderer(canvas, options = {}) {
         if (probe_enabled()) probe_count('render_passes');
         present.setPipeline(state.pipelines.composite);
         present.setBindGroup(0, compositeBind);
-        if (partialPresent) {
-            present.setScissorRect(presentScissor.x, presentScissor.y, presentScissor.w, presentScissor.h);
-        } else if (!partialPresent && _scissor_covers_present(scissor, state.presentW, state.presentH)) {
-            // ���� scissor �������� present Ŀ��ʱ�Ųü��ϳɣ�swapchain ��֡�� clear��
-            // ���� scissor ������������ۻ����ݶ���͸����ȫ����ʱ���岻�䵫�޶���դ��Χ��
-            present.setScissorRect(scissor.x, scissor.y, scissor.w, scissor.h);
-        }
         present.draw(3);
         if (probe_enabled()) probe_count('composite_draw_calls');
         present.end();
-        state.presentValid = true;
         // PERF-PROBE: composite phase = 合成 pass 编码；submit phase = queue.submit(+GPU 回收)
         if (probe_enabled()) probe_mark('submit');
 
@@ -1514,24 +1473,19 @@ export function create_wgpu_renderer(canvas, options = {}) {
         // 脏矩形，否则区域外内容丢失）。呈现子矩形（presentRect）把交换链本身
         // 缩小到脏区，因此这里仍是「整个交换链」的完整合成，只是面积更小。
         const currentTexture = state.context.getCurrentTexture();
-        // �Ƚ� bind����֡���ڴ˴��� compositeUniform������д uv����˳������֡
-        // uniform �в�����ʱ��Ĭ����д�룬�ϳɰ�ȫ�� uv ����������ѹ��С����������
+        // 先建 bind（首帧会在此创建 compositeUniform），再写 uv：旧顺序在首帧
+        // uniform 尚不存在时静默跳过写入，合成按全零 uv 采样（整屏压进小交换链）。
         const compositeBind = ensureCompositeBind();
         writeCompositeUv();
-        // �������£�!needsFull && scissor������ offscreen ���Ա� scissor ����������ͬ scissor��
-        // �� present ��Чʱ�ɲ��� load+scissor��ֻ���ϳ�������򣬱������������ء�
-        // needsFull ��ζ�� offscreen ��ȫ������򱻱���Ϊȫ����Ч���� present ����ȫ�����ϳɡ�
-        // �� scissor/��Ч present ʱ������ȫ�� clear + ȫ���ϳɡ�
-        // present scissor �������͵� present ���棻���Ǹ���ȫ������������塣
-        const presentScissor = (!needsFull && scissor && state.presentValid)
-            ? clamp_scissor(scissor, state.presentW, state.presentH)
-            : null;
-        const partialPresent = !!(presentScissor && !_scissor_covers_present(presentScissor, state.presentW, state.presentH));
+        // loadOp 'clear' 保留（不是正确性需要：合成三角形覆盖整个交换链且无混合）。
+        // clear 在 TBDR 上通常比 load 便宜（load 要把旧内容读进 tile 内存）；
+        // 本机 present-cost 实测（5120×2880 ≈ 3.36ms/pass）只覆盖 clear 变体，
+        // 无 A/B 数据证明 load 更快 → 不盲改。
         const present = encoder.beginRenderPass(with_pass_timestamps({
             label: 'wgpu-annotation-present',
             colorAttachments: [{
                 view: currentTexture.createView(),
-                loadOp: partialPresent ? 'load' : 'clear',
+                loadOp: 'clear',
                 storeOp: 'store',
                 clearValue: { r: 0, g: 0, b: 0, a: 0 },
             }],
@@ -1539,17 +1493,9 @@ export function create_wgpu_renderer(canvas, options = {}) {
         if (probe_enabled()) probe_count('render_passes');
         present.setPipeline(state.pipelines.composite);
         present.setBindGroup(0, compositeBind);
-        if (partialPresent) {
-            present.setScissorRect(presentScissor.x, presentScissor.y, presentScissor.w, presentScissor.h);
-        } else if (explicitScissor && _scissor_covers_present(scissor, state.presentW, state.presentH)) {
-            // ��ʽ scissor ���� present Ŀ��һ��ʱ�Ųü��ϳɣ�����ֻ�����˸�����
-            // �� presentRect/scissor һ��ʱ swapchain ����������Ч���ؿɶ�ʧ��
-            present.setScissorRect(scissor.x, scissor.y, scissor.w, scissor.h);
-        }
         present.draw(3);
         if (probe_enabled()) probe_count('composite_draw_calls');
         present.end();
-        state.presentValid = true;
         if (probe_enabled()) probe_mark('submit');
 
         probe_measure('encoder_finish', () => {
@@ -1762,9 +1708,7 @@ export function create_wgpu_renderer(canvas, options = {}) {
         });
         pass.end();
         state.device.queue.submit([encoder.finish()]);
-        // offscreen 已被清空：标记为 fresh 以便下一次渲染走 full-clear/全量重建语义，
-        // 避免在空 offscreen 上做增量 append 导致历史内容丢失。
-        state.offscreenFresh = true;
+        state.offscreenFresh = false;
         state.offscreenStale = false;
         if (probe_enabled()) {
             probe_count('encoder_creations');
@@ -1978,7 +1922,6 @@ export function create_wgpu_renderer(canvas, options = {}) {
         _pipelines() { return state.pipelines; },
         _max_tex_dim() { return state.maxTexDim; },
         init,
-        prewarm,
         render_strokes,
         render_document,
         reset_surface,
