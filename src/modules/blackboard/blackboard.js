@@ -45,6 +45,15 @@ class BlackboardManager {
         this._bb_preview_sink = null;
         this._bb_preview_sink_batching = 3;
 
+        // WGPU 预热（idle/去重/非阻塞）
+        this._bbWgpuPrewarmPromise = null;
+        this._bbWgpuPrewarmDone = false;
+
+        // _wgpu_render_all 合并：重叠调用排队一次，合并 bounds
+        this._wgpuRenderAllPromise = null;
+        this._wgpuRenderAllQueued = false;
+        this._wgpuRenderAllQueuedBounds = undefined;
+
         // 可选导出/readback 钩子（由宿主注入；无注入时保持原行为）
         this._readback_png = null;
         this._export_image = null;
@@ -367,6 +376,91 @@ class BlackboardManager {
         return true;
     }
 
+    _merge_wgpu_render_bounds(a, b) {
+        if (a === undefined || b === undefined) return undefined; // undefined = full render
+        if (!a) return b;
+        if (!b) return a;
+        return {
+            minX: Math.min(a.minX, b.minX),
+            minY: Math.min(a.minY, b.minY),
+            maxX: Math.max(a.maxX, b.maxX),
+            maxY: Math.max(a.maxY, b.maxY),
+        };
+    }
+
+    _bb_wgpu_can_prewarm() {
+        try {
+            if (typeof navigator === 'undefined' || !navigator.gpu) return false;
+            const cfg = window.DRAW_CONFIG || {};
+            if (cfg.annotationBackend !== 'webgpu') return false;
+            return true;
+        } catch {
+            return false;
+        }
+    }
+
+    _bb_wgpu_schedule_idle(task) {
+        try {
+            if (typeof requestIdleCallback === 'function') {
+                requestIdleCallback(() => { void task(); }, { timeout: 1000 });
+                return;
+            }
+        } catch { /* fall through */ }
+        setTimeout(() => { void task(); }, 0);
+    }
+
+    async _bb_wgpu_prewarm_now() {
+        let ok = false;
+        try {
+            const backend = this._get_render_backend();
+            if (backend && typeof backend.init === 'function') {
+                await backend.init();
+            }
+            if (backend && typeof backend.prewarm === 'function') {
+                ok = !!(await backend.prewarm()) || ok;
+            } else if (backend && backend.core && typeof backend.core.prewarm === 'function') {
+                ok = !!(await backend.core.prewarm()) || ok;
+            }
+        } catch (e) {
+            console.warn('[bb-wgpu-prewarm] backend prewarm failed:', e);
+        }
+        try {
+            const sink = this._get_bb_preview_sink();
+            if (sink && !sink.unavailable && typeof sink.prewarm === 'function') {
+                ok = !!(await sink.prewarm()) || ok;
+            }
+        } catch (e) {
+            console.warn('[bb-wgpu-prewarm] preview stage prewarm failed:', e);
+        }
+        return ok;
+    }
+
+    _bb_wgpu_prewarm() {
+        try {
+            if (this._bbWgpuPrewarmDone) return true;
+            if (this._bbWgpuPrewarmPromise) return true;
+            if (!this._bb_wgpu_can_prewarm()) return false;
+            const work = (async () => {
+                const ok = await this._bb_wgpu_prewarm_now();
+                this._bbWgpuPrewarmDone = !!ok || this._bbWgpuPrewarmDone;
+                return !!ok;
+            })().catch((e) => {
+                console.warn('[bb-wgpu-prewarm] unexpected failure:', e);
+                return false;
+            }).finally(() => {
+                this._bbWgpuPrewarmPromise = null;
+            });
+            this._bbWgpuPrewarmPromise = work;
+            this._bb_wgpu_schedule_idle(async () => {
+                try { await work; } catch { /* safe */ }
+            });
+            return true;
+        } catch (e) {
+            console.warn('[bb-wgpu-prewarm] schedule failed:', e);
+            return false;
+        }
+    }
+
     /**
      * 全量渲染入口（供 _render_all_strokes / 切页重建 / resize 调用）。
      * WebGPU 接管时由 GPU 画布全量绘制，跳过瓦片重建（避免双绘）；Canvas2D 时由
@@ -382,19 +476,50 @@ class BlackboardManager {
      * @returns {Promise<boolean>} true=已由调度器渲染；false=未渲染（调用方自行走 Canvas2D）
      */
     async _wgpu_render_all(bounds) {
-        const backend = this._get_render_backend();
-        await backend.init();
-        return backend.render_strokes(this._current_stroke_history(), {
-            canvasX: this.bb_state.canvas_x,
-            canvasY: this.bb_state.canvas_y,
-            scale: this.bb_state.scale,
-            bounds,
-            // 视图约定：'canvas' = 画布坐标系（平移/缩放已由 bb_wrapper 的 CSS
-            // transform 承担，着色器 offset/scale 必须恒等，见 wgpu-integration.js）
-            space: 'canvas',
-            // 不传 dpr：由 WebGPU 接入层按 calc_annotation_dpr(scale) 动态推导，
-            // 与瓦片路径 update_visible_tile_dpr 同语义，并保证 sync_view 判定一致
-        });
+        if (this._wgpuRenderAllPromise) {
+            this._wgpuRenderAllQueuedBounds = this._wgpuRenderAllQueued
+                ? this._merge_wgpu_render_bounds(this._wgpuRenderAllQueuedBounds, bounds)
+                : bounds;
+            this._wgpuRenderAllQueued = true;
+            return this._wgpuRenderAllPromise;
+        }
+
+        const run = async () => {
+            let nextBounds = bounds;
+            let lastOk = false;
+            try {
+                while (true) {
+                    this._wgpuRenderAllQueued = false;
+                    this._wgpuRenderAllQueuedBounds = undefined;
+                    const backend = this._get_render_backend();
+                    await backend.init();
+                    void this._bb_wgpu_prewarm();
+                    const vr = (typeof this._fetch_visible_rect === 'function') ? this._fetch_visible_rect() : null;
+                    lastOk = !!(await backend.render_strokes(this._current_stroke_history(), {
+                        canvasX: this.bb_state.canvas_x,
+                        canvasY: this.bb_state.canvas_y,
+                        scale: this.bb_state.scale,
+                        bounds: nextBounds,
+                        visibleRect: vr ? { x: vr.x, y: vr.y, width: vr.width, height: vr.height, padding: 0 } : undefined,
+                        // 视图约定：'canvas' = 画布坐标系（平移/缩放已由 bb_wrapper 的 CSS
+                        // transform 承担，着色器 offset/scale 必须恒等，见 wgpu-integration.js）
+                        space: 'canvas',
+                        // 不传 dpr：由 WebGPU 接入层按 calc_annotation_dpr(scale) 动态推导，
+                        // 与瓦片路径 update_visible_tile_dpr 同语义，并保证 sync_view 判定一致
+                    }));
+                    if (!this._wgpuRenderAllQueued) break;
+                    nextBounds = this._wgpuRenderAllQueuedBounds;
+                }
+            } finally {
+                this._wgpuRenderAllPromise = null;
+                this._wgpuRenderAllQueued = false;
+                this._wgpuRenderAllQueuedBounds = undefined;
+            }
+            return lastOk;
+        };
+
+        this._wgpuRenderAllPromise = run();
+        return this._wgpuRenderAllPromise;
     }
 
     _calc_bb_annotation_dpr(scale) {
@@ -426,12 +551,14 @@ class BlackboardManager {
             const h = this.bb_height || 0;
             const surface = this._get_render_backend().stats && this._get_render_backend().stats.surface;
             const same = surface && surface.w === w && surface.h === h && surface.dpr === dpr;
-            if (same && !force) return;
+            if (same) return;
             this._bbLastWgpuDprSyncScale = scale;
+            const vr = (typeof this._fetch_visible_rect === 'function') ? this._fetch_visible_rect() : null;
             this._get_render_backend().sync_view({
                 canvasX: this.bb_state.canvas_x,
                 canvasY: this.bb_state.canvas_y,
                 scale,
+                visibleRect: vr ? { x: vr.x, y: vr.y, width: vr.width, height: vr.height, padding: 0 } : undefined,
                 space: 'canvas',
             });
         };
@@ -516,6 +643,7 @@ class BlackboardManager {
         if (this._wgpu_preview_takes_over() && !sink.unavailable) {
             bdm.set_preview_sink(sink);
             sink.begin();
+            void this._bb_wgpu_prewarm();
         } else {
             bdm.set_preview_sink(null);
         }

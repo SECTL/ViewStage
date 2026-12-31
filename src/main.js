@@ -81,6 +81,10 @@ function main_get_render_backend() {
                 readbackPng: (rbOpts) => main_readback_annotation_png(rbOpts),
             }),
         });
+        // Early prewarm when webgpu backend is selected (deduped/non-blocking).
+        if (DRAW_CONFIG.annotationBackend === 'webgpu') {
+            void main_wgpu_prewarm();
+        }
     }
     return renderBackend;
 }
@@ -113,26 +117,111 @@ function main_wgpu_bypasses_tiles() {
  * @returns {Promise<boolean>} true=WebGPU 接管；false=Canvas2D（默认或整体回退）
  */
 async function main_wgpu_init() {
-    return main_get_render_backend().init();
+    const ok = await main_get_render_backend().init();
+    if (ok) {
+        // Background prewarm (deduped, non-blocking) so first stroke doesn't pay cold-start.
+        void main_wgpu_prewarm();
+    }
+    return ok;
+}
+
+let _wgpuPrewarmPromise = null;
+let _wgpuPrewarmDone = false;
+
+function _main_wgpu_can_prewarm() {
+    try {
+        if (typeof navigator === 'undefined' || !navigator.gpu) return false;
+        const cfg = (typeof DRAW_CONFIG !== 'undefined' && DRAW_CONFIG) ? DRAW_CONFIG : {};
+        if (cfg.annotationBackend !== 'webgpu') return false;
+        return true;
+    } catch {
+        return false;
+    }
+}
+
+function _main_wgpu_schedule_idle(task) {
+    try {
+        if (typeof requestIdleCallback === 'function') {
+            requestIdleCallback(() => { void task(); }, { timeout: 1000 });
+            return;
+        }
+    } catch { /* fall through */ }
+    setTimeout(() => { void task(); }, 0);
+}
+
+async function _main_wgpu_prewarm_now() {
+    let ok = false;
+
+    // 1) Prewarm integration/backend (device/pipelines).
+    try {
+        const backend = main_get_render_backend();
+        if (backend && typeof backend.init === 'function') {
+            await backend.init();
+        }
+        if (backend && typeof backend.prewarm === 'function') {
+            ok = !!(await backend.prewarm()) || ok;
+        } else if (backend && backend.core && typeof backend.core.prewarm === 'function') {
+            ok = !!(await backend.core.prewarm()) || ok;
+        }
+    } catch (e) {
+        console.warn('[wgpu-prewarm] backend prewarm failed:', e);
+    }
+
+    // 2) Prewarm preview stage (first-stroke preview pipelines/textures).
+    try {
+        const sink = main_get_preview_sink();
+        if (sink && !sink.unavailable && typeof sink.prewarm === 'function') {
+            ok = !!(await sink.prewarm()) || ok;
+        }
+    } catch (e) {
+        console.warn('[wgpu-prewarm] preview stage prewarm failed:', e);
+    }
+
+    return ok;
 }
 
 /**
- * 启动预热：WebGPU 已接管后急切创建 GPU 表面并完成设备初始化
- * （requestDevice/管线编译），首笔批注不再支付初始化开销。
- * 未接管 / 预热失败 → false（零副作用；首笔走正常惰性创建/回退路径）。
- * @returns {Promise<boolean>}
+ * 后台预热：WebGPU 选中/激活时，提前创建 GPU 设备/管线与预览 stage。
+ * - safe：不抛错
+ * - deduped：并发/重复调用不会重复执行
+ * - non-blocking：调度到 idle/background，立即返回（不阻塞 UI/启动流程）
+ * @returns {Promise<boolean>} 是否已调度/已完成（已完成时返回 true）
  */
 async function main_wgpu_prewarm() {
-    if (!main_wgpu_bypasses_tiles()) return false;
-    return main_get_render_backend().prewarm();
+    try {
+        if (_wgpuPrewarmDone) return true;
+        if (_wgpuPrewarmPromise) return true; // already scheduled/running
+        if (!_main_wgpu_can_prewarm()) return false;
+
+        const work = (async () => {
+            const ok = await _main_wgpu_prewarm_now();
+            _wgpuPrewarmDone = !!ok || _wgpuPrewarmDone;
+            return !!ok;
+        })().catch((e) => {
+            console.warn('[wgpu-prewarm] unexpected failure:', e);
+            return false;
+        }).finally(() => {
+            _wgpuPrewarmPromise = null;
+        });
+
+        _wgpuPrewarmPromise = work;
+        // Schedule actual work in background/idle; do not await it here.
+        _main_wgpu_schedule_idle(async () => {
+            try { await work; } catch { /* safe */ }
+        });
+
+        return true;
+    } catch (e) {
+        console.warn('[wgpu-prewarm] schedule failed:', e);
+        return false;
+    }
 }
 
 /**
  * 强制整体回退 Canvas2D（策略由调度器内部实现：销毁 WebGPU 表面、本会话不再重试）。
  * @param {string} [reason]
  * @returns {boolean} 是否首次进入回退态
- */
-function main_wgpu_fallback_to_canvas2d(reason) {
+ */function main_wgpu_fallback_to_canvas2d(reason) {
     return main_get_render_backend().fallback_to_canvas2d(reason);
 }
 
@@ -148,24 +237,83 @@ function main_wgpu_fallback_to_canvas2d(reason) {
  * @param {{minX:number,minY:number,maxX:number,maxY:number}} [bounds] - 局部脏矩形（透传瓦片管线）
  * @returns {Promise<boolean>} true=已由调度器渲染；false=未渲染（调用方自行走 Canvas2D）
  */
+let _wgpuRenderAllInFlight = null;
+let _wgpuRenderAllQueued = false;
+let _wgpuRenderAllQueuedBounds = undefined; // undefined = no queued request; null = full; object = bounds
+
+function _main_wgpu_merge_render_bounds(a, b) {
+    if (a === null || b === null) return null;
+    if (a == null) return b ?? null;
+    if (b == null) return a ?? null;
+    return {
+        minX: Math.min(Number(a.minX), Number(b.minX)),
+        minY: Math.min(Number(a.minY), Number(b.minY)),
+        maxX: Math.max(Number(a.maxX), Number(b.maxX)),
+        maxY: Math.max(Number(a.maxY), Number(b.maxY)),
+    };
+}
+
 async function main_wgpu_render_all(bounds) {
-    const backend = main_get_render_backend();
-    await backend.init();
-    const vr = typeof main_fetch_visible_rect === 'function' ? main_fetch_visible_rect() : null;
-    return backend.render_strokes(state.strokeHistory, {
-        canvasX: state.canvasX,
-        canvasY: state.canvasY,
-        scale: state.scale,
-        bounds,
-        visibleRect: vr ? { x: vr.x, y: vr.y, width: vr.width, height: vr.height, padding: 0 } : undefined,
+    if (_wgpuRenderAllInFlight) {
+        // Coalesce overlapping renders: merge bounds (null means full render).
+        const nextBounds = (bounds === undefined) ? null : (bounds ?? null);
+        if (_wgpuRenderAllQueued) {
+            _wgpuRenderAllQueuedBounds = _main_wgpu_merge_render_bounds(_wgpuRenderAllQueuedBounds, nextBounds);
+        } else {
+            _wgpuRenderAllQueued = true;
+            _wgpuRenderAllQueuedBounds = nextBounds;
+        }
+        try {
+            return await _wgpuRenderAllInFlight;
+        } catch {
+            return false;
+        }
+    }
+
+    const run = (async () => {
+        let currentBounds = bounds;
+        let lastResult = false;
+        try {
+            while (true) {
+                const backend = main_get_render_backend();
+                await backend.init();
+                const vr = typeof main_fetch_visible_rect === 'function' ? main_fetch_visible_rect() : null;
+                lastResult = await backend.render_strokes(state.strokeHistory, {
+                    canvasX: state.canvasX,
+                    canvasY: state.canvasY,
+                    scale: state.scale,
+                    bounds: currentBounds,
+                    visibleRect: vr ? { x: vr.x, y: vr.y, width: vr.width, height: vr.height, padding: 0 } : undefined,
         // 视图约定：'canvas' = 画布坐标系（平移/缩放已由 canvasWrapper 的 CSS
         // transform 承担，着色器 offset/scale 必须恒等，见 wgpu-integration.js）
         space: 'canvas',
         // 不传 dpr：由 WebGPU 接入层按 calc_annotation_dpr(scale) 动态推导，
         // 与瓦片路径 update_visible_tile_dpr 同语义，并保证 sync_view 判定一致
     });
-}
 
+                if (!_wgpuRenderAllQueued) break;
+                currentBounds = (_wgpuRenderAllQueuedBounds === null) ? undefined : _wgpuRenderAllQueuedBounds;
+                _wgpuRenderAllQueued = false;
+                _wgpuRenderAllQueuedBounds = undefined;
+            }
+        } catch (e) {
+            // Drop stale queued work on failure; next caller can trigger a fresh render.
+            _wgpuRenderAllQueued = false;
+            _wgpuRenderAllQueuedBounds = undefined;
+            throw e;
+        }
+        return !!lastResult;
+    })();
+
+    _wgpuRenderAllInFlight = run;
+    try {
+        return await run;
+    } finally {
+        if (_wgpuRenderAllInFlight === run) {
+            _wgpuRenderAllInFlight = null;
+        }
+    }
+}
 let _wgpuDprSettleTimerId = null;
 let _lastWgpuDprSyncScale = 0;
 const _WGPU_DPR_SETTLE_MS = 300;
@@ -188,6 +336,8 @@ function _cancel_wgpu_dpr_settle() {
     }
 }
 
+let _lastWgpuSyncViewKey = '';
+
 function _schedule_wgpu_dpr_sync(scale, force = false) {
     _cancel_wgpu_dpr_settle();
     const run = () => {
@@ -198,8 +348,11 @@ function _schedule_wgpu_dpr_sync(scale, force = false) {
         const h = Math.max(1, Number(DRAW_CONFIG.canvasH) || 1);
         const surface = main_get_render_backend().stats && main_get_render_backend().stats.surface;
         const same = surface && surface.w === w && surface.h === h && surface.dpr === dpr;
-        if (same && !force) return;
+        const viewKey = w + 'x' + h + '@' + dpr + ':' + scale + ':' + state.canvasX + ':' + state.canvasY;
+        // Avoid redundant sync/render when DPR/size and view are unchanged.
+        if (same && viewKey === _lastWgpuSyncViewKey) return;
         _lastWgpuDprSyncScale = scale;
+        _lastWgpuSyncViewKey = viewKey;
         const vr = typeof main_fetch_visible_rect === 'function' ? main_fetch_visible_rect() : null;
         main_get_render_backend().sync_view({
             canvasX: state.canvasX,
@@ -217,6 +370,14 @@ function _schedule_wgpu_dpr_sync(scale, force = false) {
 
     const prevScale = _lastWgpuDprSyncScale || 0;
     const hysteresis = Math.max(0.15, (DRAW_CONFIG.dprStep || 0.25) / Math.max(0.5, DRAW_CONFIG.baseDpr || window.devicePixelRatio || 1));
+    // If DPR/size and view are unchanged, skip scheduling redundant settle work.
+    const dpr = _calc_main_annotation_dpr(scale);
+    const w = Math.max(1, Number(DRAW_CONFIG.canvasW) || 1);
+    const h = Math.max(1, Number(DRAW_CONFIG.canvasH) || 1);
+    const surface = main_get_render_backend().stats && main_get_render_backend().stats.surface;
+    const same = surface && surface.w === w && surface.h === h && surface.dpr === dpr;
+    const viewKey = w + 'x' + h + '@' + dpr + ':' + scale + ':' + state.canvasX + ':' + state.canvasY;
+    if (same && viewKey === _lastWgpuSyncViewKey) return true;
     _wgpuDprSettleTimerId = setTimeout(run, _WGPU_DPR_SETTLE_MS);
     if (prevScale > 0 && Math.abs(scale - prevScale) < hysteresis) return true;
     return true;
@@ -294,15 +455,14 @@ function main_wgpu_preview_takes_over() {
  */
 function main_get_preview_sink() {
     if (!renderPreviewSink) {
-        renderPreviewSink = create_preview_sink({
-            batching: PREVIEW_SINK_BATCH,
-            get_strokes: () => state.strokeHistory,
-            get_batch_manager: () => window.batchDrawManager,
-            // stage 工厂按需动态 import：Canvas2D 路径零 wgpu 模块加载（与调度器同策略）。
-            // 会话状态机（begin/end 不交错、失败回放）在 preview-sink.js 内实现并单测。
-            load_stage: async () => {
+        let _previewStage = null;
+        let _previewStagePromise = null;
+        const _load_preview_stage = async () => {
+            if (_previewStage) return _previewStage;
+            if (_previewStagePromise) return _previewStagePromise;
+            _previewStagePromise = (async () => {
                 const mod = await import('./modules/canvas/wgpu/wgpu-annotation-layer.js');
-                return mod.create_preview_stage({
+                const stage = mod.create_preview_stage({
                     container: () => dom.canvasWrapper,
                     getConfig: () => DRAW_CONFIG,
                     getState: () => state,
@@ -315,8 +475,32 @@ function main_get_preview_sink() {
                     space: 'canvas',
                     hooks: { onInactive: (reason) => renderPreviewSink?._deactivate(reason) },
                 });
-            },
+                _previewStage = stage;
+                return stage;
+            })().finally(() => { _previewStagePromise = null; });
+            return _previewStagePromise;
+        };
+
+        renderPreviewSink = create_preview_sink({
+            batching: PREVIEW_SINK_BATCH,
+            get_strokes: () => state.strokeHistory,
+            get_batch_manager: () => window.batchDrawManager,
+            // stage 工厂按需动态 import：Canvas2D 路径零 wgpu 模块加载（与调度器同策略）。
+            // 会话状态机（begin/end 不交错、失败回放）在 preview-sink.js 内实现并单测。
+            load_stage: _load_preview_stage,
         });
+        // Prewarm the same stage instance the sink will use (no throw, deduped by caller).
+        renderPreviewSink.prewarm = async () => {
+            try {
+                if (renderPreviewSink.unavailable) return false;
+                const stage = await _load_preview_stage();
+                if (!stage || typeof stage.prewarm !== 'function') return false;
+                return !!(await stage.prewarm());
+            } catch (e) {
+                console.warn('[wgpu-prewarm] preview stage prewarm failed:', e);
+                return false;
+            }
+        };
     }
     return renderPreviewSink;
 }
@@ -329,6 +513,8 @@ function main_install_preview_sink() {
     // stage 已 sticky 不可用（本会话早前失败）：不再安装，剩余笔画走 Canvas2D overlay
     // （overlay 只承载当前一笔，提交后清空——不会与 GPU 画布上的历史双绘）
     if (main_wgpu_preview_takes_over() && !sink.unavailable) {
+        // Early prewarm when webgpu backend is selected (deduped/non-blocking).
+        void main_wgpu_prewarm();
         bdm.set_preview_sink(sink);
         sink.begin();
     } else {
@@ -1418,6 +1604,11 @@ function main_setup_app_events() {
         } else if (settings.perfMonitorInterval !== undefined && DRAW_CONFIG.developerMode && window.perfMonitor) {
             // 仅更新频率（不改变开关状态）
             window.perfMonitor.perf_monitor_set_interval(settings.perfMonitorInterval);
+        }
+
+        // Early prewarm when webgpu backend is selected (deduped/non-blocking).
+        if ((settings.annotationBackend === 'webgpu') || (DRAW_CONFIG.annotationBackend === 'webgpu')) {
+            void main_wgpu_prewarm();
         }
 
         if (needRestartCamera && state.isCameraOpen) {
