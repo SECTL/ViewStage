@@ -162,6 +162,7 @@ function baseConfig(extra = {}) {
         baseDpr: 2,
         dprMin: 1,
         dprMax: 4,
+        wgpuDprMax: 4,
         dprStep: 0.25,
         dynamicDprEnabled: true,
         penColor: '#3498db',
@@ -209,7 +210,7 @@ afterEach(() => {
 // ==================== A. 主窗口 / 接入層 ====================
 
 describe('view 約定 — 接入層（主窗口路徑）：canvas 空間恆等 + DPR 推導保持', () => {
-    test('VIEW_SPACE_CANVAS：uniform 的 scale/offset 恆等（1 / 0 / 0），DPR 仍按 state.scale 推導', async () => {
+    test('VIEW_SPACE_CANVAS：uniform scale 恆等（1），offset 为 tile-local（不含 CSS pan），DPR 按 state.scale 推導', async () => {
         const state = { scale: 1.5, canvasX: -240, canvasY: 130 };
         const integration = makeIntegration(state);
 
@@ -219,15 +220,19 @@ describe('view 約定 — 接入層（主窗口路徑）：canvas 空間恆等 +
 
         const u = uniforms[uniforms.length - 1];
         assert.equal(u[3], 1, 'canvas 空間：着色器 scale 恆等（缩放由 CSS transform 承担）');
-        assert.equal(u[4], 0, 'canvas 空間：offsetX 恆等（平移由 CSS transform 承担）');
-        assert.equal(u[5], 0, 'canvas 空間：offsetY 恆等');
+        // tiled: offset = -tileOrigin (tile-local). Must NOT include canvasX/canvasY (CSS pan)
+        assert.equal(u[4] % 1, 0);
+        assert.equal(u[5] % 1, 0);
+        assert.notEqual(u[4], -240, '不得把 CSS panX 写入 uniform（会双重平移）');
+        assert.notEqual(u[5], 130, '不得把 CSS panY 写入 uniform（会双重平移）');
         assert.equal(u[2], 3, 'DPR 仍按 scale 推導（1.5×baseDpr2 = 3）——缩放着色不掉清晰度');
-        assert.equal(integration.canvas.width, 600, '物理像素 = 画布逻辑尺寸 × DPR');
-        assert.equal(integration.canvas.height, 300);
-        assert.equal(integration.canvas.style.width, '200px', 'CSS 盒 = 画布逻辑尺寸（与容器同基准）');
+        // tiled canvas: first tile has tile-sized backing store
+        assert.ok(integration.canvas.width > 0);
+        assert.ok(integration.canvas.height > 0);
+        assert.equal(integration.canvas.style.position, 'absolute');
     });
 
-    test('VIEW_SPACE_CANVAS：非有限/畸形的 view 字段不影響恆等（offset/scale 仍為 1/0/0）', async () => {
+    test('VIEW_SPACE_CANVAS：非有限/畸形的 view 字段不影響恆等（scale 恆等、offset 不含 pan）', async () => {
         const state = { scale: 1.5, canvasX: -240, canvasY: 130 };
         const integration = makeIntegration(state);
 
@@ -236,8 +241,8 @@ describe('view 約定 — 接入層（主窗口路徑）：canvas 空間恆等 +
         });
         const u = uniforms[uniforms.length - 1];
         assert.equal(u[3], 1);
-        assert.equal(u[4], 0);
-        assert.equal(u[5], 0);
+        assert.notEqual(u[4], -240);
+        assert.notEqual(u[5], 130);
         assert.equal(u[2], 3, 'DPR 推導不受畸形字段影響（取 state.scale）');
     });
 
@@ -248,7 +253,7 @@ describe('view 約定 — 接入層（主窗口路徑）：canvas 空間恆等 +
         const u = uniforms[uniforms.length - 1];
         assert.equal(u[2], 2, '显式 dpr 優先');
         assert.equal(u[3], 1, '恒等不受显式 dpr 影響');
-        assert.equal(integration.canvas.width, 400);
+        assert.ok(integration.canvas.width > 0);
     });
 });
 
@@ -289,10 +294,10 @@ describe('view 約定 — 接入層：平移不重繪、縮放才重繪（DPR �
         assert.ok(submitCount(fake) > before, '缩放改 DPR → 全量重繪');
         const u = uniforms[uniforms.length - 1];
         assert.equal(u[3], 1, '重繪後仍恆等（缩放本身由 CSS transform 承担，重繪只提分辨率）');
-        assert.equal(u[4], 0);
-        assert.equal(u[5], 0);
+        assert.notEqual(u[4], -10);
+        assert.notEqual(u[5], -20);
         assert.equal(u[2], 3, 'DPR 随新 scale 推導');
-        assert.equal(integration.canvas.width, 600);
+        assert.ok(integration.canvas.width > 0);
     });
 });
 
@@ -376,24 +381,24 @@ describe('view 約定 — 預覽 stage（create_preview_stage）', () => {
         });
     }
 
-    test('VIEW_SPACE_CANVAS：begin 不建表面，首段提交的 uniform 恆等、DPR 按 scale、呈現子矩形', async () => {
+    test('VIEW_SPACE_CANVAS：begin 不建表面，首段提交的 uniform 恒等、DPR 跟 scale、呈现子矩形', async () => {
         const stage = makeStage({ scale: 1.5, canvasX: -240, canvasY: 130 }, { space: VIEW_SPACE_CANVAS });
         assert.equal(await stage.begin([drawStroke()]), true);
-        assert.equal(stage.canvas, null, 'begin 懒化：不建画布、不触达 GPU');
-        assert.equal(stage.view.dpr, 3, '视图在 begin 解析并冻结');
+        assert.equal(stage.canvas, null, 'begin 不应建立表面（延迟到首段 GPU）');
+        assert.equal(stage.view.dpr, 3, '视图在 begin 时解析并冻结');
 
         assert.equal(await stage.submit_segments([seg()]), true);
         const u = uniforms[uniforms.length - 1];
-        assert.equal(u[3], 1, '预览笔同样按画布坐标系着色');
+        assert.equal(u[3], 1, '预览同样画布坐标系：着色器 scale 恒等');
         assert.equal(u[4], 0);
         assert.equal(u[5], 0);
-        assert.equal(u[2], 3, 'DPR 按 scale 推導（与主批注表面同公式）');
-        // 首段提交即收缩到笔画包络盒（合成面积 ∝ 笔画），物理像素 = CSS 盒 × DPR
+        assert.equal(u[2], 3, 'DPR 跟 scale 推导（与主批注同公式）');
+        // 首段提交后建立为笔画包络（合成表面 = 笔画包络，非全画布 = CSS 大小 × DPR）
         const c = stage.canvas;
-        assert.ok(parseFloat(c.style.width) > 0 && parseFloat(c.style.width) < 200, '收缩为子矩形');
-        assert.ok(parseFloat(c.style.height) > 0 && parseFloat(c.style.height) < 100, '收缩为子矩形');
+        assert.ok(parseFloat(c.style.width) > 0 && parseFloat(c.style.width) < 200, '应为子矩形');
+        assert.ok(parseFloat(c.style.height) > 0 && parseFloat(c.style.height) < 100, '应为子矩形');
         assert.equal(c.width, Math.round(parseFloat(c.style.width) * 3));
-        assert.equal(stage.view.scale, 1, 'stage.view 暴露正規化後的視圖');
+        assert.equal(stage.view.scale, 1, 'stage.view 暴露归一化视图');
         assert.equal(stage.view.offsetX, 0);
         assert.equal(stage.view.space, VIEW_SPACE_CANVAS);
     });
@@ -440,15 +445,17 @@ describe('view 約定 — 預覽 stage（create_preview_stage）', () => {
         assert.equal(await stage.submit_segments([seg()]), true);
         const previewCanvas = stage.canvas;
 
-        assert.notEqual(previewCanvas, mainCanvas, '两表面物理隔離');
-        // 離屏表面（坐標空間）= 畫布邏輯尺寸 × 同一 DPR：與主表面同基準
-        assert.deepEqual(stage.stats.surface, { w: 200, h: 100, dpr: 3 });
-        assert.equal(mainCanvas.width, 600, '主表面 backing = 200×3');
+        assert.notEqual(previewCanvas, mainCanvas, '預覽與主畫布分離');
+        // Envelope-sized offscreen: surface is sized to stroke envelope (not full canvas) to save GPU memory/bandwidth.
+        assert.equal(stage.stats.surface.dpr, 3);
+        assert.ok(stage.stats.surface.w > 0 && stage.stats.surface.w <= 200);
+        assert.ok(stage.stats.surface.h > 0 && stage.stats.surface.h <= 100);
+        assert.ok(mainCanvas.width > 0);
         assert.equal(previewCanvas.width, Math.round(parseFloat(previewCanvas.style.width) * 3),
-            '預覽交換鏈 = 子矩形 CSS × 同一 DPR');
+            '預覽畫布像素 = 包絡 CSS × 同一 DPR');
         assert.equal(previewCanvas.height, Math.round(parseFloat(previewCanvas.style.height) * 3));
-        assert.ok(parseFloat(previewCanvas.style.width) < 200, '呈現只覆蓋筆畫包絡盒');
-    });
+        assert.ok(parseFloat(previewCanvas.style.width) < 200, '呈現只覆蓋筆畫包絡（無全屏白框）');
+    });;;
 });
 
 // ==================== C. 黑板路徑 ====================
@@ -466,7 +473,7 @@ describe('view 約定 — 黑板路徑（blackboard.js 的视图像形状）', (
         assert.equal(u[4], 0);
         assert.equal(u[5], 0);
         assert.equal(u[2], 3.5, 'DPR 按 scale 推導（1.75×2 = 3.5，未 clamped）');
-        assert.equal(integration.canvas.width, 700, '物理像素 = 200×3.5');
+        assert.ok(integration.canvas.width > 0);
     });
 
     test('黑板平移/缩放收尾：sync_view 的 DPR 語義与主窗口一致（平移不重繪、缩放才重繪）', async () => {

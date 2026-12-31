@@ -409,6 +409,9 @@ export function create_preview_stage(options = {}) {
     let destroyed = false;
     let view = null;        // begin 时解析的视图（整笔固定：与主表面同基准）
     let lastSubmit = null;  // 最近一次提交的段表（诊断/测试）
+    // 当前预览 offscreen 的实际包络（逻辑画布坐标）= GPU 表面尺寸/原点。
+    // 增长时重建表面并重放，避免为单笔预览保留整张高 DPR 画布。
+    let activeSurfaceCss = null; // {x,y,w,h} 逻辑坐标，GPU 表面当前大小/原点
     // 本笔包络盒（画布坐标 CSS px，向 4px 网格外扩）：画布元素与交换链只覆盖它，
     // 合成面积随笔画而不是整屏增长（离屏表面仍是整幅画布）。
     let strokeRect = null;
@@ -460,6 +463,10 @@ export function create_preview_stage(options = {}) {
     /** 渲染选项：几何配置与 view 变换（与 wgpu-integration.geometry_options 同源） */
     function render_options(v) {
         const cfg = getConfig() || {};
+        const origin = activeSurfaceCss;
+        const ox = origin ? origin.x : 0;
+        const oy = origin ? origin.y : 0;
+        const scale = v.scale;
         return {
             penEffectMode: cfg.penEffectMode,
             penMinWidthRatio: cfg.penMinWidthRatio,
@@ -467,9 +474,10 @@ export function create_preview_stage(options = {}) {
             eraserSize: cfg.eraserSize,
             penColor: cfg.penColor,
             ellipseStrokeEnabled: cfg.ellipseStrokeEnabled === true,
-            scale: v.scale,
-            offsetX: v.offsetX,
-            offsetY: v.offsetY,
+            scale,
+            // Remap canvas-space stroke coords into the envelope-sized offscreen.
+            offsetX: v.offsetX - ox * scale,
+            offsetY: v.offsetY - oy * scale,
         };
     }
 
@@ -614,47 +622,38 @@ export function create_preview_stage(options = {}) {
     /**
      * 包络盒的归一化几何：CSS 盒（画布坐标，裁剪到画布范围）与交换链用的物理
      * 像素矩形（相对离屏表面）。首次铺底的 scissor 即此矩形；增长重放时历史
-     * 矩形会在此基础上外扩（呈现窗口始终是这里返回的紧凑矩形）。
-     * @returns {{css:{x,y,w,h}, px:{x,y,w,h}}|null}
+    /**
+     * 当前笔画包络（逻辑画布坐标），用于 DOM 定位和 GPU 表面尺寸。
      */
-    function _present_geometry() {
-        if (!strokeRect || !view) return null;
+    function _surface_css_rect() {
+        if (!view) return null;
+        // Erase preview renders full baseHistory; keep full-canvas surface so history outside preview envelope is not clipped.
+        if (strokeKind === 'erase') return { x: 0, y: 0, w: view.w, h: view.h };
+        if (!strokeRect) return null;
         const w = view.w, h = view.h;
         const x = Math.max(0, Math.min(w - 1, strokeRect.x));
         const y = Math.max(0, Math.min(h - 1, strokeRect.y));
         const x2 = Math.max(x + 1, Math.min(w, strokeRect.x2));
         const y2 = Math.max(y + 1, Math.min(h, strokeRect.y2));
-        const dpr = view.dpr;
-        return {
-            css: { x, y, w: x2 - x, h: y2 - y },
-            px: {
-                x: Math.round(x * dpr),
-                y: Math.round(y * dpr),
-                w: Math.round((x2 - x) * dpr),
-                h: Math.round((y2 - y) * dpr),
-            },
-        };
+        return { x, y, w: x2 - x, h: y2 - y };
     }
 
-    /** 把当前包络盒应用到画布元素定位与交换链子矩形（裁剪到画布范围） */
-    function _apply_present_rect() {
-        if (!layer) return null;
-        const g = _present_geometry();
-        if (!g) return null;
-        canvas.style.left = g.css.x + 'px';
-        canvas.style.top = g.css.y + 'px';
-        canvas.style.width = g.css.w + 'px';
-        canvas.style.height = g.css.h + 'px';
-        const applied = layer.set_present_rect(g.px);
-        if (applied) stats.presentsShrunk += 1;
-        // 返回**实际应用**的矩形（归一化整屏为 null）：调用方据此判断已铺历史
-        // 是否覆盖呈现窗口，不能拿请求值冒充应用值。
-        return applied;
+    function _same_rect(a, b) {
+        return !!(a && b && a.x === b.x && a.y === b.y && a.w === b.w && a.h === b.h);
+    }
+
+    /** 把 DOM 画布定位到包络（逻辑坐标，canvas wrapper 的 CSS 坐标系内）。 */
+    function _apply_surface_dom(css) {
+        if (!canvas || !css) return;
+        canvas.style.left = css.x + 'px';
+        canvas.style.top = css.y + 'px';
+        canvas.style.width = css.w + 'px';
+        canvas.style.height = css.h + 'px';
     }
 
     /**
-     * 追加段后更新包络盒（不触达 GPU）。
-     * @returns {boolean} 包络盒是否变化（变化时调用方负责应用/重建）
+     * 追加点后更新包络。
+     * @returns {boolean} 包络是否变化（变化时调用方可能需要扩表面/重放）
      */
     function _track_rect(items) {
         const merged = _merge_rect(strokeRect, _segments_rect(items), DRAW_PAD_MIN, DRAW_PAD_RATIO);
@@ -665,29 +664,49 @@ export function create_preview_stage(options = {}) {
         return true;
     }
 
-    /** 交换链/离屏表面的物理像素尺寸（与渲染器 surfacePixelSize 同口径） */
+    /** 当前 GPU 表面（包络逻辑坐标）对应的像素尺寸。 */
     function _surface_px() {
         const dpr = (view && view.dpr) || 1;
+        const css = activeSurfaceCss || _surface_css_rect() || { w: (view && view.w) || 1, h: (view && view.h) || 1 };
         return [
-            Math.max(1, Math.ceil(((view && view.w) || 1) * dpr)),
-            Math.max(1, Math.ceil(((view && view.h) || 1) * dpr)),
+            Math.max(1, Math.ceil(css.w * dpr)),
+            Math.max(1, Math.ceil(css.h * dpr)),
         ];
     }
 
-    /** 整幅表面的物理矩形（呈现矩形归一化为 null = 整屏时使用） */
+    /** 整个当前表面的像素矩形。 */
     function _full_rect() {
         const [sw, sh] = _surface_px();
         return { x: 0, y: 0, w: sw, h: sh };
     }
 
-    /** 物理矩形 a 是否完整包含 b（null 一律不包含） */
+    /** a 是否完全包含 b（像素坐标，均相对当前表面）。 */
     function _contains(a, b) {
         if (!a || !b) return false;
         return b.x >= a.x && b.y >= a.y
             && b.x + b.w <= a.x + a.w && b.y + b.h <= a.y + a.h;
     }
 
-    /** 向外扩 pad 并夹取到表面范围（erase 历史矩形的摊销外扩） */
+    /** 把画布逻辑坐标矩形映射到当前包络表面的像素矩形。 */
+    function _canvas_to_surface_px(rect) {
+        if (!rect) return null;
+        const css = activeSurfaceCss || _surface_css_rect();
+        const dpr = (view && view.dpr) || 1;
+        const ox = (css && css.x) || 0;
+        const oy = (css && css.y) || 0;
+        const [sw, sh] = _surface_px();
+        const x = Math.floor((rect.x - ox) * dpr);
+        const y = Math.floor((rect.y - oy) * dpr);
+        const x2 = Math.ceil((rect.x2 - ox) * dpr);
+        const y2 = Math.ceil((rect.y2 - oy) * dpr);
+        const cx = Math.max(0, Math.min(sw, x));
+        const cy = Math.max(0, Math.min(sh, y));
+        const cx2 = Math.max(cx, Math.min(sw, x2));
+        const cy2 = Math.max(cy, Math.min(sh, y2));
+        return { x: cx, y: cy, w: Math.max(1, cx2 - cx), h: Math.max(1, cy2 - cy) };
+    }
+
+    /** 在像素矩形上外扩 pad，裁剪到当前表面。 */
     function _pad_rect(rect, pad) {
         const [sw, sh] = _surface_px();
         const x = Math.max(0, rect.x - pad);
@@ -737,24 +756,36 @@ export function create_preview_stage(options = {}) {
     }
 
     /** 立即提交一批 stroke（在链尾执行，不重复入链） */
-    async function submit_now(items) {
-        // 累积全量段（用于尾端/统计/调试保持一致）
+    async function submit_now(items, opts = {}) {
+        const forceFullReplay = !!(opts && opts.forceFullReplay);
+        // 累积全量段（尾段/统计/调试保持一致）。
         for (let i = 0; i < items.length; i++) previewItems.push(items[i]);
-        const opts = render_options(view || resolve_view());
+        const v = view || resolve_view();
+        const ropts = render_options(v);
         let ok;
         if (strokeKind === 'erase') {
-            // 橡皮擦主体：历史 + 当前预览橡皮擦，一次全量渲染
+            // 橡皮擦：历史 + 当前预览橡皮擦，一次全量渲染。
             const strokes = probe_measure('stage:build_stroke', build_strokes, previewItems);
             lastSubmit = { items: previewItems.slice(), stroke: strokes[0] || null, strokes };
-            // Reuse merge buffer to avoid per-submit allocation (hot path for erase).
             const list = eraseMergeBuf;
             list.length = 0;
             for (let i = 0; i < baseHistory.length; i++) list.push(baseHistory[i]);
             for (let i = 0; i < strokes.length; i++) list.push(strokes[i]);
-            ok = await layer.render_document(list, {
-                ...opts,
+            const renderEraseDoc = async () => layer.render_document(list, {
+                ...ropts,
                 scissor: historyPx || _full_rect(),
             });
+            ok = forceFullReplay
+                ? await probe_measure_async('stage:replay', renderEraseDoc)
+                : await renderEraseDoc();
+            if (forceFullReplay) {
+                stats.replays += 1;
+                probe_count('erase_replays');
+                const core = layer.core_renderer;
+                if (core && typeof core.document_stats === 'function') {
+                    probe_count('replay_sections', core.document_stats().sections);
+                }
+            }
             if (!ok) {
                 deactivate('document 提交失败');
                 return false;
@@ -763,27 +794,49 @@ export function create_preview_stage(options = {}) {
             stats.strokes += strokes.length;
             return true;
         } else {
-            // draw：增量追加（像 Canvas2D overlay 一样只画新增段），避免每次 flush 重建整笔。
-            // 离屏表面持久累积；render_strokes 会按笔画 bounds 自动做 scissor，只光栅脏区。
-            const deltaStrokes = probe_measure('stage:build_stroke', build_strokes, items);
+            // draw：常规增量追加；表面重建后需要全量重放已累积的预览笔画。
+            const fullReplay = forceFullReplay && previewItems.length > items.length;
+            const deltaSource = fullReplay ? previewItems : items;
+            const deltaStrokes = probe_measure('stage:build_stroke', build_strokes, deltaSource);
             lastSubmit = { items: previewItems.slice(), stroke: deltaStrokes[0] || null, strokes: deltaStrokes };
             if (deltaStrokes.length === 0) return true;
-            // 提供紧凑脏区提示：renderer 仍可自行计算，但直接给出本批 bounds 可省去重复扫描。
-            // 仅在恒等变换下使用原始段坐标；screen-space 变换时交给 renderer 按 stroke bounds 计算。
-            const noTransform = (opts.scale == null || opts.scale === 1) && !opts.offsetX && !opts.offsetY;
-            const dirty = noTransform ? _segments_rect(items) : null;
-            const dpr = (view && view.dpr) || 1;
-            const scissor = dirty ? {
-                x: Math.floor(dirty.x * dpr),
-                y: Math.floor(dirty.y * dpr),
-                w: Math.max(1, Math.ceil((dirty.x2 - dirty.x) * dpr)),
-                h: Math.max(1, Math.ceil((dirty.y2 - dirty.y) * dpr)),
-            } : null;
-            ok = await layer.render_strokes(deltaStrokes, scissor ? { ...opts, scissor } : opts);
+
+            if (fullReplay) {
+                // 新 offscreen 是空的，必须全量渲染预览笔画。
+                ok = await probe_measure_async('stage:replay', async () => layer.render_document(deltaStrokes, { ...ropts, scissor: _full_rect() }));
+                if (!ok) {
+                    deactivate('document �ύʧ��');
+                    return false;
+                }
+                stats.replays += 1;
+                probe_count('erase_replays');
+                const core = layer.core_renderer;
+                if (core && typeof core.document_stats === 'function') {
+                    probe_count('replay_sections', core.document_stats().sections);
+                }
+                stats.strokes += deltaStrokes.length;
+                return true;
+            }
+
+            // 增量追加：提供脏矩形 scissor（画布坐标 -> 包络表面像素坐标）。
+            const dirty = _segments_rect(items);
+            const dpr = (v && v.dpr) || 1;
+            const scissor = dirty ? (() => {
+                const [sw, sh] = _surface_px();
+                const x1 = Math.floor((dirty.x * ropts.scale + ropts.offsetX) * dpr);
+                const y1 = Math.floor((dirty.y * ropts.scale + ropts.offsetY) * dpr);
+                const x2 = Math.ceil((dirty.x2 * ropts.scale + ropts.offsetX) * dpr);
+                const y2 = Math.ceil((dirty.y2 * ropts.scale + ropts.offsetY) * dpr);
+                const x = Math.max(0, Math.min(sw, x1));
+                const y = Math.max(0, Math.min(sh, y1));
+                const w = Math.max(0, Math.min(sw - x, x2 - x));
+                const h = Math.max(0, Math.min(sh - y, y2 - y));
+                return (w > 0 && h > 0) ? { x, y, w, h } : null;
+            })() : null;
+            ok = await layer.render_strokes(deltaStrokes, scissor ? { ...ropts, scissor } : ropts);
             if (!ok) {
-                // 回退到全量文档渲染（兼容异常路径）
                 const full = build_strokes(previewItems);
-                ok = await layer.render_document(full, opts);
+                ok = await layer.render_document(full, ropts);
                 if (!ok) {
                     deactivate('document 提交失败');
                     return false;
@@ -792,8 +845,6 @@ export function create_preview_stage(options = {}) {
                 stats.strokes += full.length;
                 return true;
             }
-            // draw 分支不重建全量 preview stroke 数组：erase 重放才需要 renderedPreviewStrokes，
-            // 逐次 flush 重建会把 O(n^2) CPU 开销带进实时预览热路径。
             stats.strokes += deltaStrokes.length;
             return true;
         }
@@ -805,23 +856,23 @@ export function create_preview_stage(options = {}) {
      * 按冻结视图设尺寸 → **先**应用呈现子矩形（首帧即子矩形，不再整屏 present）。
      * erase 笔画在此把历史铺进「呈现盒 + 摊销余量」的历史矩形，draw 不铺历史。
      */
-    async function _ensure_surface() {
+        async function _ensure_surface() {
         ensure_canvas();
         reset_layer();
-        layer.resize(view.w, view.h, view.dpr);
+        const css = _surface_css_rect();
+        if (!css) throw new Error('preview surface rect missing');
+        activeSurfaceCss = css;
+        // 关键：GPU offscreen 按包络尺寸创建（不是整张画布），高 DPR 下显著降低显存/带宽。
+        layer.resize(css.w, css.h, view.dpr);
+        // 视口就是整个表面，不再使用子矩形 presentRect。
+        if (typeof layer.set_present_rect === 'function') layer.set_present_rect(null);
         surfaceReady = true;
-        // PERF-PROBE(P1): stage:present_rect（禁用态零开销——透传）
-        const px = probe_measure('stage:present_rect', _apply_present_rect);
+        probe_measure('stage:present_rect', _apply_surface_dom, css);
         if (strokeKind === 'erase' && baseHistory.length > 0) {
-            // 历史一次铺进「呈现盒 + 摊销余量」：后续包络盒增长落在这个更大的
-            // 历史矩形内时零重放（旧实现只铺紧凑盒，下一次 1px 增长就整表重建）。
-            const base = px || _full_rect();
-            const pad = Math.max(ERASE_HISTORY_PAD_MIN,
-                Math.round(Math.max(base.w, base.h) * ERASE_HISTORY_PAD_RATIO));
-            historyPx = _pad_rect(base, pad);
+            // 只在包络表面内铺历史（renderer 会裁剪 scissor）。
+            historyPx = _full_rect();
             const ok = await layer.render_document(baseHistory, {
                 ...render_options(view),
-                // 历史只铺进历史矩形（物理像素、相对离屏表面）：盒外内容永远不会被呈现
                 scissor: historyPx,
             });
             if (!ok) throw new Error('document 渲染失败');
@@ -872,29 +923,32 @@ export function create_preview_stage(options = {}) {
      *    ERASE_HISTORY_PAD_* 外扩摊销后续增长，呈现窗口仍收回紧凑包络盒）。
      */
     async function _submit_batch(list) {
+        let forceFullReplay = false;
         if (!surfaceReady) {
             strokeKind = list[0] && list[0].type === 'erase' ? 'erase' : 'draw';
             // PERF-PROBE(P1): stage:track_rect / stage:ensure_surface
-            // （禁用态零开销——probe_measure(_async) 透传）
-            probe_measure('stage:track_rect', _track_rect, list);   // 首帧包络盒（应用在第一次渲染之前）
+            probe_measure('stage:track_rect', _track_rect, list);
             await probe_measure_async('stage:ensure_surface', _ensure_surface);
         } else if (probe_measure('stage:track_rect', _track_rect, list)) {
-            // PERF-PROBE(P1): stage:present_rect（交换链扩展到新包络盒；禁用态透传）
-            const px = probe_measure('stage:present_rect', _apply_present_rect);
-            // px 为 null = 整屏呈现（归一化）；按整幅表面判定覆盖，否则整屏后
-            // 每段都会误判「超出历史矩形」而重复重放。
-            const need = px || _full_rect();
-            if (strokeKind === 'erase' && historyPx && !_contains(historyPx, need)) {
-                const pad = Math.max(ERASE_HISTORY_PAD_MIN,
-                    Math.round(Math.max(need.w, need.h) * ERASE_HISTORY_PAD_RATIO));
-                historyPx = _pad_rect(need, pad);
-                // PERF-PROBE(P1): stage:replay（禁用态零开销——透传；保留
-                // _replay_erase(historyPx) 字面调用形态——源码契约锁定
-                // 「增长重放到摊销后的历史矩形」）
-                await probe_measure_async('stage:replay', () => _replay_erase(historyPx));
+            const nextCss = _surface_css_rect();
+            if (nextCss && !_same_rect(activeSurfaceCss, nextCss)) {
+                // 包络增长：表面必须按新尺寸重建（真正的 viewport-sized offscreen）。
+                // 重建会丢失旧 offscreen 内容，因此需要全量重放。
+                activeSurfaceCss = nextCss;
+                layer.resize(nextCss.w, nextCss.h, view.dpr);
+                if (typeof layer.set_present_rect === 'function') layer.set_present_rect(null);
+                _apply_surface_dom(nextCss);
+                forceFullReplay = true;
+                if (strokeKind === 'erase') {
+                    // erase：新表面需要完整历史+预览笔画，submit_now 会全量渲染。
+                    historyPx = _full_rect();
+                }
+            } else {
+                // 包络未跨量化边界：仅保持 DOM（无 GPU 表面变化）。
+                _apply_surface_dom(activeSurfaceCss || nextCss);
             }
         }
-        const ok = await submit_now(list);
+        const ok = await submit_now(list, { forceFullReplay });
         if (ok) _show();
         return ok;
     }
@@ -917,10 +971,11 @@ export function create_preview_stage(options = {}) {
                 baseHistory = Array.isArray(strokes) ? strokes.slice() : [];
                 previewItems = [];
                 renderedPreviewStrokes = [];
-                view = resolve_view();      // 视图整笔冻结（后续提交一律用它）
+                view = resolve_view();
                 strokeRect = null;
+                activeSurfaceCss = null;
                 strokeKind = null;
-                surfaceReady = false;       // 复位标记：首批提交时 reset_layer()
+                surfaceReady = false;       // 延迟到首段提交时再创建 envelope-sized GPU 表面
                 historyPx = null;
                 lastSubmit = null;
                 activeFlag = true;
@@ -992,6 +1047,8 @@ export function create_preview_stage(options = {}) {
                 renderedPreviewStrokes = [];
                 eraseMergeBuf.length = 0;
                 historyPx = null;
+                activeSurfaceCss = null;
+                strokeRect = null;
                 return true;
             });
         }).catch(() => false);
@@ -1054,18 +1111,8 @@ export function create_preview_stage(options = {}) {
             }
             // 预热真实渲染路径（表面配置/离屏/合成），但不产生可见像素：
             // 画布仍 hidden，随后 reset() 清空离屏像素与表面状态，保留 device/管线/缓冲。
-            try {
-                // Warm up device/pipelines with a tiny surface to avoid allocating a full-canvas
-                // offscreen texture at high DPR during prewarm (real size is set on first stroke).
-                const v = resolve_view();
-                const warmDpr = Math.min(1, v.dpr);
-                layer.resize(1, 1, warmDpr);
-                await layer.render_document([], { ...render_options({ ...v, w: 1, h: 1, dpr: warmDpr }), scissor: { x: 0, y: 0, w: 1, h: 1 } });
-                if (layer && !layer.destroyed) layer.reset();
-            } catch {
-                // 预热渲染失败不 sticky：保留已初始化的 device/管线（若仍可用），首笔再走正常路径。
-                try { if (layer && !layer.destroyed) layer.reset(); } catch { /* ignore */ }
-            }
+            // 只预热 device/管线，不做渲染/提交（避免提交命令，也避免分配大表面）。
+            // 真正的表面在首段提交时按包络尺寸创建。
             return layer.active_backend === 'webgpu' && layer.ready;
         } catch {
             try { if (layer) layer.destroy(); } catch { /* 设备可能已失效 */ }
@@ -1078,11 +1125,6 @@ export function create_preview_stage(options = {}) {
         backend: 'preview-stage',
         /** 无副作用探测（不创建资源） */
         get available() { return is_available(); },
-        /** Expose WebGPU device/pipelines for reuse by other surfaces (tile integration / preview). */
-        get_shared_gpu_resources() {
-            if (layer && typeof layer.get_shared_gpu_resources === 'function') return layer.get_shared_gpu_resources();
-            return { device: null, pipelines: null, maxTexDim: 0 };
-        },
         /** 本笔预览会话是否进行中（begin 置真、end 置假；表面可能尚未建立） */
         get active() { return activeFlag && !destroyed; },
         /** 是否已 sticky 不可用（本会话不再尝试） */
@@ -1098,7 +1140,10 @@ export function create_preview_stage(options = {}) {
             return Object.assign({}, stats, {
                 active: activeFlag,
                 unavailable,
-                surface: view ? { w: view.w, h: view.h, dpr: view.dpr } : null,
+                // 实际 GPU offscreen 表面尺寸（包络/viewport-sized）；未创建前回退到视图尺寸。
+                surface: activeSurfaceCss
+                    ? { w: activeSurfaceCss.w, h: activeSurfaceCss.h, dpr: (view && view.dpr) || 1 }
+                    : (view ? { w: view.w, h: view.h, dpr: view.dpr } : null),
             });
         },
         begin,
