@@ -537,6 +537,51 @@ fn app_fetch_version() -> String {
     env!("CARGO_PKG_VERSION").to_string()
 }
 
+/// 构建身份：编译期注入的版本号 + release tag
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct AppBuildInfo {
+    version: String,
+    tag: String,
+    semver: String,
+    prerelease: bool,
+}
+
+#[tauri::command]
+fn app_fetch_build_info() -> AppBuildInfo {
+    let version = env!("CARGO_PKG_VERSION").to_string();
+    let tag = option_env!("VIEWSTAGE_BUILD_TAG")
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let tag = if tag.is_empty() {
+        format!("v{}", version)
+    } else {
+        tag
+    };
+    let semver = version_strip_tag_prefix(&tag);
+    let prerelease = version_has_prerelease(&semver);
+    AppBuildInfo {
+        version,
+        tag,
+        semver,
+        prerelease,
+    }
+}
+
+fn version_strip_tag_prefix(tag: &str) -> String {
+    tag.trim().trim_start_matches(['v', 'V']).to_string()
+}
+
+fn version_has_prerelease(semver: &str) -> bool {
+    if let Some((_, rest)) = semver.split_once('-') {
+        return !rest.is_empty();
+    }
+    match semver.split('.').nth(2) {
+        Some(patch) => patch.chars().any(|c| c.is_ascii_alphabetic()),
+        None => false,
+    }
+}
+
 /// Tauri IPC 命令：获取当前操作系统平台标识
 #[tauri::command]
 fn app_fetch_platform() -> String {
@@ -2625,6 +2670,7 @@ pub fn app_init_run() {
             mirror_update_state,
             mirror_fetch_state,
             app_fetch_version,
+            app_fetch_build_info,
             app_fetch_platform,
             update_fetch_check,
             update_download_file,
