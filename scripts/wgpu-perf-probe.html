@@ -1,0 +1,360 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>wgpu-perf-probe</title>
+  <style>
+    body { font-family: Consolas, monospace; margin: 16px; background: #111; color: #ddd; }
+    #log { white-space: pre-wrap; font-size: 12px; }
+    #container { position: relative; width: 800px; height: 600px; overflow: hidden; background: #222; }
+    #container canvas { position: absolute; }
+    .ok { color: #8f8; }
+    .err { color: #f88; }
+  </style>
+</head>
+<body>
+  <h3>WGPU perf probe</h3>
+  <div id="status">running...</div>
+  <div id="container"></div>
+  <pre id="log"></pre>
+  <script type="module">
+    import { create_wgpu_integration, calc_annotation_dpr } from '../src/modules/canvas/wgpu/wgpu-integration.js';
+    import { create_preview_stage } from '../src/modules/canvas/wgpu/wgpu-annotation-layer.js';
+    import { probe_set_enabled, probe_snapshot, probe_reset } from '../src/modules/canvas/wgpu/wgpu-perf-probe.js';
+
+    const logEl = document.getElementById('log');
+    const statusEl = document.getElementById('status');
+    const container = document.getElementById('container');
+
+    function log(msg, cls) {
+      const line = document.createElement('div');
+      if (cls) line.className = cls;
+      line.textContent = msg;
+      logEl.appendChild(line);
+      console.log(msg);
+    }
+
+    function makeStroke(i, w, h) {
+      const x0 = (i * 37) % Math.max(1, w - 120);
+      const y0 = (i * 53) % Math.max(1, h - 120);
+      const points = [];
+      const segs = 8;
+      for (let s = 0; s < segs; s++) {
+        const ax = x0 + s * 10;
+        const ay = y0 + ((s % 2) ? 18 : 0);
+        const bx = x0 + (s + 1) * 10;
+        const by = y0 + (((s + 1) % 2) ? 18 : 0);
+        points.push({ fromX: ax, fromY: ay, toX: bx, toY: by });
+      }
+      return {
+        type: 'draw',
+        color: ['#ff3b30', '#007aff', '#34c759', '#111111'][i % 4],
+        lineWidth: 2 + (i % 5),
+        points,
+        storedWidths: points.map((_, k) => 2 + ((i + k) % 5)),
+      };
+    }
+
+    function makeStrokes(n, w, h) {
+      const out = [];
+      for (let i = 0; i < n; i++) out.push(makeStroke(i, w, h));
+      return out;
+    }
+
+    function makeSegments(n, w, h) {
+      const out = [];
+      for (let i = 0; i < n; i++) {
+        const x0 = (i * 29) % Math.max(1, w - 120);
+        const y0 = (i * 41) % Math.max(1, h - 120);
+        out.push({
+          type: 'draw',
+          fromX: x0, fromY: y0,
+          toX: x0 + 40, toY: y0 + ((i % 2) ? 20 : -10),
+          color: '#007aff',
+          lineWidth: 3,
+        });
+      }
+      return out;
+    }
+
+    function summarizeSnapshot(label) {
+      const snap = probe_snapshot();
+      return {
+        label,
+        enabled: snap.enabled,
+        frames: snap.frames,
+        summary: snap.summary,
+        counts: snap.counts,
+      };
+    }
+
+    async function waitFrames(n = 2) {
+      for (let i = 0; i < n; i++) await new Promise(r => requestAnimationFrame(r));
+    }
+
+    function clearContainer() {
+      while (container.firstChild) container.removeChild(container.firstChild);
+    }
+
+    async function scenarioRenderAllDpr(dpr, strokes, W, H) {
+      // Cold: fresh integration
+      clearContainer();
+      const strokesRef = { list: strokes.slice() };
+      const cfg = { annotationBackend: 'webgpu', canvasW: W, canvasH: H, dynamicDprEnabled: false, dpr };
+      const state = { scale: 1, canvasX: 0, canvasY: 0 };
+      const integration = create_wgpu_integration({
+        container,
+        getConfig: () => cfg,
+        getState: () => state,
+        getStrokes: () => strokesRef.list,
+      });
+
+      const view = { scale: 1, canvasX: 0, canvasY: 0, dpr, space: 'screen', visibleRect: { x: 0, y: 0, width: W, height: H } };
+
+      probe_reset();
+      probe_set_enabled(true);
+      const tCold0 = performance.now();
+      const coldOk = await integration.render_all(strokesRef.list, view);
+      const coldWallMs = performance.now() - tCold0;
+      await waitFrames(1);
+      const coldSnap = summarizeSnapshot(`render_all_cold_dpr${dpr}`);
+      coldSnap.ok = coldOk;
+      coldSnap.wallMs = coldWallMs;
+      coldSnap.stats = integration.stats;
+
+      // Warm: same integration, render again
+      probe_reset();
+      probe_set_enabled(true);
+      const tWarm0 = performance.now();
+      const warmOk = await integration.render_all(strokesRef.list, view);
+      const warmWallMs = performance.now() - tWarm0;
+      await waitFrames(1);
+      const warmSnap = summarizeSnapshot(`render_all_warm_dpr${dpr}`);
+      warmSnap.ok = warmOk;
+      warmSnap.wallMs = warmWallMs;
+      warmSnap.stats = integration.stats;
+
+      integration.destroy();
+      clearContainer();
+      return { cold: coldSnap, warm: warmSnap };
+    }
+
+    async function scenarioIncrementalAdd(strokes, W, H) {
+      clearContainer();
+      const base = strokes.slice(0, 800);
+      const extra = strokes.slice(800, 820);
+      const strokesRef = { list: base.slice() };
+      const cfg = { annotationBackend: 'webgpu', canvasW: W, canvasH: H, dynamicDprEnabled: false, dpr: 1 };
+      const state = { scale: 1, canvasX: 0, canvasY: 0 };
+      const integration = create_wgpu_integration({
+        container,
+        getConfig: () => cfg,
+        getState: () => state,
+        getStrokes: () => strokesRef.list,
+      });
+      const view = { scale: 1, canvasX: 0, canvasY: 0, dpr: 1, space: 'screen', visibleRect: { x: 0, y: 0, width: W, height: H } };
+
+      // Prime with full render
+      await integration.render_all(strokesRef.list, view);
+      await waitFrames(1);
+
+      probe_reset();
+      probe_set_enabled(true);
+      const t0 = performance.now();
+      let okAll = true;
+      for (const s of extra) {
+        strokesRef.list.push(s);
+        const ok = await integration.add_stroke(s, view);
+        okAll = okAll && ok;
+      }
+      const wallMs = performance.now() - t0;
+      await waitFrames(1);
+      const snap = summarizeSnapshot('incremental_add_20');
+      snap.ok = okAll;
+      snap.wallMs = wallMs;
+      snap.perStrokeWallMs = wallMs / extra.length;
+      snap.stats = integration.stats;
+
+      integration.destroy();
+      clearContainer();
+      return snap;
+    }
+
+    async function scenarioBoundsRerender(strokes, W, H) {
+      clearContainer();
+      const strokesRef = { list: strokes.slice(0, 800) };
+      const cfg = { annotationBackend: 'webgpu', canvasW: W, canvasH: H, dynamicDprEnabled: false, dpr: 2 };
+      const state = { scale: 1, canvasX: 0, canvasY: 0 };
+      const integration = create_wgpu_integration({
+        container,
+        getConfig: () => cfg,
+        getState: () => state,
+        getStrokes: () => strokesRef.list,
+      });
+      const view = { scale: 1, canvasX: 0, canvasY: 0, dpr: 2, space: 'screen', visibleRect: { x: 0, y: 0, width: W, height: H } };
+
+      // Prime
+      await integration.render_all(strokesRef.list, view);
+      await waitFrames(1);
+
+      // Bounds rerender: only a small region
+      const bounds = { x: 100, y: 100, width: 300, height: 200 };
+      probe_reset();
+      probe_set_enabled(true);
+      const t0 = performance.now();
+      const ok = await integration.render_all(strokesRef.list, Object.assign({}, view, { bounds }));
+      const wallMs = performance.now() - t0;
+      await waitFrames(1);
+      const snap = summarizeSnapshot('bounds_rerender');
+      snap.ok = ok;
+      snap.wallMs = wallMs;
+      snap.bounds = bounds;
+      snap.stats = integration.stats;
+
+      integration.destroy();
+      clearContainer();
+      return snap;
+    }
+
+    async function scenarioPreviewSegments(W, H) {
+      clearContainer();
+      const cfg = { annotationBackend: 'webgpu', canvasW: W, canvasH: H, dynamicDprEnabled: false, dpr: 1, wgpuPreviewDpr: 1 };
+      const state = { scale: 1, canvasX: 0, canvasY: 0 };
+      const strokesRef = { list: [] };
+
+      const stage = create_preview_stage({
+        container,
+        getConfig: () => cfg,
+        getState: () => state,
+        getStrokes: () => strokesRef.list,
+        backend: 'webgpu',
+        space: 'canvas',
+      });
+
+      const segments = makeSegments(20, W, H);
+
+      // Cold: begin + first submit (creates surface)
+      probe_reset();
+      probe_set_enabled(true);
+      const tCold0 = performance.now();
+      const began = await stage.begin(strokesRef.list);
+      const coldSubmitOk = await stage.submit_segments(segments);
+      const coldWallMs = performance.now() - tCold0;
+      await waitFrames(1);
+      const coldSnap = summarizeSnapshot('preview_submit_segments_cold');
+      coldSnap.ok = began && coldSubmitOk;
+      coldSnap.wallMs = coldWallMs;
+      coldSnap.stageStats = stage.stats;
+      await stage.end([]);
+
+      // Warm: new begin on same stage (surface reused/reset), submit again
+      probe_reset();
+      probe_set_enabled(true);
+      const tWarm0 = performance.now();
+      const began2 = await stage.begin(strokesRef.list);
+      const warmSubmitOk = await stage.submit_segments(segments);
+      const warmWallMs = performance.now() - tWarm0;
+      await waitFrames(1);
+      const warmSnap = summarizeSnapshot('preview_submit_segments_warm');
+      warmSnap.ok = began2 && warmSubmitOk;
+      warmSnap.wallMs = warmWallMs;
+      warmSnap.stageStats = stage.stats;
+      await stage.end([]);
+
+      stage.destroy();
+      clearContainer();
+      return { cold: coldSnap, warm: warmSnap };
+    }
+
+    async function main() {
+      const result = {
+        schema: 'viewstage-wgpu-perf-probe-result/1',
+        userAgent: navigator.userAgent,
+        webgpu: !!navigator.gpu,
+        timestamp: new Date().toISOString(),
+        scenarios: {},
+        errors: [],
+      };
+
+      if (!navigator.gpu) {
+        result.errors.push('navigator.gpu is not available (WebGPU disabled or unsupported)');
+        log('WebGPU not available; scenarios will be skipped.', 'err');
+      } else {
+        const W = 1600;
+        const H = 1200;
+        const allStrokes = makeStrokes(820, W, H);
+        const strokes800 = allStrokes.slice(0, 800);
+
+        const dprRuns = {};
+        for (const dpr of [1, 2, 4]) {
+          try {
+            log(`running render_all dpr=${dpr} ...`);
+            dprRuns[`dpr${dpr}`] = await scenarioRenderAllDpr(dpr, strokes800, W, H);
+            log(`  dpr=${dpr} done`, 'ok');
+          } catch (e) {
+            const msg = `render_all dpr=${dpr}: ${e && e.message ? e.message : String(e)}`;
+            result.errors.push(msg);
+            log(msg, 'err');
+            dprRuns[`dpr${dpr}`] = { error: msg };
+          }
+        }
+        result.scenarios.render_all_visible_tiles_800_4x4 = dprRuns;
+
+        try {
+          log('running incremental add_stroke (20) ...');
+          result.scenarios.incremental_add_stroke_20 = await scenarioIncrementalAdd(allStrokes, W, H);
+          log('  incremental add_stroke done', 'ok');
+        } catch (e) {
+          const msg = `incremental_add_stroke: ${e && e.message ? e.message : String(e)}`;
+          result.errors.push(msg);
+          log(msg, 'err');
+          result.scenarios.incremental_add_stroke_20 = { error: msg };
+        }
+
+        try {
+          log('running bounds rerender ...');
+          result.scenarios.bounds_rerender = await scenarioBoundsRerender(allStrokes, W, H);
+          log('  bounds rerender done', 'ok');
+        } catch (e) {
+          const msg = `bounds_rerender: ${e && e.message ? e.message : String(e)}`;
+          result.errors.push(msg);
+          log(msg, 'err');
+          result.scenarios.bounds_rerender = { error: msg };
+        }
+
+        try {
+          log('running preview submit_segments (20) cold+warm ...');
+          result.scenarios.preview_submit_segments_20 = await scenarioPreviewSegments(W, H);
+          log('  preview submit_segments done', 'ok');
+        } catch (e) {
+          const msg = `preview_submit_segments: ${e && e.message ? e.message : String(e)}`;
+          result.errors.push(msg);
+          log(msg, 'err');
+          result.scenarios.preview_submit_segments_20 = { error: msg };
+        }
+      }
+
+      const json = JSON.stringify(result);
+      log('RESULT=' + json);
+      console.log('RESULT=' + json);
+      window.__WGPU_PERF_RESULT__ = result;
+      window.__WGPU_PERF_RESULT_JSON__ = json;
+      statusEl.textContent = result.errors.length ? `done (with ${result.errors.length} error(s))` : 'done';
+      document.title = 'done';
+      return result;
+    }
+
+    main().catch((e) => {
+      const msg = e && e.stack ? e.stack : String(e);
+      const errResult = { schema: 'viewstage-wgpu-perf-probe-result/1', fatal: true, error: msg };
+      console.log('RESULT=' + JSON.stringify(errResult));
+      window.__WGPU_PERF_RESULT__ = errResult;
+      window.__WGPU_PERF_RESULT_JSON__ = JSON.stringify(errResult);
+      statusEl.textContent = 'fatal error';
+      log(msg, 'err');
+      document.title = 'done';
+    });
+  </script>
+</body>
+</html>
