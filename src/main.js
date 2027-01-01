@@ -773,6 +773,9 @@ const DRAW_CONFIG = {
     ],
     penSmoothness: 0.8,
     penEffectMode: 'limited',
+    // 真实笔感：独立宽度模型（压力 0.6–1.4 + 速度 + 首尾包络），
+    // 开启时接管 penEffectMode，旧链路保持不变。
+    penRealFeelEnabled: false,
     penMinWidthRatio: 0.4,
     gestureFrameDelta: 60
 };
@@ -1589,6 +1592,10 @@ function main_setup_app_events() {
             document.body.classList.toggle('blur-enabled', settings.blurEnabled === true);
         }
 
+        if (settings.penRealFeelEnabled !== undefined) {
+            DRAW_CONFIG.penRealFeelEnabled = settings.penRealFeelEnabled === true;
+        }
+
         if (settings.penMinWidthRatio !== undefined && DRAW_CONFIG.developerMode) {
             DRAW_CONFIG.penMinWidthRatio = settings.penMinWidthRatio;
         }
@@ -2027,7 +2034,8 @@ function main_setup_gesture_system() {
                     state.lastX, state.lastY,
                     x, y,
                     state.cachedDrawColor,
-                    state.cachedDrawLineWidth
+                    state.cachedDrawLineWidth,
+                    state.currentPressure
                 );
                 state.lastX = x;
                 state.lastY = y;
@@ -3107,7 +3115,7 @@ function main_get_palm_session() {
             createCommand: (fromX, fromY, toX, toY) => {
                 batchDrawManager.batch_draw_create_command(
                     state.cachedDrawType, fromX, fromY, toX, toY,
-                    state.cachedDrawColor, state.cachedDrawLineWidth
+                    state.cachedDrawColor, state.cachedDrawLineWidth, null
                 );
             },
             onSessionEnd() {
@@ -3153,7 +3161,8 @@ function main_flush_last_segment(clientX, clientY) {
             x,
             y,
             state.cachedDrawColor,
-            state.cachedDrawLineWidth
+            state.cachedDrawLineWidth,
+            state.currentPressure
         );
         state.lastX = x;
         state.lastY = y;
@@ -3345,18 +3354,26 @@ function main_save_stroke_point(fromX, fromY, toX, toY) {
 
 async function main_submit_stroke() {
     if (state.currentStroke && state.currentStroke.points.length > 0) {
+        // 停顿必须在 flush 之前量（见 batch_draw_apply_real_feel_tail）
+        const tail_pause = performance.now() - (batchDrawManager._last_point_time || 0);
         // 强制刷新待处理命令，确保 _storedWidths 包含所有段的线宽
         batchDrawManager.batch_draw_handle_flush();
-        // limited 模式：末尾添加收尾渐变
+        // 真实笔感：收笔包络必须赶在下面接管 _storedWidths 之前
+        batchDrawManager.batch_draw_apply_real_feel_tail?.(tail_pause);
+        // 真实笔感开启时不再叠 limited 模式的尾部重算：两者都改尾宽会双重收缩
         const penMode = window.get_pen_effect_mode ? window.get_pen_effect_mode() : 'off';
-        if (penMode === 'limited' && batchDrawManager._storedWidths.length > 0) {
+        if (penMode === 'limited' && !batchDrawManager._realFeelState
+            && batchDrawManager._storedWidths.length > 0) {
             const baseW = state.currentStroke.lineWidth || DRAW_CONFIG.penWidth || 5;
             batchDrawManager._apply_speed_taper(batchDrawManager._storedWidths, state.currentStroke.points, baseW);
         }
-        // 捕获实时绘制的逐段宽度，确保离线渲染与实时预览一致
+        // 捕获实时绘制的逐段宽度，确保 Canvas2D / WGPU 离线渲染与实时预览一致
         const storedWidths = batchDrawManager._storedWidths;
         if (storedWidths && storedWidths.length === state.currentStroke.points.length) {
             state.currentStroke.storedWidths = [...storedWidths];
+        } else if (DRAW_CONFIG.penRealFeelEnabled && storedWidths?.length) {
+            console.warn('[真实笔感] storedWidths 与 points 长度不一致，成品回退压力宽度',
+                storedWidths.length, state.currentStroke.points.length);
         }
         
         const halfWidth = Math.max(state.currentStroke.lineWidth || 5, state.currentStroke.eraserSize || 5) / 2;

@@ -950,6 +950,7 @@ fn config_fetch_default() -> serde_json::Value {
         "eraserSpeedEnabled": false,
         "eraserSizePresets": [5, 15, 25, 38, 50],
         "penEffectMode": "limited",
+        "penRealFeelEnabled": false,
         "developerMode": false,
         "penMinWidthRatio": 0.2,
         "blurEnabled": false,
@@ -2814,6 +2815,7 @@ mod tests {
         assert_eq!(d["showToolbarText"], false);
         assert_eq!(d["eraserSpeedEnabled"], false);
         assert_eq!(d["penEffectMode"], "limited");
+        assert_eq!(d["penRealFeelEnabled"], false);
         assert_eq!(d["developerMode"], false);
         assert_eq!(d["penMinWidthRatio"], 0.2);
         assert_eq!(d["blurEnabled"], false);

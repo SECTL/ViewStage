@@ -172,6 +172,16 @@
                                 <button class="option-btn" data-value="high" data-i18n="settings.frameRateHigh">高帧率</button>
                             </div>
                         </div>
+                        <div class="setting-item flex-start">
+                            <span class="setting-label" data-i18n="settings.penRealFeel">真实笔感<span class="experimental-badge" data-i18n="settings.experimentalBadge">实验性</span></span>
+                            <div style="display:flex;flex-direction:column;align-items:flex-end;gap:4px;">
+                                <label class="toggle-switch">
+                                    <input type="checkbox" id="penRealFeelToggle">
+                                    <span class="toggle-slider"></span>
+                                </label>
+                                <span class="setting-hint" data-i18n="settings.penRealFeelHint" style="text-align:right;">更接近真实笔：压力动态范围 0.6–1.4，起笔与收笔都有收缩；开启时接管「钢笔效果」</span>
+                            </div>
+                        </div>
                         <div class="setting-item">
                             <span class="setting-label" data-i18n="settings.penEffect">钢笔效果</span>
                             <div class="option-group" id="penEffectModeGroup">

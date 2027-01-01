@@ -74,6 +74,11 @@ class RealtimeBatchDrawManager {
         this._storedWidths = [];
         this._segmentTimes = [];
         this._penEffectMode = 'off';
+        // 真实笔感（settings.penRealFeelEnabled）：独立状态，与 _penEffectMode 不共享。
+        this._realFeelState = null;
+        this._realFeelAllDraw = true;
+        this._realFeelWarned = false;
+        this._last_point_time = 0;
         this._dirtyBoundsCanvas = null;
         this._limitedTailWidth = null;
         this._strokeGroupId = 0;
@@ -429,12 +434,13 @@ class RealtimeBatchDrawManager {
         };
     }
 
-    batch_draw_create_command(type, fromX, fromY, toX, toY, color, lineWidth) {
+    batch_draw_create_command(type, fromX, fromY, toX, toY, color, lineWidth, pressure) {
         // PERF-PROBE(P3): 输入点计数（热路径；禁用态零开销）
         if (probe_enabled()) probe_count('input_points');
         const idx = this.pendingCount++;
         if (idx >= this.pendingCommands.length) {
-            this.pendingCommands.push({ type, fromX, fromY, toX, toY, color, lineWidth, originalLineWidth: lineWidth, rawWidth: false });
+            this.pendingCommands.push({ type, fromX, fromY, toX, toY, color, lineWidth, pressure,
+                originalLineWidth: lineWidth, rawWidth: false });
         } else {
             const cmd = this.pendingCommands[idx];
             cmd.type = type;
@@ -444,9 +450,14 @@ class RealtimeBatchDrawManager {
             cmd.toY = toY;
             cmd.color = color;
             cmd.lineWidth = lineWidth;
+            // 池化对象必须逐字段覆盖：上一笔的压力残留会让新笔画被误判
+            cmd.pressure = pressure;
             cmd.originalLineWidth = lineWidth;
             cmd.rawWidth = false;
         }
+
+        // 最后一次移动的时刻：收笔时据此判断尾部是否已经停顿。
+        this._last_point_time = performance.now();
 
         if (this.is_adaptive && this.pendingCount === 1) {
             const targetFps = this.batch_draw_calc_target_fps(1);
@@ -901,7 +912,19 @@ class RealtimeBatchDrawManager {
             const toX = cmd.toX, toY = cmd.toY;
 
             let lineWidth = cmd.lineWidth;
-            if (this._penEffectMode === 'full' && cmd.type === 'draw' && !cmd.rawWidth) {
+            if (this._realFeelState && cmd.type === 'draw') {
+                // 真实笔感：独立模型（压力 0.6–1.4、速度曲线、首尾包络），
+                // 不经过旧模式的任何参数。
+                const dx = toX - fromX;
+                const dy = toY - fromY;
+                const dist = Math.sqrt(dx * dx + dy * dy);
+                lineWidth = window.PenFeel.segment_width(this._realFeelState, {
+                    base: cmd.lineWidth,
+                    pressure: cmd.pressure != null ? cmd.pressure : 0.5,
+                    dist,
+                    dt: perSegTime,
+                });
+            } else if (this._penEffectMode === 'full' && cmd.type === 'draw' && !cmd.rawWidth) {
                 const dx = toX - fromX;
                 const dy = toY - fromY;
                 const dist = Math.sqrt(dx * dx + dy * dy);
@@ -918,12 +941,17 @@ class RealtimeBatchDrawManager {
                 }
             }
 
+            lastLineWidth = lineWidth;
+            // 真实笔感只给「画」笔画做收笔包络：橡皮的宽度是命中半径，不能收。
+            if (this._realFeelState && cmd.type !== 'draw') this._realFeelAllDraw = false;
+
+            // 记录每段实际渲染宽度：收笔时作为 stroke.storedWidths 精确回放，
+            // 保证烘焙结果与实时预览一致（Canvas2D / WGPU 共用此真值）。
             if (cmd.type === 'draw') {
                 this._storedWidths.push(lineWidth);
             } else if (cmd.type === 'erase') {
                 this._storedWidths.push(lineWidth);
             }
-            lastLineWidth = lineWidth;
 
             if (cmd.type !== currentType || cmd.color !== currentColor) {
                 currentType = cmd.type;
@@ -1229,6 +1257,19 @@ class RealtimeBatchDrawManager {
         this._penEffectMode = 'off';
         this._strokeStart = true;
         this._strokeActive = true;
+        // 真实笔感优先于「钢笔效果」：开关开启时由新模型接管宽度，
+        // 旧模式的选择保留但不再生效（见 flush 的分支顺序）。
+        this._realFeelState = null;
+        this._realFeelAllDraw = true;
+        this._last_point_time = 0;
+        if (window.DRAW_CONFIG?.penRealFeelEnabled === true) {
+            if (window.PenFeel) {
+                this._realFeelState = window.PenFeel.create_state();
+            } else if (!this._realFeelWarned) {
+                this._realFeelWarned = true;
+                console.error('[batch-draw] PenFeel 未就绪（加载顺序被破坏），真实笔感回退旧路径');
+            }
+        }
         this.ellipseMode = false;
         this._strokeGroupId = (this._strokeGroupId || 0) + 1;
         this._totalSegments = 0;
@@ -1334,6 +1375,21 @@ class RealtimeBatchDrawManager {
             { type, fromX: mx, fromY: my, toX: tx, toY: ty, color, lineWidth },
             { type, fromX: tx, fromY: ty, toX: tx, toY: ty, color, lineWidth },
         ];
+    }
+
+    /** 收笔：真实笔感开启时对最终宽度数组应用尾部包络（原地修改）。
+     *  必须在读取 _storedWidths 之前调用（提交路径是「先 flush 再接管数组」）；
+     *  橡皮笔画不参与。开关关闭时 _realFeelState 为 null，整段不执行。 */
+    batch_draw_apply_real_feel_tail(pause_ms) {
+        if (!this._realFeelState || !this._realFeelAllDraw || !window.PenFeel) return;
+        // 尾部停顿（抬笔前最后一次移动已过去 > TAIL_PAUSE_MS）不做强制收尾：
+        // 那是「停住再抬起」，不是「笔尖离纸」，强行变细既失真又与预览不符。
+        // pause_ms 由调用方在 flush 之前量好传入：flush 本身在 8K 尾批上可能
+        // 超过 20ms，用这里的 now 会把「抬笔很快」误判成「停住再抬」。
+        const pause = Number.isFinite(pause_ms)
+            ? pause_ms : (performance.now() - (this._last_point_time || 0));
+        const paused = pause > (window.PenFeel.PEN_FEEL?.TAIL_PAUSE_MS ?? 20);
+        window.PenFeel.apply_exit(this._storedWidths, { paused });
     }
 
     batch_draw_handle_end() {

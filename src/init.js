@@ -238,6 +238,11 @@ async function settings_load_camera_config() {
                 }
             }
 
+            // 真实笔感：默认关、设置面板改动时也回写，重启后必须由这里回放
+            if (settings.penRealFeelEnabled !== undefined) {
+                window.DRAW_CONFIG.penRealFeelEnabled = settings.penRealFeelEnabled === true;
+            }
+
             if (settings.penEffectMode !== undefined) {
                 DRAW_CONFIG.penEffectMode = settings.penEffectMode;
             }

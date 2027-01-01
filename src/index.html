@@ -65,7 +65,12 @@
                 // 主题模块须在 main.js 之前求值（main.js 顶层使用 window.ThemeManager）；
                 // pen_tessellator 不参与 main.js 顶层求值（仅 RealPenManager 运行时惰取），
                 // 与 main.js 并行加载以缩短启动耗时
-                await import('./modules/theme.js');
+                // pen-feel.js 须在 main.js（静态导入 batch-draw）之前求值，
+                // 确保落笔时 window.PenFeel 已就绪；与 theme 并行加载不拉长启动路径。
+                await Promise.all([
+                    import('./modules/theme.js'),
+                    import('./modules/canvas/pen-feel.js')
+                ]);
                 await Promise.all([
                     import('./main.js'),
                     import('./modules/canvas/pen_tessellator.js')

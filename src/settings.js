@@ -456,6 +456,14 @@ document.addEventListener('DOMContentLoaded', async () => {
                     }
                 }
                 
+                // 真实笔感：独立开关，开启时接管钢笔效果（旧选择保留）。
+                const penRealFeelToggle = document.getElementById('penRealFeelToggle');
+                if (penRealFeelToggle) {
+                    const on = settings.penRealFeelEnabled === true;
+                    penRealFeelToggle.checked = on;
+                    if (window.DRAW_CONFIG) window.DRAW_CONFIG.penRealFeelEnabled = on;
+                }
+
                 const penEffectModeGroup = document.getElementById('penEffectModeGroup');
                 if (penEffectModeGroup) {
                     const mode = settings.penEffectMode || 'limited';
@@ -1529,6 +1537,16 @@ document.addEventListener('DOMContentLoaded', async () => {
         });
     }
     
+    // 真实笔感开关
+    const penRealFeelToggle = document.getElementById('penRealFeelToggle');
+    if (penRealFeelToggle) {
+        penRealFeelToggle.addEventListener('change', async () => {
+            const value = penRealFeelToggle.checked;
+            if (window.DRAW_CONFIG) window.DRAW_CONFIG.penRealFeelEnabled = value;
+            await settings_save_all_local({ penRealFeelEnabled: value });
+        });
+    }
+
     // 钢笔效果模式选择
     const penEffectModeGroup = document.getElementById('penEffectModeGroup');
     if (penEffectModeGroup) {
