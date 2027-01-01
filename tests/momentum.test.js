@@ -306,3 +306,54 @@ describe('小黑板与源码接线契约', () => {
         assert.ok(/momentumLevel:\s*'normal',/.test(MAIN));
     });
 });
+
+describe('设置项 / 配置 / 九语言闭环（1:1 ViewPDF）', () => {
+    const SETTINGS_HTML = readFileSync('src/settings.html', 'utf8');
+    const SETTINGS_JS = readFileSync('src/settings.js', 'utf8');
+    const INIT_JS = readFileSync('src/init.js', 'utf8');
+    const LIB_RS = readFileSync('src-tauri/src/lib.rs', 'utf8');
+    const STUB = readFileSync('tools/ui-sweep/tauri-stub.js', 'utf8');
+    const LOCALES = ['zh-CN', 'zh-TW', 'en-US', 'ja-JP', 'ko-KR', 'fr-FR', 'de-DE', 'es-ES', 'ru-RU'];
+    const KEYS = ['momentum', 'momentumHint', 'pinchMomentum', 'pinchMomentumHint',
+        'momentumLevel', 'momentumLevelHint', 'momentumLevelSlow',
+        'momentumLevelNormal', 'momentumLevelFast', 'momentumLevelUltra'];
+
+    test('设置面板含双指惯性开关与四档速率下拉', () => {
+        assert.ok(SETTINGS_HTML.includes('id="momentumToggle"'));
+        assert.ok(SETTINGS_HTML.includes('id="pinchMomentumToggle"'));
+        assert.ok(SETTINGS_HTML.includes('id="momentumLevelSelect"'));
+        for (const v of ['slow', 'normal', 'fast', 'ultra']) {
+            assert.ok(SETTINGS_HTML.includes(`data-value="${v}"`));
+        }
+    });
+
+    test('settings.js 回显与保存三键，init.js 回放三键', () => {
+        assert.ok(SETTINGS_JS.includes('momentumEnabled !== undefined ? settings.momentumEnabled : true'));
+        assert.ok(SETTINGS_JS.includes('momentumLevelOptions.querySelectorAll'));
+        assert.ok(SETTINGS_JS.includes('settings_save_all_local({ momentumEnabled: value })'));
+        assert.ok(SETTINGS_JS.includes('settings_save_all_local({ pinchMomentumEnabled: value })'));
+        assert.ok(SETTINGS_JS.includes('settings_save_all_local({ momentumLevel: value })'));
+        assert.ok(INIT_JS.includes('DRAW_CONFIG.pinchMomentumEnabled = !!settings.pinchMomentumEnabled'));
+        assert.ok(INIT_JS.includes('DRAW_CONFIG.momentumLevel = settings.momentumLevel'));
+    });
+
+    test('Rust 默认配置、档位白名单与 ui-sweep 桩一致', () => {
+        assert.ok(LIB_RS.includes('"momentumEnabled": true,'));
+        assert.ok(LIB_RS.includes('"pinchMomentumEnabled": false,'));
+        assert.ok(LIB_RS.includes('"momentumLevel": "normal",'));
+        assert.ok(LIB_RS.includes('matches!(value.as_str(), Some("slow") | Some("normal") | Some("fast") | Some("ultra"))'));
+        assert.ok(STUB.includes('momentumEnabled: true'));
+        assert.ok(STUB.includes("pinchMomentumEnabled: false"));
+        assert.ok(STUB.includes("momentumLevel: 'normal'"));
+    });
+
+    test('9 个语言的 10 个惯性文案键与 ViewPDF 1:1 一致', () => {
+        for (const loc of LOCALES) {
+            const ours = JSON.parse(readFileSync(`src/locales/${loc}.json`, 'utf8')).settings;
+            const theirs = JSON.parse(readFileSync(`D:/code/tauri/ViewPDF/src/locales/${loc}.json`, 'utf8')).settings;
+            for (const key of KEYS) {
+                assert.equal(ours[key], theirs[key], `${loc}.settings.${key}`);
+            }
+        }
+    });
+});

@@ -948,6 +948,9 @@ fn config_fetch_default() -> serde_json::Value {
         "eraserSizePresets": [5, 15, 25, 38, 50],
         "penEffectMode": "limited",
         "penRealFeelEnabled": false,
+        "momentumEnabled": true,
+        "pinchMomentumEnabled": false,
+        "momentumLevel": "normal",
         "developerMode": false,
         "penMinWidthRatio": 0.2,
         "blurEnabled": false,
@@ -1162,6 +1165,10 @@ fn config_sanitize_value(key: &str, value: &serde_json::Value) -> bool {
         }
         "overlayDpr" => {
             value.as_f64().is_some_and(|n| n >= 0.25 && n <= 8.0)
+        }
+        // 惯性速率：只接受四档之一（映射在 gesture/momentum.js 的 MOMENTUM_FRICTION）
+        "momentumLevel" => {
+            matches!(value.as_str(), Some("slow") | Some("normal") | Some("fast") | Some("ultra"))
         }
         "defaultRotation" => {
             value.as_f64().is_some_and(|n| {
@@ -2812,6 +2819,9 @@ mod tests {
         assert_eq!(d["eraserSpeedEnabled"], false);
         assert_eq!(d["penEffectMode"], "limited");
         assert_eq!(d["penRealFeelEnabled"], false);
+        assert_eq!(d["momentumEnabled"], true);
+        assert_eq!(d["pinchMomentumEnabled"], false);
+        assert_eq!(d["momentumLevel"], "normal");
         assert_eq!(d["developerMode"], false);
         assert_eq!(d["penMinWidthRatio"], 0.2);
         assert_eq!(d["blurEnabled"], false);
@@ -3168,6 +3178,17 @@ mod tests {
         assert_eq!(merged["cameraWidth"], 1280);
         assert_eq!(merged["dprStep"], 0.5);
         assert_eq!(recovered.len(), 2);
+    }
+
+    #[test]
+    fn merge_recovers_invalid_momentum_level() {
+        let defaults = config_fetch_default();
+        let existing = json!({ "momentumLevel": "turbo", "momentumEnabled": false });
+        let mut recovered = Vec::new();
+        let merged = config_validate_and_merge(&existing, &defaults, &mut recovered);
+        assert_eq!(merged["momentumLevel"], "normal");
+        assert_eq!(merged["momentumEnabled"], false);
+        assert_eq!(recovered, vec!["momentumLevel".to_string()]);
     }
 
     #[test]

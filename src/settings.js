@@ -292,10 +292,30 @@ document.addEventListener('DOMContentLoaded', async () => {
                 if (eraserPresetsItem) {
                     eraserPresetsItem.style.display = eraserSpeedEnabled ? 'none' : '';
                 }
-                const momentumEnabled = settings.momentumEnabled !== undefined ? settings.momentumEnabled : false;
+                const momentumEnabled = settings.momentumEnabled !== undefined ? settings.momentumEnabled : true;
                 const momentumToggle = document.getElementById('momentumToggle');
                 if (momentumToggle) {
                     momentumToggle.checked = momentumEnabled;
+                }
+                if (window.DRAW_CONFIG) window.DRAW_CONFIG.momentumEnabled = momentumEnabled;
+
+                const pinchMomentumEnabled = settings.pinchMomentumEnabled !== undefined ? settings.pinchMomentumEnabled : false;
+                const pinchMomentumToggle = document.getElementById('pinchMomentumToggle');
+                if (pinchMomentumToggle) {
+                    pinchMomentumToggle.checked = pinchMomentumEnabled;
+                }
+                if (window.DRAW_CONFIG) window.DRAW_CONFIG.pinchMomentumEnabled = pinchMomentumEnabled;
+
+                const momentumLevel = settings.momentumLevel || 'normal';
+                if (window.DRAW_CONFIG) window.DRAW_CONFIG.momentumLevel = momentumLevel;
+                const momentumLevelSelected = document.getElementById('momentumLevelSelected');
+                const momentumLevelOptions = document.getElementById('momentumLevelOptions');
+                if (momentumLevelSelected && momentumLevelOptions) {
+                    momentumLevelOptions.querySelectorAll('.select-option').forEach(opt => {
+                        const on = opt.dataset.value === momentumLevel;
+                        opt.classList.toggle('selected', on);
+                        if (on) momentumLevelSelected.textContent = opt.textContent;
+                    });
                 }
                 const palmEraserEnabled = settings.palmEraserEnabled !== undefined ? settings.palmEraserEnabled : (window.DRAW_CONFIG?.palmEraserEnabled ?? false);
                 const palmEraserToggle = document.getElementById('palmEraserToggle');
@@ -1008,7 +1028,35 @@ document.addEventListener('DOMContentLoaded', async () => {
     const momentumToggle = document.getElementById('momentumToggle');
     if (momentumToggle) {
         momentumToggle.addEventListener('change', async () => {
-            await settings_save_all_local({ momentumEnabled: momentumToggle.checked });
+            const value = momentumToggle.checked;
+            if (window.DRAW_CONFIG) window.DRAW_CONFIG.momentumEnabled = value;
+            await settings_save_all_local({ momentumEnabled: value });
+        });
+    }
+
+    const pinchMomentumToggle = document.getElementById('pinchMomentumToggle');
+    if (pinchMomentumToggle) {
+        pinchMomentumToggle.addEventListener('change', async () => {
+            const value = pinchMomentumToggle.checked;
+            if (window.DRAW_CONFIG) window.DRAW_CONFIG.pinchMomentumEnabled = value;
+            await settings_save_all_local({ pinchMomentumEnabled: value });
+        });
+    }
+
+    const momentumLevelSelect = document.getElementById('momentumLevelSelect');
+    const momentumLevelSelected = document.getElementById('momentumLevelSelected');
+    const momentumLevelOptions = document.getElementById('momentumLevelOptions');
+    if (momentumLevelSelect && momentumLevelSelected && momentumLevelOptions) {
+        momentumLevelOptions.addEventListener('click', async (e) => {
+            const option = e.target.closest('.select-option');
+            if (!option) return;
+            const value = option.dataset.value;
+            momentumLevelSelected.textContent = option.textContent;
+            momentumLevelOptions.querySelectorAll('.select-option').forEach(opt => opt.classList.remove('selected'));
+            option.classList.add('selected');
+            closeSelect(momentumLevelSelect);
+            if (window.DRAW_CONFIG) window.DRAW_CONFIG.momentumLevel = value;
+            await settings_save_all_local({ momentumLevel: value });
         });
     }
 

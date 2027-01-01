@@ -247,6 +247,14 @@ async function settings_load_camera_config() {
                 DRAW_CONFIG.momentumEnabled = !!settings.momentumEnabled;
             }
 
+            if (settings.pinchMomentumEnabled !== undefined) {
+                DRAW_CONFIG.pinchMomentumEnabled = !!settings.pinchMomentumEnabled;
+            }
+
+            if (settings.momentumLevel !== undefined) {
+                DRAW_CONFIG.momentumLevel = settings.momentumLevel;
+            }
+
             // 外观（深浅色/强调色/工具栏文字）：统一入口，幂等；缺省键沿用上次值
             const t_theme = performance.now();
             ThemeManager.theme_apply_settings(settings);

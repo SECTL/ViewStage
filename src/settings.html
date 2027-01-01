@@ -208,7 +208,32 @@
                                     <input type="checkbox" id="momentumToggle">
                                     <span class="toggle-slider"></span>
                                 </label>
-                                <span class="setting-hint" data-i18n="settings.momentumHint">拖拽/缩放释放后画布继续滑行</span>
+                                <span class="setting-hint" data-i18n="settings.momentumHint">单指拖拽释放后画布继续滑行（双指手势不触发）</span>
+                            </div>
+                        </div>
+                        <div class="setting-item flex-start">
+                            <span class="setting-label" data-i18n="settings.pinchMomentum">双指缩放惯性</span>
+                            <div style="display:flex;flex-direction:column;align-items:flex-end;gap:4px;">
+                                <label class="toggle-switch">
+                                    <input type="checkbox" id="pinchMomentumToggle">
+                                    <span class="toggle-slider"></span>
+                                </label>
+                                <span class="setting-hint" data-i18n="settings.pinchMomentumHint">批注模式双指缩放松手后是否继续滑行；移动模式始终启用</span>
+                            </div>
+                        </div>
+                        <div class="setting-item flex-start" id="momentumLevelItem">
+                            <span class="setting-label" data-i18n="settings.momentumLevel">惯性速率</span>
+                            <div style="display:flex;flex-direction:column;align-items:flex-end;gap:4px;">
+                                <div class="custom-select" id="momentumLevelSelect">
+                                    <div class="select-selected" id="momentumLevelSelected" data-i18n="settings.momentumLevelNormal">标准</div>
+                                    <div class="select-options" id="momentumLevelOptions">
+                                        <div class="select-option" data-value="slow" data-i18n="settings.momentumLevelSlow">慢</div>
+                                        <div class="select-option" data-value="normal" data-i18n="settings.momentumLevelNormal">标准</div>
+                                        <div class="select-option" data-value="fast" data-i18n="settings.momentumLevelFast">快</div>
+                                        <div class="select-option" data-value="ultra" data-i18n="settings.momentumLevelUltra">极快</div>
+                                    </div>
+                                </div>
+                                <span class="setting-hint" data-i18n="settings.momentumLevelHint" style="text-align:right;">惯性滑行的衰减速度：档位越高，松手后滑得越远</span>
                             </div>
                         </div>
                         <div class="setting-item flex-start" id="palmEraserItem">
