@@ -181,8 +181,7 @@ console.log('\n=== 6. 接线与隔离 ===');
     const panel = read('src/settings.html');
     ok('设置页有独立开关', panel.includes('id="penRealFeelToggle"'));
     ok('真实笔感标注实验性',
-        /id="penRealFeelToggle"[\s\S]{0,300}settings\.experimentalBadge/.test(panel) ||
-        /settings\.experimentalBadge[\s\S]{0,300}id="penRealFeelToggle"/.test(panel));
+        /<span class="setting-label">\s*<span data-i18n="settings\.penRealFeel">[^<]*<\/span>\s*<span class="experimental-badge" data-i18n="settings\.experimentalBadge">[^<]*<\/span>\s*<\/span>/.test(panel));
     ok('Rust 默认值含 penRealFeelEnabled=false',
         /"penRealFeelEnabled":\s*false/.test(read('src-tauri/src/lib.rs')));
 
