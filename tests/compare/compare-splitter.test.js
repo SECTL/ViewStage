@@ -86,6 +86,41 @@ describe('分隔线控制器', () => {
         assert.equal(ratios[ratios.length - 1][0], 0.85);
     });
 
+    test('pointermove 合并到每帧最后位置，拖动期间只量测一次容器', () => {
+        const originalRaf = globalThis.requestAnimationFrame;
+        const originalCancelRaf = globalThis.cancelAnimationFrame;
+        const frames = [];
+        globalThis.requestAnimationFrame = (cb) => {
+            frames.push(cb);
+            return frames.length;
+        };
+        globalThis.cancelAnimationFrame = () => {};
+        try {
+            const divider = makeElement('div');
+            let rectReads = 0;
+            const ratios = [];
+            create_split_controller({
+                dividerSurface: divider,
+                getRect: () => { rectReads += 1; return { left: 100, width: 1000 }; },
+                onRatio: (r) => ratios.push(r),
+            });
+            divider.emit('pointerdown', { button: 0, clientX: 100 });
+            divider.emit('pointermove', { clientX: 300 });
+            divider.emit('pointermove', { clientX: 500 });
+            divider.emit('pointermove', { clientX: 700 });
+            assert.equal(frames.length, 1, '同一帧只排一个更新');
+            assert.equal(rectReads, 1, '容器矩形在拖动开始时只读取一次');
+            frames.shift()();
+            assert.deepEqual(ratios, [0.15, 0.6], '应用该帧最后一个指针位置');
+            divider.emit('pointerup');
+        } finally {
+            if (originalRaf === undefined) delete globalThis.requestAnimationFrame;
+            else globalThis.requestAnimationFrame = originalRaf;
+            if (originalCancelRaf === undefined) delete globalThis.cancelAnimationFrame;
+            else globalThis.cancelAnimationFrame = originalCancelRaf;
+        }
+    });
+
     test('双击复位 50/50', () => {
         const divider = makeElement('div');
         let last = null;

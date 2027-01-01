@@ -281,8 +281,38 @@ describe('窗格输入手势（每窗格独立实例）', () => {
         assert.equal(fixture.preview.instances[0].beginCalls.length, 1);
         input.emit('inputMove', { id: 1, position: { x: 130, y: 110 } });
         input.emit('inputUp', { id: 1, position: { x: 150, y: 120 } });
+        await new Promise((r) => setTimeout(r, 0));
         assert.equal(pane.stroke_count, 1, '一笔落入本窗格历史');
         assert.equal(fixture.preview.instances[0].endCalls, 1, '预览表面收尾');
+    });
+
+    test('同帧多次移动合并为一次 preview submit_segments', async () => {
+        const queued = [];
+        globalThis.requestAnimationFrame = (cb) => { queued.push(cb); return queued.length; };
+        try {
+            const fixture = createCompareFixture();
+            const pane = makePane(fixture);
+            pane.attach_input();
+            const input = fixture.inputs.instances[0];
+            input.emit('inputDown', { id: 1, position: { x: 100, y: 100 } });
+            await new Promise((r) => setTimeout(r, 0));
+            const queuedBeforeMoves = queued.length;
+            input.emit('inputMove', { id: 1, position: { x: 130, y: 110 } });
+            input.emit('inputMove', { id: 1, position: { x: 160, y: 140 } });
+            input.emit('inputMove', { id: 1, position: { x: 190, y: 170 } });
+            assert.equal(queued.length, queuedBeforeMoves + 1, '同帧只增加一次预览提交');
+            for (let i = 0; i < queuedBeforeMoves; i++) queued.shift()();
+            queued.shift()();
+            await new Promise((r) => setTimeout(r, 0));
+            const stage = fixture.preview.instances[0];
+            assert.equal(stage.submitCalls.length, 1);
+            assert.equal(stage.submitCalls[0].length, 3);
+            input.emit('inputUp', { id: 1, position: { x: 200, y: 180 } });
+            await new Promise((r) => setTimeout(r, 0));
+            assert.equal(stage.endCalls, 1, '收笔时结束预览表面');
+        } finally {
+            delete globalThis.requestAnimationFrame;
+        }
     });
 
     test('移动模式（move）不落笔，仅不进入绘制', () => {
@@ -607,6 +637,36 @@ describe('回退画布位图尺寸（量化 DPR + 缩放 settle，仅跨步才�
         // 向上取整（非向下）：dpr 恒不低于理想值 scale×baseDpr，清晰度不回归
         //（2.0 → 1.25 为向下跨步、同样重写；关键是 dpr=1.25 ≥ 理想值 1.01）
         stepThrough(1.01, 1.25, 1250, 750, true);
+    });
+
+    test('连续 resize 延后回退画布重设，收尾只更新一次', async () => {
+        const { canvas: tracked, stats } = makeTrackedCanvas();
+        const fixture = createCompareFixture();
+        const pane = makePane(fixture, {
+            root: fixture.domElements.compareView,
+            fallbackCanvasFactory: () => tracked,
+        });
+        fixture.domElements.compareView._rect = DEFAULT_ROOT;
+        fixture.domElements.comparePaneLeft._rect = DEFAULT_LEFT;
+        pane.load_image('blob:left');
+        await pane.rasterize_own_surface([makeStroke()]);
+        const initialWrites = stats.wWrites;
+
+        pane.view.scale = 1.3;
+        pane.handle_resize({ deferRender: true });
+        pane.view.scale = 1.4;
+        pane.handle_resize({ deferRender: true });
+        assert.equal(pane.view.dpr, 1, '拖动期间保留当前 backing DPR');
+        assert.equal(tracked.width, 1000, '拖动期间不重设 backing store');
+        assert.equal(stats.wWrites, initialWrites);
+
+        pane.finish_resize();
+        assert.equal(pane.view.dpr, 1.5);
+        assert.equal(tracked.width, 1500);
+        assert.equal(stats.wWrites, initialWrites + 1, '收尾只重设一次 backing store');
+        pane.finish_resize();
+        assert.equal(stats.wWrites, initialWrites + 1, '重复收尾无额外重设');
+        pane.destroy();
     });
 
     test('pinch 收尾同样走量化 DPR：手势中位图不动，onPinchCompleted 一次性更新', async () => {

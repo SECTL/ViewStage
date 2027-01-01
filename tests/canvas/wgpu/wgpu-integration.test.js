@@ -24,6 +24,7 @@ import {
     create_wgpu_integration,
     split_stroke_runs,
 } from '../../../src/modules/canvas/wgpu/wgpu-integration.js';
+import { probe_reset, probe_set_enabled, probe_snapshot } from '../../../src/modules/canvas/wgpu/wgpu-perf-probe.js';
 
 installBrowserEnv(); // window = globalThis，供 DRAW_CONFIG 读写
 
@@ -430,8 +431,8 @@ describe('render_all — fake GPU 提交形状', () => {
             visibleRect: { x: 10, y: 10, width: 10, height: 10 },
         }), true);
         assert.equal(integration.stats.tilesRendered, 2, '视口只覆盖两个瓦片');
-        assert.equal(indexedReads, 200,
-            '首次构建索引读取一次历史，渲染阶段只读取相交瓦片的候选笔画');
+        assert.equal(indexedReads, 100,
+            '首次构建索引读取一次历史，瓦片渲染直接复用索引条目的笔画引用');
 
         indexedReads = 0;
         assert.equal(await integration.render_all(strokes, {
@@ -439,6 +440,31 @@ describe('render_all — fake GPU 提交形状', () => {
             _tileDirtyOnly: true,
         }), true);
         assert.equal(indexedReads, 1, '稳定历史只重算活动尾笔，不重新扫描或重建整段索引');
+        integration.destroy();
+    });
+
+    test('全视口重绘也使用持久瓦片索引，而非每瓦片扫描完整历史', async () => {
+        setupGpu();
+        const rawStrokes = Array.from({ length: 100 }, () => ({
+            type: 'draw',
+            color: '#ff0000',
+            lineWidth: 4,
+            points: [{ fromX: 5, fromY: 5, toX: 10, toY: 10 }],
+        }));
+        let indexedReads = 0;
+        const strokes = new Proxy(rawStrokes, {
+            get(target, property, receiver) {
+                if (typeof property === 'string' && /^\d+$/.test(property)) indexedReads++;
+                return Reflect.get(target, property, receiver);
+            },
+        });
+        const integration = create_wgpu_integration({
+            container: makeContainer(), getConfig: cfg, getState: () => ({ scale: 1 }), getStrokes: () => strokes,
+        });
+        assert.equal(await integration.render_all(strokes), true);
+        assert.equal(integration.stats.tilesRendered, 16);
+        assert.equal(indexedReads, 100,
+            '100 笔只在构建索引时读取一次，全部瓦片渲染直接复用桶条目');
         integration.destroy();
     });
 
@@ -489,6 +515,44 @@ describe('render_all — fake GPU 提交形状', () => {
         assert.equal(integration.stats.tilesRendered, 1);
         assert.ok(integration.stats.drawCalls > 0, '新瓦片需收到活动尾笔几何');
         integration.destroy();
+    });
+
+    test('稳定瓦片历史复用候选数组并跳过已验证前缀的逐笔签名', async () => {
+        setupGpu();
+        globalThis.window.DRAW_CONFIG.wgpuTileCols = 1;
+        globalThis.window.DRAW_CONFIG.wgpuTileRows = 1;
+        let list = Array.from({ length: 100 }, (_, i) =>
+            drawStroke({ points: [{ fromX: i, fromY: 20, toX: i + 10, toY: 30 }] }));
+        const integration = create_wgpu_integration({
+            container: makeContainer(), getConfig: cfg, getState: () => ({ scale: 1 }), getStrokes: () => list,
+        });
+        assert.equal(await integration.render_all(list), true);
+
+        probe_set_enabled(true);
+        probe_reset();
+        try {
+            assert.equal(await integration.render_all(list, {
+                _tileDirtyOnly: true,
+                bounds: { minX: 0, minY: 0, maxX: 100, maxY: 60 },
+            }), true);
+            assert.equal(probe_snapshot().counts.resident_signature_checks.total, 1,
+                '稳定前缀跳过签名计算，只检查活动尾笔');
+            assert.equal(probe_snapshot().counts.resident_sync_prefix_reuses.total, 99);
+            assert.equal(probe_snapshot().counts.resident_sync_suffix_scans.total, 1,
+                '暂存同步只扫描活动尾笔，不复制稳定历史');
+
+            list = list.slice();
+            list[50] = drawStroke({ points: [{ fromX: 60, fromY: 20, toX: 70, toY: 30 }] });
+            assert.equal(await integration.render_all(list, {
+                _tileDirtyOnly: true,
+                bounds: { minX: 0, minY: 0, maxX: 100, maxY: 60 },
+            }), true);
+            assert.equal(probe_snapshot().counts.geometry_cache_key_builds.total, 1,
+                '整表重建的 100 笔只生成一次几何选项缓存键');
+        } finally {
+            integration.destroy();
+            probe_set_enabled(false);
+        }
     });
 
     test('分块瓦片共享设备/管线时各自持有独立 uniform bind group（防止所有瓦片画同一区域）', async () => {

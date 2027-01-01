@@ -109,6 +109,9 @@ export function create_compare_manager(options = {}) {
     let resizeTarget = null;
     let resizeHandler = null;
     let resizeTimer = null;
+    let resizeFrameId = null;
+    let layoutFrameId = null;
+    let lastResizeSignature = null;
 
     // ---------- DOM ----------
 
@@ -164,6 +167,25 @@ export function create_compare_manager(options = {}) {
         return panes[activePaneId] || null;
     }
 
+    function prewarm_pane(pane) {
+        if (!pane || pane.destroyed) return;
+        if (typeof pane.get_scheduler === 'function') {
+            Promise.resolve(pane.get_scheduler()).then(async (sched) => {
+                if (!sched || pane.destroyed) return null;
+                if (typeof sched.init === 'function') await sched.init().catch(() => false);
+                if (typeof sched.prewarm === 'function') await sched.prewarm().catch(() => false);
+                return sched;
+            }).catch(() => null);
+        }
+        if (typeof pane.get_preview_stage === 'function') {
+            Promise.resolve(pane.get_preview_stage()).then((stage) => {
+                if (!stage || pane.destroyed) return false;
+                if (typeof stage.prewarm !== 'function') return false;
+                return stage.prewarm().catch(() => false);
+            }).catch(() => false);
+        }
+    }
+
     function set_active(id) {
         if (destroyed) return null;
         const p = ensure_panes()[id];
@@ -179,6 +201,7 @@ export function create_compare_manager(options = {}) {
         if (typeof onHistoryChange === 'function') {
             try { onHistoryChange(); } catch { /* 通知失敗忽略 */ }
         }
+        prewarm_pane(p);
         return p;
     }
 
@@ -202,18 +225,23 @@ export function create_compare_manager(options = {}) {
         };
         setPaneStyle(v.left && v.left.pane, pct(ratio));
         setPaneStyle(v.right && v.right.pane, pct(1 - ratio));
-        void source;
         // 比例未變且樣式已應用（拖動 pointermove 每幀重複調用）：無布局變化，
         // 直接返回，避免無謂的 sync_layout
         if (ratioApplied && !ratioChanged && !styleChanged) return;
         ratioApplied = true;
-        // 比例變化只改窗格裁剪邊界：同步各窗格 wrapper 補償變換（不改 view、
-        // 不重新 fit），使圖片/批注在 root 座標系中保持屏幕位置不變。
-        // 內容/scale/dpr 未變，無需重繪筆跡（schedule_render 只在筆跡/視圖變更時觸發）。
-        for (const paneId of COMPARE_PANES) {
-            const pane = panes[paneId];
-            if (pane && typeof pane.sync_layout === 'function') pane.sync_layout();
+        // 左窗格原點固定在 root 左側，只有右窗格的 root 偏移會隨分隔線改變；
+        // 僅同步右側 wrapper，避免每幀重算不變的左側 transform。
+        if (source === 'drag' && typeof requestAnimationFrame === 'function') {
+            if (layoutFrameId !== null) return;
+            layoutFrameId = requestAnimationFrame(() => {
+                layoutFrameId = null;
+                const rightPane = panes[COMPARE_PANE_RIGHT];
+                if (rightPane && typeof rightPane.sync_layout === 'function') rightPane.sync_layout();
+            });
+            return;
         }
+        const rightPane = panes[COMPARE_PANE_RIGHT];
+        if (rightPane && typeof rightPane.sync_layout === 'function') rightPane.sync_layout();
     }
 
     function ensure_splitter() {
@@ -235,12 +263,34 @@ export function create_compare_manager(options = {}) {
 
     // ---------- 窗口尺寸變化（維持 cover 覆蓋，避免暴露不可批注空白） ----------
 
-    function handle_window_resize() {
+    function handle_window_resize(deferRender = false) {
         if (destroyed || !active) return;
+        const cfg = getConfig() || {};
+        const dimensions = [cfg.canvasW, cfg.canvasH];
+        for (const paneId of COMPARE_PANES) {
+            const element = panes[paneId] && panes[paneId].element;
+            if (element && typeof element.getBoundingClientRect === 'function') {
+                const rect = element.getBoundingClientRect();
+                dimensions.push(rect.width, rect.height);
+            } else {
+                dimensions.push(0, 0);
+            }
+        }
+        const signature = dimensions.join(':');
+        if (signature === lastResizeSignature) {
+            if (!deferRender) {
+                for (const paneId of COMPARE_PANES) {
+                    const pane = panes[paneId];
+                    if (pane && typeof pane.finish_resize === 'function') pane.finish_resize();
+                }
+            }
+            return;
+        }
+        lastResizeSignature = signature;
         for (const paneId of COMPARE_PANES) {
             const pane = panes[paneId];
             if (pane && typeof pane.handle_resize === 'function') {
-                try { pane.handle_resize(); } catch { /* 单窗格失败不影响另一窗格 */ }
+                try { pane.handle_resize({ deferRender }); } catch { /* 单窗格失败不影响另一窗格 */ }
             }
         }
     }
@@ -252,7 +302,20 @@ export function create_compare_manager(options = {}) {
         if (!target || typeof target.addEventListener !== 'function') return;
         resizeTarget = target;
         resizeHandler = () => {
-            handle_window_resize();
+            lastResizeSignature = null;
+            if (splitter && typeof splitter.invalidate_rect === 'function') {
+                splitter.invalidate_rect();
+            }
+            if (resizeFrameId === null) {
+                if (typeof requestAnimationFrame === 'function') {
+                    resizeFrameId = requestAnimationFrame(() => {
+                        resizeFrameId = null;
+                        handle_window_resize(true);
+                    });
+                } else {
+                    handle_window_resize(true);
+                }
+            }
             // 主路径窗口 resize 防抖 150ms 后才更新 DRAW_CONFIG.screenW/H/canvasW/H，
             // 延迟补一次读取新配置（期间退出/销毁则忽略，定时器退出时清理）
             if (resizeTimer) clearTimeout(resizeTimer);
@@ -269,11 +332,16 @@ export function create_compare_manager(options = {}) {
             clearTimeout(resizeTimer);
             resizeTimer = null;
         }
+        if (resizeFrameId !== null) {
+            if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(resizeFrameId);
+            resizeFrameId = null;
+        }
         if (resizeTarget && resizeHandler && typeof resizeTarget.removeEventListener === 'function') {
             try { resizeTarget.removeEventListener('resize', resizeHandler); } catch { /* 替身容错 */ }
         }
         resizeTarget = null;
         resizeHandler = null;
+        lastResizeSignature = null;
     }
 
     // ---------- 生命週期 ----------
@@ -301,33 +369,12 @@ export function create_compare_manager(options = {}) {
         if (leftSrc && panes.left) panes.left.load_image(leftSrc, params.leftMeta || null);
         const wantActive = params.activePaneId === COMPARE_PANE_RIGHT ? COMPARE_PANE_RIGHT : COMPARE_PANE_LEFT;
         set_active(wantActive);
-        // 兩窗格輸入/手勢就緒（各自實例）；同時確保兩窗格各自調度器就緒
-        // （每窗格獨立實例，退出時兩者一併銷燬；渲染仍按需調度，不在此處觸發）
+        // 兩窗格輸入/手勢就緒（各自實例）；GPU 預熱只分配給活動窗格，
+        // 非活動窗格在首次繪製時按需初始化，避免空窗格提前建立預覽資源。
         for (const paneId of COMPARE_PANES) {
             const pane = panes[paneId];
             if (!pane) continue;
             if (!pane.input) pane.attach_input();
-            // 進入時預熱（fire-and-forget，失敗靜默——首筆走既有惰性路徑）：
-            // 把 GPU 冷啟動（requestAdapter/requestDevice/管線編譯）從「第一筆」
-            // 關鍵路徑搬到進入對照的空檔。窗格首筆實測 begin.wall 冷 600-1300ms
-            // vs 熱 <50ms，此後兩處獨立冷初始化各消一處：
-            //  - 調度器表面：prewarm 僅在 phase===WEBGPU 生效，先 init() 定後端；
-            //  - 預覽 stage：stage.prewarm()（建表面+核心 init，不渲染不呈現）。
-            if (typeof pane.get_scheduler === 'function') {
-                Promise.resolve(pane.get_scheduler()).then(async (sched) => {
-                    if (!sched || pane.destroyed) return null;
-                    if (typeof sched.init === 'function') await sched.init().catch(() => false);
-                    if (typeof sched.prewarm === 'function') await sched.prewarm().catch(() => false);
-                    return sched;
-                }).catch(() => null);
-            }
-            if (typeof pane.get_preview_stage === 'function') {
-                Promise.resolve(pane.get_preview_stage()).then((stage) => {
-                    if (!stage || pane.destroyed) return false;
-                    if (typeof stage.prewarm !== 'function') return false;
-                    return stage.prewarm().catch(() => false);
-                }).catch(() => false);
-            }
         }
         return { entered: true, activePaneId };
     }
@@ -342,6 +389,10 @@ export function create_compare_manager(options = {}) {
     async function exit() {
         if (destroyed || !active) return { exited: false, cancelled: false };
         detach_resize();
+        if (layoutFrameId !== null) {
+            if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(layoutFrameId);
+            layoutFrameId = null;
+        }
         // 銷燬前先收集兩窗格快照（快照內含 imageMeta，供主線程匹配 imageList 條目回存）
         const allSnapshots = {};
         for (const paneId of COMPARE_PANES) {

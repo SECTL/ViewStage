@@ -167,6 +167,9 @@ export function create_compare_pane(options = {}) {
     const zoomDamper = new ZoomWallDamper();
     let zooming = false;          // 縮放進行中（滾輪事件流未 settle；視覺僅由 CSS transform 承擔）
     let zoomSettleTimer = null;   // 滾輪 settle 防抖計時器（pinch 接管/銷燬時取消）
+    let resizeRenderPending = false;
+    let previewPendingItems = [];
+    let previewSubmitRafId = null;
 
     // ---------- 內部：表面與變換 ----------
 
@@ -320,14 +323,17 @@ export function create_compare_pane(options = {}) {
             fallbackCanvas.width = nextW;
             fallbackCanvas.height = nextH;
         }
-        if (fallbackCanvas.style) {
-            const cssW = view.canvasW + 'px';
-            const cssH = view.canvasH + 'px';
-            if (fallbackCanvas.style.width !== cssW) fallbackCanvas.style.width = cssW;
-            if (fallbackCanvas.style.height !== cssH) fallbackCanvas.style.height = cssH;
-        }
+        _sync_fallback_canvas_css_size();
         fallbackCtx = (typeof fallbackCanvas.getContext === 'function')
             ? fallbackCanvas.getContext('2d') : null;
+    }
+
+    function _sync_fallback_canvas_css_size() {
+        if (!fallbackCanvas || !fallbackCanvas.style) return;
+        const cssW = view.canvasW + 'px';
+        const cssH = view.canvasH + 'px';
+        if (fallbackCanvas.style.width !== cssW) fallbackCanvas.style.width = cssW;
+        if (fallbackCanvas.style.height !== cssH) fallbackCanvas.style.height = cssH;
     }
 
     /**
@@ -340,8 +346,10 @@ export function create_compare_pane(options = {}) {
         const offset = _pane_offset();
         const localX = view.canvasX - offset.x;
         const localY = view.canvasY - offset.y;
-        wrapper.style.transform =
-            `translate3d(${localX}px, ${localY}px, 0) scale(${view.scale})`;
+        const transform = `translate3d(${localX}px, ${localY}px, 0) scale(${view.scale})`;
+        if (wrapper.style.transform !== transform) {
+            wrapper.style.transform = transform;
+        }
     }
 
     /**
@@ -410,10 +418,12 @@ export function create_compare_pane(options = {}) {
      * 窗口/窗格尺寸變化（或配置畫布尺寸變化）後重新對齊本窗格：
      * 讀取最新 config 畫布尺寸 → 同步 wrapper 盒尺寸 → 重排圖片 →
      * 以新窗格視口計算 cover 下限，若當前 scale 不足則提升到 cover 並居中，
-     * 否則夾緊平移，最後刷新 transform/調度器視圖並觸發重繪。
+     * 否則夾緊平移，最後刷新 transform。連續 resize 時可延後表面尺寸更新與筆跡
+     * 重繪，待管理器防抖收尾時調用 finish_resize() 一次性完成。
      * 不觸碰對側窗格與單圖主路徑 state。
+     * @param {{deferRender?: boolean}} [options]
      */
-    function handle_resize() {
+    function handle_resize(options = {}) {
         if (destroyed) return;
         const cfg = getConfig() || {};
         const nextW = Number(cfg.canvasW);
@@ -441,6 +451,20 @@ export function create_compare_pane(options = {}) {
         }
         _layout_image();
         _apply_transform();
+        if (options.deferRender === true) {
+            _sync_fallback_canvas_css_size();
+            resizeRenderPending = true;
+            return;
+        }
+        resizeRenderPending = false;
+        _size_fallback_canvas();
+        _sync_view();
+        schedule_render();
+    }
+
+    function finish_resize() {
+        if (destroyed || !resizeRenderPending) return;
+        resizeRenderPending = false;
         _size_fallback_canvas();
         _sync_view();
         schedule_render();
@@ -797,6 +821,37 @@ export function create_compare_pane(options = {}) {
         };
     }
 
+    async function _flush_preview_items() {
+        previewSubmitRafId = null;
+        if (!previewing || !previewStage || previewStage.destroyed || previewStage.unavailable) return;
+        if (previewPendingItems.length === 0) return;
+        const items = previewPendingItems;
+        previewPendingItems = [];
+        try {
+            const ok = await previewStage.submit_segments(items);
+            if (!ok) {
+                previewing = false;
+                schedule_render();
+            }
+        } catch {
+            previewing = false;
+            schedule_render();
+        }
+    }
+
+    function _schedule_preview_submit() {
+        if (!previewing) return;
+        if (previewSubmitRafId !== null) return;
+        if (typeof requestAnimationFrame === 'function') {
+            previewSubmitRafId = requestAnimationFrame(() => {
+                previewSubmitRafId = null;
+                _flush_preview_items().catch(() => { previewing = false; });
+            });
+        } else {
+            Promise.resolve().then(() => _flush_preview_items().catch(() => { previewing = false; }));
+        }
+    }
+
     async function _begin_stroke(clientX, clientY) {
         // 落筆即成為活動窗格（調度層接管高亮與路由）
         if (typeof onActivateRequest === 'function') onActivateRequest();
@@ -835,12 +890,11 @@ export function create_compare_pane(options = {}) {
         currentStroke.points.push({ fromX: item.fromX, fromY: item.fromY, toX: item.toX, toY: item.toY });
         currentStroke.storedWidths.push(item.lineWidth);
         if (previewing && previewStage && !previewStage.destroyed && !previewStage.unavailable) {
-            try {
-                const ok = await previewStage.submit_segments([item]);
-                if (!ok) previewing = false;
-            } catch { previewing = false; }
+            previewPendingItems.push(item);
+            _schedule_preview_submit();
+            return;
         }
-        if (!previewing) schedule_render();
+        schedule_render();
     }
 
     async function _end_stroke(clientX, clientY) {
@@ -857,6 +911,11 @@ export function create_compare_pane(options = {}) {
         currentStroke = null;
         history.push(stroke);
         if (previewing && previewStage && !previewStage.destroyed && !previewStage.unavailable) {
+            if (previewSubmitRafId !== null && typeof cancelAnimationFrame === 'function') {
+                cancelAnimationFrame(previewSubmitRafId);
+                previewSubmitRafId = null;
+            }
+            await _flush_preview_items();
             try { await previewStage.end(item ? [item] : []); } catch { /* 全量渲染兜底 */ }
             previewing = false;
         }
@@ -1189,6 +1248,11 @@ export function create_compare_pane(options = {}) {
         destroyed = true;
         // 取消縮放 settle 防抖與待執行渲染幀（銷燬後回調不得再觸達窗格狀態）
         _cancel_zoom_settle();
+        if (previewSubmitRafId !== null && typeof cancelAnimationFrame === 'function') {
+            try { cancelAnimationFrame(previewSubmitRafId); } catch { /* 替身可能無此事實 */ }
+        }
+        previewSubmitRafId = null;
+        previewPendingItems = [];
         if (renderRafId !== null && typeof cancelAnimationFrame === 'function') {
             try { cancelAnimationFrame(renderRafId); } catch { /* 替身可能無此事實 */ }
             renderRafId = null;
@@ -1252,6 +1316,7 @@ export function create_compare_pane(options = {}) {
         image_rect,
         sync_layout,
         handle_resize,
+        finish_resize,
         set_active,
         attach_input,
         detach_input,

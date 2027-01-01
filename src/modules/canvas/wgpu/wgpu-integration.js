@@ -200,6 +200,7 @@ export function create_wgpu_integration(options = {}) {
                     dpr: 1, ready: false, dirty: true, surfaceWidth: 0, surfaceHeight: 0,
                     surfaceLogicalWidth: 0, surfaceLogicalHeight: 0,
                     pixelScaleX: 1, pixelScaleY: 1, presentRect: undefined,
+                    strokeScratch: [],
                 };
                 tileInfos.push(info);
                 tileMap.set(info.key, info);
@@ -405,6 +406,7 @@ export function create_wgpu_integration(options = {}) {
             info.pixelScaleX = 1;
             info.pixelScaleY = 1;
             info.presentRect = undefined;
+            info.strokeScratch.length = 0;
         }
         allDirty = true;
         _reset_stroke_index();
@@ -475,15 +477,14 @@ export function create_wgpu_integration(options = {}) {
 
     function _remove_stroke_index_suffix(start) {
         while (strokeSpatialIndex.entries.length > start) {
-            const index = strokeSpatialIndex.entries.length - 1;
             const entry = strokeSpatialIndex.entries.pop();
             strokeSpatialIndex.bounds.pop();
             for (const key of entry.keys) {
                 const bucket = strokeSpatialIndex.buckets.get(key);
                 if (!bucket) continue;
-                if (bucket[bucket.length - 1] === index) bucket.pop();
+                if (bucket[bucket.length - 1] === entry) bucket.pop();
                 else {
-                    const position = bucket.lastIndexOf(index);
+                    const position = bucket.lastIndexOf(entry);
                     if (position >= 0) bucket.splice(position, 1);
                 }
                 if (bucket.length === 0) strokeSpatialIndex.buckets.delete(key);
@@ -512,7 +513,7 @@ export function create_wgpu_integration(options = {}) {
         for (const key of keys) {
             let bucket = strokeSpatialIndex.buckets.get(key);
             if (!bucket) strokeSpatialIndex.buckets.set(key, bucket = []);
-            bucket.push(index);
+            bucket.push(entry);
         }
     }
 
@@ -534,15 +535,6 @@ export function create_wgpu_integration(options = {}) {
         for (let i = start; i < strokes.length; i++) _append_stroke_index_entry(strokes, i, opts);
         strokeSpatialIndex.source = strokes;
         return strokeSpatialIndex;
-    }
-
-    function _index_for_tiles(targetKeys) {
-        const index = new Map();
-        for (const key of targetKeys) {
-            const entries = strokeSpatialIndex.buckets.get(key);
-            if (entries) index.set(key, entries);
-        }
-        return index;
     }
 
     function _same_present_rect(a, b) {
@@ -603,28 +595,46 @@ export function create_wgpu_integration(options = {}) {
         return changed;
     }
 
-    async function _render_tile(info, strokes, view, opts, dpr, precomputedBounds, indexedStrokeIndices) {
+    async function _render_tile(info, strokes, view, opts, dpr, precomputedBounds, indexedStrokeEntries) {
         const t0 = _now();
+        const canTrustStablePrefix = !!(info.ready && info.renderer);
         const r = await _ensure_tile_renderer(info, dpr);
         const presentRectChanged = _apply_tile_present_rect(info, view);
         const tEnsure = _now();
         const renderOpts = _tile_render_opts(info, view, opts);
         // 裁剪到当前瓦片：renderer 的 _canvas_rect() 是 tile-local(0..w,0..h)，
         // 但笔画坐标是全局 canvas 坐标；不能把全局 tile rect 交给 renderer 去与 local full 求交。
-        const tileStrokes = [];
-        if (indexedStrokeIndices) {
-            for (const index of indexedStrokeIndices) tileStrokes.push(strokes[index]);
+        const tileStrokes = info.strokeScratch;
+        const previousCount = tileStrokes.length;
+        let candidateCount = 0;
+        let stablePrefixCount = 0;
+        let prefixMatches = true;
+        const appendCandidate = (stroke) => {
+            if (prefixMatches && candidateCount < previousCount && tileStrokes[candidateCount] === stroke) {
+                stablePrefixCount++;
+            } else {
+                prefixMatches = false;
+            }
+            tileStrokes[candidateCount++] = stroke;
+        };
+        if (indexedStrokeEntries) {
+            for (const entry of indexedStrokeEntries) appendCandidate(entry.stroke);
         } else {
             for (let i = 0; i < strokes.length; i++) {
                 const s = strokes[i];
                 const sb = precomputedBounds ? precomputedBounds[i] : undefined;
                 if (sb === null) continue; // cheap reject: no bounds
                 if (sb !== undefined && sb !== null && !_rects_overlap(sb, info.rect)) continue; // cheap AABB reject
-                if (_stroke_intersects_tile(s, info.rect, opts, sb === undefined ? undefined : sb)) tileStrokes.push(s);
+                if (_stroke_intersects_tile(s, info.rect, opts, sb === undefined ? undefined : sb)) appendCandidate(s);
             }
         }
+        tileStrokes.length = candidateCount;
+        // 历史笔画提交后不可变；候选数组按引用核对前缀，尾笔始终保留签名校验。
+        stablePrefixCount = canTrustStablePrefix
+            ? Math.min(stablePrefixCount, Math.max(0, Math.min(previousCount, candidateCount) - 1))
+            : 0;
         const tFilter = _now();
-        const ok = await r.render_document(tileStrokes, renderOpts);
+        const ok = await r.render_document(tileStrokes, renderOpts, { stablePrefixCount });
         if (ok && presentRectChanged && !(r.last_frame?.compositeCalls > 0)) {
             if (!(await r.present_surface())) throw new Error('呈现驻留表面失败');
         }
@@ -689,15 +699,10 @@ export function create_wgpu_integration(options = {}) {
             try {
                 let renderedTiles = 0;
                 let list = null;
-                let listTileIndex = null;
                 const ensureListAndBounds = () => {
                     if (list) return;
                     list = Array.isArray(getStrokes?.()) ? getStrokes() : [];
-                    const targetKeys = new Set(affected
-                        .filter((info) => visible.has(info.key))
-                        .map((info) => info.key));
                     _sync_stroke_index(list, opts);
-                    listTileIndex = _index_for_tiles(targetKeys);
                 };
                 for (const info of affected) {
                     const isVisible = visible.has(info.key);
@@ -738,7 +743,7 @@ export function create_wgpu_integration(options = {}) {
                             info.canvas.style.height = info.rect.height + 'px';
                         }
                         await _render_tile(info, list, view, opts, dpr,
-                            strokeSpatialIndex.bounds, listTileIndex.get(info.key) || []);
+                            strokeSpatialIndex.bounds, strokeSpatialIndex.buckets.get(info.key) || []);
                         renderedTiles++;
                         _perf_log(`add_stroke.rebuild tile=${info.key} dpr=${dpr}`, _now() - tTile, { tile: info.key, dpr, append: false, dirty: info.dirty, ready: info.ready });
                     }
@@ -820,10 +825,6 @@ export function create_wgpu_integration(options = {}) {
             agg.strokes = list.length;
             if (probe_enabled()) { probe_count('runs', agg.runs); probe_count('strokes', list.length); }
 
-            const tileStrokeIndex = visible.size < tileInfos.length
-                ? _index_for_tiles(visible)
-                : null;
-
             let renderedTiles = 0;
             const renderOrder = cachedRenderOrder.length === tileInfos.length ? cachedRenderOrder : tileInfos;
             const renderTiles = async () => {
@@ -854,7 +855,8 @@ export function create_wgpu_integration(options = {}) {
                         info.canvas.style.height = info.rect.height + 'px';
                     }
                     const frame = await _render_tile(info, list, view, opts, dpr,
-                        strokeSpatialIndex.bounds, tileStrokeIndex ? tileStrokeIndex.get(info.key) || [] : null);
+                        strokeSpatialIndex.bounds,
+                        strokeSpatialIndex.buckets.get(info.key) || []);
                     renderedTiles++;
                     if (probe_enabled()) probe_count('render_calls');
                     if (frame) {

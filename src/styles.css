@@ -208,7 +208,7 @@ body {
     z-index: 9;
     border: 2px solid var(--color-error);
     border-radius: 0;
-    background-color: rgba(239, 68, 68, 0.4);
+    background-color: rgb(var(--color-error-rgb) / 0.4);
     pointer-events: none;
     display: none;
     transform-origin: center center;
@@ -223,14 +223,15 @@ body {
 .palm-eraser-hint {
     position: absolute;
     z-index: 9;
-    border: 3px dashed #3b82f6;
+    border: 3px dashed var(--color-brand-accent);
     border-radius: 0;
-    background-color: rgba(59, 130, 246, 0.15);
+    background-color: rgb(var(--color-brand-accent-rgb) / var(--tint-accent-bg));
     pointer-events: none;
     display: none;
     transform-origin: center center;
     contain: layout style;
-    box-shadow: 0 0 0 1px rgba(59, 130, 246, 0.5), inset 0 0 0 1px rgba(59, 130, 246, 0.3);
+    box-shadow: 0 0 0 1px rgb(var(--color-brand-accent-rgb) / var(--tint-accent-border-hover)),
+        inset 0 0 0 1px rgb(var(--color-brand-accent-rgb) / var(--tint-accent-border));
 }
 
 .palm-eraser-hint.active {
@@ -245,7 +246,7 @@ body {
     left: 50%;
     width: 8px;
     height: 8px;
-    background: #3b82f6;
+    background: var(--color-brand-accent);
     border-radius: 50%;
     transform: translate(-50%, -50%);
     opacity: 0.8;
@@ -458,7 +459,7 @@ body {
     text-align: left;
     margin: 16px 0;
     padding: 12px;
-    background: rgba(255, 255, 255, 0.05);
+    background: var(--color-surface-soft);
     border-radius: 8px;
     max-height: 200px;
     overflow-y: auto;
@@ -680,9 +681,9 @@ body {
     gap: var(--spacing-xs);
     padding: var(--spacing-xs) var(--spacing-md);
     height: var(--btn-height-sm);
-    background: rgba(59, 130, 246, 0.2);
+    background: rgb(var(--color-brand-accent-rgb) / var(--tint-accent-bg));
     color: var(--color-brand-accent);
-    border: 1px solid rgba(59, 130, 246, 0.3);
+    border: 1px solid rgb(var(--color-brand-accent-rgb) / var(--tint-accent-border));
     border-radius: var(--rounded-md);
     font-size: 12px;
     font-weight: 500;
@@ -692,8 +693,8 @@ body {
 }
 
 .btn-action:hover {
-    background: rgba(59, 130, 246, 0.3);
-    border-color: rgba(59, 130, 246, 0.4);
+    background: rgb(var(--color-brand-accent-rgb) / var(--tint-accent-bg-hover));
+    border-color: rgb(var(--color-brand-accent-rgb) / var(--tint-accent-border-hover));
 }
 
 .btn-action:disabled {
@@ -709,9 +710,9 @@ body {
     gap: var(--spacing-xs);
     padding: var(--spacing-xs) var(--spacing-md);
     height: var(--btn-height-sm);
-    background: rgba(239, 68, 68, 0.2);
+    background: rgb(var(--color-error-rgb) / var(--tint-error-bg));
     color: var(--color-error);
-    border: 1px solid rgba(239, 68, 68, 0.3);
+    border: 1px solid rgb(var(--color-error-rgb) / var(--tint-error-border));
     border-radius: var(--rounded-md);
     font-size: 12px;
     font-weight: 500;
@@ -721,8 +722,8 @@ body {
 }
 
 .btn-reset:hover {
-    background: rgba(239, 68, 68, 0.3);
-    border-color: rgba(239, 68, 68, 0.4);
+    background: rgb(var(--color-error-rgb) / var(--tint-error-bg-hover));
+    border-color: rgb(var(--color-error-rgb) / var(--tint-error-border-hover));
 }
 
 .btn-back {
@@ -812,8 +813,8 @@ body {
 }
 
 .sidebar-btn.active {
-    background: rgba(59, 130, 246, 0.2);
-    border-color: rgba(59, 130, 246, 0.3);
+    background: rgb(var(--color-brand-accent-rgb) / var(--tint-accent-bg));
+    border-color: rgb(var(--color-brand-accent-rgb) / var(--tint-accent-border));
     color: var(--color-brand-accent);
 }
 
@@ -857,8 +858,8 @@ body {
 }
 
 .btn-clear-cache:hover {
-    background: rgba(239, 68, 68, 0.2);
-    border-color: rgba(239, 68, 68, 0.3);
+    background: rgb(var(--color-error-rgb) / var(--tint-error-bg));
+    border-color: rgb(var(--color-error-rgb) / var(--tint-error-border));
     color: var(--color-error);
 }
 
@@ -1089,6 +1090,8 @@ body {
     transform: translate(-50%, -50%);
     z-index: 5;
     display: none;
+    box-sizing: border-box;
+    max-width: calc(100% - 32px);
     padding: 12px 20px;
     border: 1px dashed var(--color-hairline);
     border-radius: var(--rounded-md);
@@ -1098,7 +1101,9 @@ body {
     box-shadow: var(--shadow-md);
     color: var(--color-body);
     font-size: 14px;
-    white-space: nowrap;
+    line-height: 1.5;
+    text-align: center;
+    overflow-wrap: anywhere;
     pointer-events: none;
 }
 
@@ -1147,14 +1152,25 @@ body {
     background: var(--color-surface-elevated);
 }
 
+.compare-divider:focus-visible {
+    outline: 2px solid var(--color-brand-accent);
+    outline-offset: -2px;
+}
+
+.compare-divider:focus-visible .compare-divider-grip {
+    height: 64px;
+    box-shadow: 0 0 0 4px rgb(var(--color-brand-accent-rgb) / var(--tint-accent-soft)),
+                var(--shadow-md);
+}
+
 /* ---- 退出控件（毛玻璃浮层，与工具栏底色约定一致；悬停转危险色） ---- */
 .compare-exit-btn {
     position: absolute;
-    top: 56px;
+    top: 12px;
     right: 12px;
     z-index: 10;
-    width: 36px;
-    height: 36px;
+    width: 40px;
+    height: 40px;
     border: 1px solid var(--color-hairline);
     border-radius: var(--rounded-md);
     background: var(--blur-bg);
@@ -1172,6 +1188,24 @@ body {
     background: var(--color-error);
     border-color: var(--color-error);
     color: var(--color-on-primary);
+}
+
+.compare-exit-btn:focus-visible {
+    outline: 2px solid var(--color-brand-accent);
+    outline-offset: 2px;
+}
+
+@media (max-width: 520px) {
+    .compare-pane-hint {
+        max-width: calc(100% - 20px);
+        padding: 10px 12px;
+        font-size: 12px;
+    }
+
+    .compare-exit-btn {
+        top: 8px;
+        right: 8px;
+    }
 }
 
 /* btnCompare 内联图标与兄弟按钮（<img data-icon>）视觉对齐：

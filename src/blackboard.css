@@ -1,5 +1,5 @@
 /**
- * ViewStage 小黑板 — 仅保留面板/画布定位，工具栏按钮复用主题 CSS
+ * ViewStage 小黑板 — 面板/画布定位与主题画布令牌，工具栏按钮复用主题 CSS
  */
 
 /* ===== 面板 ===== */
@@ -7,7 +7,7 @@
     position: fixed;
     inset: 0;
     z-index: 10;
-    background: #111;
+    background: var(--color-canvas);
     transform: translateY(-100%);
     transition: transform 0.35s cubic-bezier(0.25, 0.46, 0.45, 0.94);
     overflow: hidden;
@@ -64,7 +64,7 @@
     position: absolute;
     top: 0;
     left: 0;
-    background: #1a1a1a;
+    background: var(--color-canvas);
     touch-action: none;
     pointer-events: none;
 }

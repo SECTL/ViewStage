@@ -111,6 +111,30 @@ export function create_split_controller(options = {}) {
     let ratio = SPLIT_DEFAULT_RATIO;
     let dragging = false;
     let detached = false;
+    let cachedRect = null;
+    let pendingClientX = null;
+    let pendingFrame = null;
+
+    function cancel_pending_frame() {
+        if (pendingFrame === null || pendingFrame === undefined) return;
+        if (typeof cancelAnimationFrame === 'function') {
+            cancelAnimationFrame(pendingFrame);
+        }
+        pendingFrame = null;
+    }
+
+    function flush_pending_move() {
+        if (pendingClientX === null) return false;
+        cancel_pending_frame();
+        const clientX = pendingClientX;
+        pendingClientX = null;
+        if (!cachedRect) {
+            cachedRect = typeof getRect === 'function' ? getRect() : { left: 0, width: 0 };
+        }
+        const rect = cachedRect;
+        emit(ratio_from_pointer(clientX, rect, min, max), 'drag');
+        return true;
+    }
 
     function emit(next, source) {
         ratio = clamp_split_ratio(next, min, max);
@@ -127,22 +151,37 @@ export function create_split_controller(options = {}) {
         if (detached || dragging) return;
         // 只接主鍵 / 觸摸；右鍵菜單不觸發拖動
         if (ev && ev.button !== undefined && ev.button !== 0) return;
+        cachedRect = typeof getRect === 'function'
+            ? getRect()
+            : { left: 0, width: 0 };
         set_dragging(true);
         if (dividerSurface && typeof dividerSurface.setPointerCapture === 'function' && ev && ev.pointerId !== undefined) {
             try { dividerSurface.setPointerCapture(ev.pointerId); } catch { /* 替身無此事實 */ }
         }
         if (ev && typeof ev.preventDefault === 'function') ev.preventDefault();
-        emit(ratio_from_pointer(ev && ev.clientX, getRect(), min, max), 'drag');
+        emit(ratio_from_pointer(ev && ev.clientX, cachedRect, min, max), 'drag');
     }
 
     function on_pointer_move(ev) {
         if (detached || !dragging) return;
-        emit(ratio_from_pointer(ev && ev.clientX, getRect(), min, max), 'drag');
+        if (!ev) return;
+        pendingClientX = Number(ev.clientX) || 0;
+        if (pendingFrame !== null) return;
+        if (typeof requestAnimationFrame === 'function') {
+            pendingFrame = requestAnimationFrame(() => {
+                pendingFrame = null;
+                flush_pending_move();
+            });
+        } else {
+            flush_pending_move();
+        }
     }
 
     function on_pointer_up(ev) {
         if (detached || !dragging) return;
+        flush_pending_move();
         set_dragging(false);
+        cachedRect = null;
         if (dividerSurface && typeof dividerSurface.releasePointerCapture === 'function' && ev && ev.pointerId !== undefined) {
             try { dividerSurface.releasePointerCapture(ev.pointerId); } catch { /* 替身無此事實 */ }
         }
@@ -189,11 +228,16 @@ export function create_split_controller(options = {}) {
         set_ratio(next, source = 'api') { emit(next, source); },
         /** 復位 50/50 */
         reset() { emit(SPLIT_DEFAULT_RATIO, 'reset'); },
+        /** 窗口/佈局變化後失效拖動期間的容器矩形快取 */
+        invalidate_rect() { cachedRect = null; },
 
         /** 卸載所有監聽（冪等） */
         detach() {
             if (detached) return;
             detached = true;
+            cancel_pending_frame();
+            pendingClientX = null;
+            cachedRect = null;
             set_dragging(false);
             if (dividerSurface && typeof dividerSurface.removeEventListener === 'function') {
                 dividerSurface.removeEventListener('pointerdown', on_pointer_down);

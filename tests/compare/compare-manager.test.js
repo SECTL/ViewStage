@@ -13,14 +13,14 @@ function makeManager(extra = {}) {
 }
 
 describe('进入 / 退出生命周期', () => {
-    test('进入：两窗格 + 各一调度器，左窗格活动，视图可见', async () => {
+    test('进入：两窗格就绪，空窗格不提前创建调度器', async () => {
         const { manager, fixture } = makeManager();
         const r = await manager.enter();
         assert.deepEqual(r, { entered: true, activePaneId: 'left' });
         assert.equal(manager.is_active, true);
         assert.equal(manager.pane_count, 2);
-        assert.equal(manager.scheduler_count, 2, '每窗格一个调度器实例');
-        assert.equal(fixture.scheduler.instances.length, 2);
+        assert.equal(manager.scheduler_count, 2, '两窗格句柄均已就绪');
+        assert.equal(fixture.scheduler.instances.length, 1, '左侧已有图片，右侧按需创建调度器');
         assert.equal(fixture.domElements.compareView.hidden, false);
         assert.equal(fixture.domElements.comparePaneLeft.classList.contains('compare-pane-active'), true);
         assert.equal(fixture.domElements.comparePaneRight.classList.contains('compare-pane-active'), false);
@@ -44,23 +44,53 @@ describe('进入 / 退出生命周期', () => {
         await manager.enter();
         await manager.enter({ activePaneId: 'right' });
         assert.equal(manager.pane_count, 2);
-        assert.equal(fixture.scheduler.instances.length, 2);
+        assert.equal(fixture.scheduler.instances.length, 2, '切换到右侧后按需创建右侧调度器');
         assert.equal(manager.active_pane_id, 'right', '仅刷新活动窗格');
     });
 
-    test('进入时预热两窗格：调度器 init→prewarm、预览 stage prewarm（fire-and-forget）', async () => {
+    test('进入时只预热活动窗格：非活动窗格的预览 stage 按需创建', async () => {
         const { manager, fixture } = makeManager();
         await manager.enter();
         await new Promise((r) => setTimeout(r, 0));   // 排空 fire-and-forget 微任务链
+        assert.equal(fixture.scheduler.instances.length, 1, '左窗格需渲染当前图片，空右窗格不提前建调度器');
+        assert.equal(fixture.scheduler.instances[0].initialized, true);
+        assert.equal(fixture.scheduler.instances[0].prewarmCalls, 1);
+        assert.equal(fixture.preview.instances.length, 1, '仅活动窗格创建预览 stage');
+        assert.equal(fixture.preview.instances[0].prewarmCalls, 1);
+        const inactiveStage = await manager.panes.right.get_preview_stage();
+        assert.ok(inactiveStage, '非活动窗格首次需要时仍可创建预览 stage');
+        assert.equal(fixture.preview.instances.length, 2);
+        assert.equal(fixture.preview.instances[1].prewarmCalls || 0, 0);
+    });
+
+    test('指定右窗格为活动窗格时预热右侧预览 stage', async () => {
+        const { manager, fixture } = makeManager();
+        await manager.enter({ activePaneId: 'right' });
+        await new Promise((r) => setTimeout(r, 0));
+        assert.equal(manager.active_pane_id, 'right');
+        assert.equal(fixture.preview.instances.length, 1);
+        assert.equal(fixture.preview.instances[0].prewarmCalls, 1);
+    });
+
+    test('切换活动窗格后立即按需预热新活动窗格', async () => {
+        const { manager, fixture } = makeManager();
+        await manager.enter();
+        await new Promise((r) => setTimeout(r, 0));
+        assert.equal(fixture.scheduler.instances.length, 1);
+        assert.equal(fixture.preview.instances.length, 1);
+
+        manager.set_active('right');
+        await new Promise((r) => setTimeout(r, 0));
         assert.equal(fixture.scheduler.instances.length, 2);
-        for (const inst of fixture.scheduler.instances) {
-            assert.equal(inst.initialized, true, '调度器应先 init() 定后端（prewarm 仅 WEBGPU 生效）');
-            assert.equal(inst.prewarmCalls, 1, '每窗格调度器预热一次');
-        }
-        assert.equal(fixture.preview.instances.length, 2, '两窗格预览 stage 实例被创建');
-        for (const inst of fixture.preview.instances) {
-            assert.equal(inst.prewarmCalls, 1, '每窗格预览 stage 预热一次');
-        }
+        assert.equal(fixture.scheduler.instances[1].initialized, true);
+        assert.equal(fixture.scheduler.instances[1].prewarmCalls, 1);
+        assert.equal(fixture.preview.instances.length, 2);
+        assert.equal(fixture.preview.instances[1].prewarmCalls, 1);
+
+        manager.set_active('left');
+        await new Promise((r) => setTimeout(r, 0));
+        assert.equal(fixture.scheduler.instances.length, 2, '切回已预热窗格不重复创建');
+        assert.equal(fixture.preview.instances.length, 2);
     });
 
     test('预热失败静默：调度器/预览 stage 预热抛错不影响进入结果', async () => {
@@ -101,7 +131,11 @@ describe('进入 / 退出生命周期', () => {
         assert.equal(r.exited, true);
         assert.equal(manager.is_active, false);
         assert.equal(manager.scheduler_count, 0, '窗格全數銷燬');
-        assert.equal(fixture.scheduler.calls.filter((c) => c[0] === 'destroy').length, 2);
+        assert.equal(
+            fixture.scheduler.calls.filter((c) => c[0] === 'destroy').length,
+            fixture.scheduler.instances.length,
+            '只销毁实际创建的调度器',
+        );
         assert.equal(fixture.domElements.compareView.hidden, true);
         assert.equal(exits.length, 1);
         assert.equal(exits[0].paneId, 'right', '快照來自退出時的活動窗格');
@@ -360,7 +394,7 @@ describe('分隔线比例', () => {
         assert.equal(rightSync, 0);
         // 比例变化：只同步布局补偿，不重绘笔迹
         manager.set_split_ratio(0.3);
-        assert.equal(leftSync, 1);
+        assert.equal(leftSync, 0, '左窗格原点不变，不重复同步 transform');
         assert.equal(rightSync, 1);
         await new Promise((r) => setTimeout(r, 0));
         assert.deepEqual(
@@ -537,6 +571,31 @@ describe('窗口尺寸变化（resize 保持 cover 覆盖，退出移除监听�
             listenerCount(type) { return (listeners.get(type) || new Set()).size; },
         };
     }
+
+    test('resize 防抖收尾时尺寸未变则跳过第二次窗格重排', async () => {
+        const resizeTarget = makeResizeTarget();
+        const fixture = createCompareFixture();
+        fixture.doc.defaultView = resizeTarget;
+        const manager = create_compare_manager(fixture.options);
+        await manager.enter();
+        const calls = { left: 0, right: 0 };
+        const finishes = { left: 0, right: 0 };
+        for (const id of ['left', 'right']) {
+            const pane = manager.panes[id];
+            const original = pane.handle_resize;
+            const originalFinish = pane.finish_resize;
+            pane.handle_resize = () => {
+                calls[id] += 1;
+                return original({ deferRender: true });
+            };
+            pane.finish_resize = () => { finishes[id] += 1; return originalFinish(); };
+        }
+        resizeTarget.emit('resize');
+        await new Promise((resolve) => setTimeout(resolve, 250));
+        assert.deepEqual(calls, { left: 1, right: 1 }, '即时处理后延迟收尾不重复重排');
+        assert.deepEqual(finishes, { left: 1, right: 1 }, '防抖收尾执行窗格 surface 更新与重绘');
+        await manager.exit();
+    });
 
     test('enter 挂 window resize，窗格变大后 cover 提升、两窗格独立；exit 移除监听', async () => {
         const resizeTarget = makeResizeTarget();

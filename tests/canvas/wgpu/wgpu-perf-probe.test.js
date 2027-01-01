@@ -327,6 +327,7 @@ describe('零开销 — 禁用态（默认关闭）', () => {
         const spy = spyPerfNow();
         try {
             assert.equal(probe_measure('t', (a, b) => a + b, 2, 3), 5);
+            assert.equal(probe_measure('t', (a, b, c) => a + b + c, 1, 2, 3), 6);
             assert.equal(probe_measure('t', (o) => o, sentinel), sentinel, '不得包装返回值');
             assert.throws(() => probe_measure('t', () => { throw new Error('boom'); }), /boom/, '异常透传');
             assert.equal(spy.calls, 0);

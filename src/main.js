@@ -762,7 +762,7 @@ const DRAW_CONFIG = {
     dprStep: 0.25,
     imageSmoothingQuality: 'high',
     baseDpr: window.devicePixelRatio || 1,
-    canvasBgColor: '#2a2a2a',
+    canvasBgColor: ThemeManager.theme_fetch_canvas_bg_color(),
     penColors: [
         '#ef4444', '#f97316', '#eab308', '#22c55e', '#06b6d4',
         '#3b82f6', '#6366f1', '#a855f7', '#ec4899', '#f43f5e',
@@ -3858,7 +3858,7 @@ async function main_save_merged_canvas() {
     const offscreen = main_fetch_offscreen_canvas();
     const mergedCtx = offscreen.ctx;
 
-    mergedCtx.fillStyle = '#3a3a3a';
+    mergedCtx.fillStyle = DRAW_CONFIG.canvasBgColor;
     mergedCtx.fillRect(0, 0, DRAW_CONFIG.canvasW, DRAW_CONFIG.canvasH);
 
     if (dom.imageElement.src) {

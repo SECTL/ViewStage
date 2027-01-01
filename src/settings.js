@@ -598,7 +598,9 @@ document.addEventListener('DOMContentLoaded', async () => {
         if (modeGroup) {
             modeGroup.dataset.active = appearance.themeMode;
             modeGroup.querySelectorAll('.option-btn').forEach(btn => {
-                btn.classList.toggle('active', btn.dataset.value === appearance.themeMode);
+                const active = btn.dataset.value === appearance.themeMode;
+                btn.classList.toggle('active', active);
+                btn.setAttribute('aria-pressed', active ? 'true' : 'false');
             });
         }
 
@@ -1579,6 +1581,20 @@ document.addEventListener('DOMContentLoaded', async () => {
             if (window.ThemeManager?.theme_fetch_accent?.() === key) return;
             settings_preview_accent(key);
             await settings_save_appearance({ themeAccent: key });
+        });
+        accentPicker.addEventListener('keydown', (e) => {
+            if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) return;
+            const swatches = Array.from(accentPicker.querySelectorAll('.accent-swatch'));
+            if (!swatches.length) return;
+            const current = swatches.indexOf(document.activeElement);
+            if (current < 0) return;
+            e.preventDefault();
+            let next = current;
+            if (e.key === 'ArrowLeft') next = (current - 1 + swatches.length) % swatches.length;
+            if (e.key === 'ArrowRight') next = (current + 1) % swatches.length;
+            if (e.key === 'Home') next = 0;
+            if (e.key === 'End') next = swatches.length - 1;
+            swatches[next].focus();
         });
     }
 

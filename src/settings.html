@@ -15,12 +15,15 @@
         var t = JSON.parse(localStorage.getItem('viewstage.theme.last') || 'null') || {};
         var root = document.documentElement;
         root.dataset.mode = (t.mode === 'dark') ? 'dark' : 'light';
-        root.dataset.accent = t.accent || 'blue';
+        var accents = ['blue','green','orange','red','violet','cyan','pink','slate','custom'];
+        root.dataset.accent = accents.indexOf(t.accent) >= 0 ? t.accent : 'blue';
         if (t.accent === 'custom' && /^#[0-9a-fA-F]{6}$/.test(t.custom || '')) {
           root.style.setProperty('--color-brand-accent', t.custom);
           var n = t.custom.slice(1);
           root.style.setProperty('--color-brand-accent-rgb',
             [0,2,4].map(function (i) { return parseInt(n.slice(i, i+2), 16); }).join(' '));
+          root.style.setProperty('--color-brand-accent-light',
+            'color-mix(in srgb, ' + t.custom + ' 65%, white)');
         }
       } catch (_) {}
     })();

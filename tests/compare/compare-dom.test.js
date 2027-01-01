@@ -3,6 +3,7 @@
  */
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import {
     create_compare_view,
     find_compare_dom,
@@ -11,6 +12,14 @@ import {
 import { makeDocument, makeElement } from './helpers.js';
 
 describe('程序化创建对照骨架', () => {
+    test('分屏提示适配窄窗格，键盘焦点可见', () => {
+        const css = readFileSync(new URL('../../src/styles.css', import.meta.url), 'utf8');
+        assert.match(css, /\.compare-pane-hint\s*\{[^}]*max-width:\s*calc\(100% - 32px\)[^}]*overflow-wrap:\s*anywhere/);
+        assert.match(css, /\.compare-divider:focus-visible\s*\{[^}]*outline:\s*2px solid var\(--color-brand-accent\)/);
+        assert.match(css, /\.compare-exit-btn:focus-visible\s*\{[^}]*outline:\s*2px solid var\(--color-brand-accent\)/);
+        assert.match(css, /@media \(max-width: 520px\)\s*\{[\s\S]*?\.compare-pane-hint/);
+    });
+
     test('初始隐藏：hidden=true 且带 compare-hidden 类', () => {
         const dom = create_compare_view({ doc: makeDocument(), container: makeElement('div') });
         assert.equal(dom.root.hidden, true);

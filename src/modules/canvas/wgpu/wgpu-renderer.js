@@ -149,8 +149,7 @@ function strokeGeometryByteLength(geometry) {
     return bytes;
 }
 
-function buildCachedStrokeGeometry(stroke, opts, signature) {
-    const optionsKey = strokeGeometryCacheKey(opts);
+function buildCachedStrokeGeometry(stroke, opts, signature, optionsKey) {
     const cached = STROKE_GEOMETRY_CACHE.get(stroke);
     if (cached && cached.signature === signature && cached.optionsKey === optionsKey) {
         STROKE_GEOMETRY_CACHE.delete(stroke);
@@ -815,10 +814,10 @@ export function create_wgpu_renderer(canvas, options = {}) {
     }
 
     /** 追加一笔：镶嵌 → 写入 CPU 驻留缓冲 → 记账区段（不碰 GPU） */
-    function _append_stroke_resident(stroke, opts) {
+    function _append_stroke_resident(stroke, opts, geometryCacheKey) {
         const r = state.resident;
         const signature = _stroke_signature(stroke);
-        const geometry = buildCachedStrokeGeometry(stroke, opts, signature);
+        const geometry = buildCachedStrokeGeometry(stroke, opts, signature, geometryCacheKey);
         const v0 = r.used.vertices;
         const i0 = r.used.indices;
         if (!geometry) {
@@ -877,7 +876,14 @@ export function create_wgpu_renderer(canvas, options = {}) {
         r.used.indices = 0;
         r.uploaded.vertices = 0;
         r.uploaded.indices = 0;
-        for (let i = 0; i < strokes.length; i++) _append_stroke_resident(strokes[i], opts);
+        let geometryCacheKey;
+        for (let i = 0; i < strokes.length; i++) {
+            if (geometryCacheKey === undefined) {
+                geometryCacheKey = strokeGeometryCacheKey(opts);
+                if (probe_enabled()) probe_count('geometry_cache_key_builds');
+            }
+            _append_stroke_resident(strokes[i], opts, geometryCacheKey);
+        }
     }
 
     /**
@@ -886,13 +892,26 @@ export function create_wgpu_renderer(canvas, options = {}) {
      *  - 'append'  ：纯追加（前缀未动、只在尾部增长）→ 增量镶嵌/上传，保留离屏像素
      *  - 'rebuild' ：截断/中段改写 → 离屏像素必须清空重绘（已画内容无法撤销）
      */
-    function _resident_sync(strokes, opts) {
+    function _resident_sync(strokes, opts, syncHints = {}) {
         const r = state.resident;
         // 复用暂存：大文档下每事件一条 O(N) 数组分配（800 笔 ≈ 6.4KB）被摊掉；
         // 语义不变（只按顺序收有效笔画），reset 时清空以释放旧笔画引用。
         const next = r.syncScratch;
-        next.length = 0;
-        if (Array.isArray(strokes)) {
+        const hintedPrefix = Array.isArray(strokes) && Number.isInteger(syncHints.stablePrefixCount)
+            ? Math.max(0, Math.min(r.strokes.length, strokes.length, syncHints.stablePrefixCount))
+            : 0;
+        if (hintedPrefix > 0) {
+            next.length = hintedPrefix;
+            if (probe_enabled()) probe_count('resident_sync_prefix_reuses', hintedPrefix);
+            for (let i = hintedPrefix; i < strokes.length; i++) {
+                const stroke = strokes[i];
+                if (stroke && typeof stroke === 'object') next.push(stroke);
+                if (probe_enabled()) probe_count('resident_sync_suffix_scans');
+            }
+        } else {
+            next.length = 0;
+        }
+        if (hintedPrefix === 0 && Array.isArray(strokes)) {
             for (const s of strokes) if (s && typeof s === 'object') next.push(s);
         }
         if (r.diverged) {
@@ -905,11 +924,23 @@ export function create_wgpu_renderer(canvas, options = {}) {
         }
         const prev = r.strokes;
         const max = Math.min(prev.length, next.length);
-        let lcp = 0;
-        while (lcp < max && prev[lcp] === next[lcp] && r.signatures[lcp] === _stroke_signature(next[lcp])) lcp++;
+        const verifiedPrefix = Math.min(max, hintedPrefix);
+        let lcp = verifiedPrefix;
+        while (lcp < max && prev[lcp] === next[lcp]) {
+            if (probe_enabled()) probe_count('resident_signature_checks');
+            if (r.signatures[lcp] !== _stroke_signature(next[lcp])) break;
+            lcp++;
+        }
         if (lcp === next.length && next.length === prev.length) return 'none';
         if (lcp === prev.length) {
-            for (let i = prev.length; i < next.length; i++) _append_stroke_resident(next[i], opts);
+            let geometryCacheKey;
+            for (let i = prev.length; i < next.length; i++) {
+                if (geometryCacheKey === undefined) {
+                    geometryCacheKey = strokeGeometryCacheKey(opts);
+                    if (probe_enabled()) probe_count('geometry_cache_key_builds');
+                }
+                _append_stroke_resident(next[i], opts, geometryCacheKey);
+            }
             return 'append';
         }
         if (lcp === next.length) {
@@ -936,7 +967,8 @@ export function create_wgpu_renderer(canvas, options = {}) {
             // PERF-PROBE(P7)：后缀复用命中（O1 后 erase 稳态每笔 +1、rebuilds 不再增长）
             if (probe_enabled()) probe_count('resident_suffix_reuses');
             _resident_truncate_to(lcp);
-            _append_stroke_resident(next[lcp], opts);
+            _append_stroke_resident(next[lcp], opts, strokeGeometryCacheKey(opts));
+            if (probe_enabled()) probe_count('geometry_cache_key_builds');
             return 'rebuild';
         }
         // 兜底：真「中段改写」（前缀只匹配到中间）→ 整表重建（重镶嵌 + 上传水位归零）。
@@ -1433,9 +1465,10 @@ export function create_wgpu_renderer(canvas, options = {}) {
      * 笔画；截断/中段改写清空离屏后全量重绘。
      * @param {Array<Object>} strokes - 完整笔画历史
      * @param {Object} [renderOptions] - 同 render_strokes（几何 + 变换）
+     * @param {{stablePrefixCount?:number}} [syncHints] - 内部调用方确认未变的前缀长度
      * @returns {Promise<boolean>}
      */
-    async function render_document(strokes, renderOptions = {}) {
+    async function render_document(strokes, renderOptions = {}, syncHints = {}) {
         if (state.destroyed) return false;
         if (!(await init())) return false;
         if (probe_enabled()) { probe_gpu_bind(state.device); probe_frame_begin(); }
@@ -1443,7 +1476,7 @@ export function create_wgpu_renderer(canvas, options = {}) {
         const r = state.resident;
         const opts = geometryOptions(renderOptions);
         const prevCount = r.sections.length;
-        const delta = probe_measure('resident_sync', _resident_sync, strokes, opts);
+        const delta = probe_measure('resident_sync', _resident_sync, strokes, opts, syncHints);
         r.lastDelta = delta;
         const dirty = _dirty_rect(prevCount, delta);
         // 「表面失效」三态：从未创建 / 尺寸（DPR）变化 / 上一帧已标记待清空

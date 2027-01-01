@@ -108,6 +108,13 @@ describe('常量', () => {
             assert.deepEqual(cssPresets[key], preset, `${key} 的三件套必须与 CSS 一致`);
         }
     });
+
+    test('主界面工具栏表面和状态使用主题令牌', () => {
+        const css = readFileSync(join(themesDir, 'theme.css'), 'utf8');
+        assert.match(css, /html\[data-window="main"\] \.toolbar-left[\s\S]*?background:\s*var\(--color-surface-elevated\)/);
+        assert.match(css, /html\[data-window="main"\] \.toolbar-btn\.active\s*\{[^}]*--color-brand-accent-rgb/);
+        assert.match(css, /html\[data-window="main"\] \.toolbar-btn\.primary-btn\s*\{[^}]*--color-brand-accent-rgb/);
+    });
 });
 
 // ==================== mode ====================
@@ -221,6 +228,14 @@ describe('accent', () => {
         assert.equal(ThemeManager.theme_fetch_accent_hex(), '#10b981');
         ThemeManager.theme_apply_accent('custom', '#abcdef');
         assert.equal(ThemeManager.theme_fetch_accent_hex(), '#abcdef');
+    });
+
+    test('custom 缺省 Hex 时保留当前自定义色', () => {
+        ThemeManager.theme_apply_accent('custom', '#123456');
+        assert.equal(ThemeManager.theme_apply_accent('custom'), 'custom');
+        assert.equal(ThemeManager.theme_fetch_accent_hex(), '#123456');
+        assert.equal(globalThis.document.documentElement._styleProps.get('--color-brand-accent-light'),
+            'color-mix(in srgb, #123456 65%, white)');
     });
 });
 

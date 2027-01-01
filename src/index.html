@@ -29,12 +29,17 @@
                 if (!t || typeof t !== 'object') return;
                 // 只写合法缓存值；缺失/非法的字段保持现有 dataset（静态默认），不覆盖
                 if (t.mode === 'dark' || t.mode === 'light') root.dataset.mode = t.mode;
-                if (typeof t.accent === 'string' && t.accent) root.dataset.accent = t.accent;
+                var validAccents = ['blue','green','orange','red','violet','cyan','pink','slate','custom'];
+                if (typeof t.accent === 'string' && validAccents.indexOf(t.accent) >= 0) {
+                    root.dataset.accent = t.accent;
+                }
                 if (t.accent === 'custom' && /^#[0-9a-fA-F]{6}$/.test(t.custom || '')) {
                     root.style.setProperty('--color-brand-accent', t.custom);
                     var n = t.custom.slice(1);
                     root.style.setProperty('--color-brand-accent-rgb',
                         [0, 2, 4].map(function (i) { return parseInt(n.slice(i, i + 2), 16); }).join(' '));
+                    root.style.setProperty('--color-brand-accent-light',
+                        'color-mix(in srgb, ' + t.custom + ' 65%, white)');
                 }
             } catch (_) { /* localStorage 不可用（隐私模式等）：静默保留静态默认 */ }
         })();

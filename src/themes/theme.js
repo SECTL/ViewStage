@@ -282,7 +282,10 @@ const ThemeManager = {
      */
     theme_apply_accent(accent, customHex) {
         const root = _root();
-        const custom = this.theme_normalize_hex(customHex);
+        let custom = this.theme_normalize_hex(customHex);
+        if (accent === 'custom' && !custom && this._accent === 'custom') {
+            custom = this.theme_normalize_hex(this._accentCustom);
+        }
         if (accent === 'custom' && custom) {
             this._accent = 'custom';
             this._accentCustom = custom;

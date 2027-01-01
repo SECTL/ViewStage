@@ -188,13 +188,16 @@ export function probe_mark(name) {
  * 区间计时（同步）：禁用态原样调用并返回 fn(a, b) 的结果（不计时、无分配）；
  * 启用态按 name 累加 ms 到当前帧 phases（自动开帧）。最多透传两个参数。
  */
-export function probe_measure(name, fn, a, b) {
-    if (!enabled) return fn(a, b);
-    if (typeof fn !== 'function' || typeof name !== 'string' || name.length === 0) return fn(a, b);
+export function probe_measure(name, fn, a, b, c) {
+    const hasThirdArgument = c !== undefined;
+    if (!enabled) return hasThirdArgument ? fn(a, b, c) : fn(a, b);
+    if (typeof fn !== 'function' || typeof name !== 'string' || name.length === 0) {
+        return hasThirdArgument ? fn(a, b, c) : fn(a, b);
+    }
     const f = ensureOpen();
     const t0 = nowMs();
     try {
-        return fn(a, b);
+        return hasThirdArgument ? fn(a, b, c) : fn(a, b);
     } finally {
         f.phases[name] = (f.phases[name] || 0) + Math.max(0, nowMs() - t0);
     }
