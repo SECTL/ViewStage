@@ -2001,7 +2001,7 @@ function main_setup_gesture_system() {
         }
         if (state.isPalmErasing) {
             const session = main_get_palm_session();
-            const center = session?.getSourceCenter(input.activeEvents);
+            const center = session?.getStableCenter(input.activeEvents);
             if (center) {
                 main_update_palm_erase(center.x, center.y);
             } else if (!session?.sourceIds) {

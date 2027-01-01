@@ -407,4 +407,70 @@ describe('PalmEraserSession', () => {
         await session.end();
         assert.equal(session.sourceIds, null);
     });
+
+    test('getStableCenter 锁定锚点触点，部分手指脱离或移动不改变擦除中心', () => {
+        const host = makeHost();
+        const session = new PalmEraserSession(host);
+        session.start(200, 150, 60, [7, 8, 9]);
+        const evs = [
+            { id: 7, position: { x: 200, y: 150 } },
+            { id: 8, position: { x: 400, y: 350 } },
+            { id: 9, position: { x: 600, y: 550 } },
+        ];
+        const c0 = session.getStableCenter(evs);
+        assert.deepEqual({ x: c0.x, y: c0.y }, { x: 200, y: 150 });
+        assert.equal(session.anchorId, 7, '选择离初始中心最近的触点作为锚点');
+
+        // 其余手指脱离，锚点仍在 → 中心保持不动，不因分母变化跳变
+        const c1 = session.getStableCenter([evs[0]]);
+        assert.deepEqual({ x: c1.x, y: c1.y }, { x: 200, y: 150 });
+
+        // 锚点自身移动 → 中心平滑跟随
+        evs[0].position.x = 240;
+        evs[0].position.y = 190;
+        const c2 = session.getStableCenter(evs);
+        assert.deepEqual({ x: c2.x, y: c2.y }, { x: 240, y: 190 });
+        assert.equal(session.getStableCenter(evs), c2, '复用中心对象，避免每帧 GC');
+    });
+
+    test('锚点离场时切换至最近源触点且跳过跨点擦除线段', () => {
+        const host = makeHost();
+        const session = new PalmEraserSession(host);
+        session.start(200, 150, 60, [7, 8, 9]);
+        const anchor = { id: 7, position: { x: 200, y: 150 } };
+        const near = { id: 8, position: { x: 230, y: 160 } };
+        const far = { id: 9, position: { x: 800, y: 900 } };
+        session.getStableCenter([anchor, near, far]);
+        host.calls.length = 0;
+
+        const c1 = session.getStableCenter([near, far]);
+        assert.equal(session.anchorId, 8, '切换到离当前擦除位置最近的源触点');
+        assert.deepEqual({ x: c1.x, y: c1.y }, { x: 230, y: 160 });
+        session.update(c1.x, c1.y);
+        assert.deepEqual({ x: session.lastX, y: session.lastY }, { x: 65, y: 55 });
+        assert.ok(!host.calls.some(c => c.name === 'saveStrokePoint'), '切换瞬间不拉出跨点斜线');
+        assert.ok(!host.calls.some(c => c.name === 'createCommand'));
+        assert.ok(host.calls.some(c => c.name === 'updateHint'), '提示圈仍跟随新锚点');
+
+        // 后续正常移动从新锚点起算
+        host.calls.length = 0;
+        near.position.x = 250;
+        near.position.y = 180;
+        const c2 = session.getStableCenter([near, far]);
+        session.update(c2.x, c2.y);
+        const save = host.calls.find(c => c.name === 'saveStrokePoint');
+        assert.ok(save);
+        assert.deepEqual([save.fx, save.fy, save.tx, save.ty], [65, 55, 75, 65]);
+    });
+
+    test('无源触点时 getStableCenter 返回 null，end 重置锚点状态', async () => {
+        const host = makeHost();
+        const session = new PalmEraserSession(host);
+        session.start(200, 150, 60, [7]);
+        session.getStableCenter([{ id: 7, position: { x: 200, y: 150 } }]);
+        assert.equal(session.getStableCenter([{ id: 99, position: { x: 0, y: 0 } }]), null);
+        await session.end();
+        assert.equal(session.anchorId, null);
+        assert.equal(session._skipNextSegment, false);
+    });
 });

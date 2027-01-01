@@ -686,7 +686,7 @@ export class DrawingEngine {
 
     _update_palm_erase_from_input(input) {
         if (!this._palmSession) return;
-        const center = this._palmSession.getSourceCenter(input.activeEvents);
+        const center = this._palmSession.getStableCenter(input.activeEvents);
         if (center) this._palmSession.update(center.x, center.y);
     }
 

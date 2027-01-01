@@ -138,6 +138,8 @@ export class PalmEraserSession {
         this.lastY = 0;
         this.palmEraserSize = 60;
         this.sourceIds = null;
+        this.anchorId = null;
+        this._skipNextSegment = false;
         this._center = { x: 0, y: 0 };
     }
 
@@ -149,6 +151,10 @@ export class PalmEraserSession {
         this.sourceIds = (Array.isArray(sourceIds) && sourceIds.length > 0)
             ? new Set(sourceIds)
             : null;
+        this.anchorId = null;
+        this._skipNextSegment = false;
+        this._center.x = clientX;
+        this._center.y = clientY;
 
         const rect = h.getCanvasRect();
         const scale = h.getScale();
@@ -204,6 +210,40 @@ export class PalmEraserSession {
         return this._center;
     }
 
+    /**
+     * 稳定擦除中心：锁定单个锚点触点，避免部分手指脱离改变平均中心造成抖动。
+     * 锚点离场时切换到离当前擦除位置最近的源触点，并跳过一次跨点连线。
+     */
+    getStableCenter(activeEvents) {
+        if (!this.sourceIds) return null;
+        let anchor = null;
+        let nearest = null;
+        let bestDist = Infinity;
+        for (const ev of activeEvents) {
+            if (!this.sourceIds.has(ev.id)) continue;
+            if (this.anchorId !== null && ev.id === this.anchorId) {
+                anchor = ev;
+                break;
+            }
+            const dx = ev.position.x - this._center.x;
+            const dy = ev.position.y - this._center.y;
+            const dist = dx * dx + dy * dy;
+            if (dist < bestDist) {
+                bestDist = dist;
+                nearest = ev;
+            }
+        }
+        if (!anchor) {
+            if (!nearest) return null;
+            if (this.anchorId !== null) this._skipNextSegment = true;
+            this.anchorId = nearest.id;
+            anchor = nearest;
+        }
+        this._center.x = anchor.position.x;
+        this._center.y = anchor.position.y;
+        return this._center;
+    }
+
     update(clientX, clientY) {
         if (!this.isErasing) return;
         const h = this.host;
@@ -211,11 +251,18 @@ export class PalmEraserSession {
         const inv = 1 / Math.max(0.001, h.getScale());
         const x = (clientX - rect.left) * inv;
         const y = (clientY - rect.top) * inv;
-        const dx = x - this.lastX;
-        const dy = y - this.lastY;
 
         h.updateHint?.(clientX, clientY, this.palmEraserSize);
 
+        if (this._skipNextSegment) {
+            this._skipNextSegment = false;
+            this.lastX = x;
+            this.lastY = y;
+            return;
+        }
+
+        const dx = x - this.lastX;
+        const dy = y - this.lastY;
         if (dx !== 0 || dy !== 0) {
             h.saveStrokePoint(this.lastX, this.lastY, x, y, 0.5);
             h.createCommand?.(this.lastX, this.lastY, x, y);
@@ -228,6 +275,8 @@ export class PalmEraserSession {
         if (!this.isErasing) return;
         this.isErasing = false;
         this.sourceIds = null;
+        this.anchorId = null;
+        this._skipNextSegment = false;
         const h = this.host;
         try {
             h.hideHint?.();
