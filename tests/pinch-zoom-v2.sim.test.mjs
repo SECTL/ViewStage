@@ -5,7 +5,7 @@
  *   S1 同步缩放 —— 双指同帧移动，增量比正确且无往复抖动
  *   S2 锚指冻结回归 —— 一指完全静止、另一指滑动时必须持续发射（旧批处理门控会冻结）
  *   S3 微动死区 —— 触控噪声不发射且参考距离不变；真实慢速缩放无损累积
- *   S4 抬指清理 —— 抬指后 rAF 被取消、状态复位；多指场景自动换对重启
+ *   S4 抬指清理 —— 抬指后 rAF 被取消、状态复位、待发射的最后一段增量同步补射；多指场景自动换对重启
  *
  * 运行：node tests/pinch-zoom-v2.sim.test.mjs
  */
@@ -195,19 +195,26 @@ function makeHarness(startDelayMs = 0) {
 
 // ==================== S4 抬指清理 ====================
 {
-    // 4a: 未消费的 rAF 必须随 finish 取消
+    // 4a: 未消费的 rAF 必须随 finish 取消；待发射的最后一段增量在抬起瞬间同步补射
+    // （_finishPinch 先补射再收尾，否则抬指会静默丢掉最后一帧缩放）
     {
         const { input, pinch, log } = makeHarness();
         input.down('a', 100, 100);
         input.down('b', 300, 100);
-        input.move('a', 80, 100);         // 已调度 rAF
+        input.move('a', 80, 100);         // 已调度 rAF（dist 200→220，尚未发射）
         assert(pendingRafCount() === 1, 'S4a: move 后应有待处理的发射帧');
         input.up('b');                    // 抬起跟踪指 → finish
         assert(log.completed.length === 1, 'S4a: 抬指应触发 completed');
         assert(pinch.isPinching === false, 'S4a: 状态应复位');
         assert(pendingRafCount() === 0, 'S4a: 待处理 rAF 必须被取消');
+        // 首次发射为激活帧：_prevDistance 以当前距离建基线 → ratio=1，
+        // 但中点位移（10px）以平移 delta 补出，不丢段
+        assert(log.deltas.length === 1 && approx(log.deltas[0].scale, 1) &&
+               approx(log.deltas[0].cx, 190) && approx(log.deltas[0].cy, 100),
+            'S4a: 抬指应同步补射激活帧（ratio=1、中点 190,100）');
         pumpFrames();
-        assert(log.deltas.length === 0 && log.completed.length === 1, 'S4a: 泵帧后不得有任何残余回调');
+        assert(log.deltas.length === 1 && log.completed.length === 1,
+            'S4a: 泵帧后不得有任何残余回调');
     }
 
     // 4b: 三指场景抬一指 → 结束后用剩余两指自动重启
