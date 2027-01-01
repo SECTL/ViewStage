@@ -1,7 +1,6 @@
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 use std::thread;
-use once_cell::sync::Lazy;
 use tauri::Emitter;
 
 const SEEWO_VID: u16 = 0x1FF7;
@@ -29,7 +28,7 @@ struct Monitor {
     _thread: thread::JoinHandle<()>,
 }
 
-static MONITOR: Lazy<Mutex<Option<Monitor>>> = Lazy::new(|| Mutex::new(None));
+static MONITOR: LazyLock<Mutex<Option<Monitor>>> = LazyLock::new(|| Mutex::new(None));
 
 /// 查找并打开第一个匹配的展台 HID 设备，返回 (device, pid)
 fn device_find_and_open() -> Result<(hidapi::HidDevice, u16), String> {

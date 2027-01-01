@@ -34,12 +34,9 @@ use std::path::PathBuf;
 // ==================== 数据结构 ====================
 
 /// Tauri IPC 返回的图片保存结果
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct ImageSaveResult {
     pub path: String,
-    pub success: bool,
-    pub error: Option<String>,
-    pub enhanced_data: Option<String>,
 }
 
 // ==================== 系统目录 ====================
@@ -404,7 +401,7 @@ fn string_format_prefix(prefix: &str) -> String {
 /// * `prefix` — 文件名前缀，为空则使用 "photo"
 ///
 /// # 返回值
-/// * `Ok(ImageSaveResult)` — 包含保存路径及成功状态的保存结果
+/// * `Ok(ImageSaveResult)` — 包含保存路径的结果
 ///
 /// # 异常
 /// * base64 解码失败
@@ -432,9 +429,6 @@ fn image_save_file(image_data: String, prefix: Option<String>) -> Result<ImageSa
     
     Ok(ImageSaveResult {
         path: file_path.to_string_lossy().to_string(),
-        success: true,
-        error: None,
-        enhanced_data: None,
     })
 }
 
@@ -611,44 +605,19 @@ struct GitHubRelease {
     assets: Vec<GitHubAsset>,
 }
 
-/// SECTL latest-tag API 响应
+/// SECTL latest-tag API 响应（只声明实际读取的字段，其余 JSON 字段由 serde 忽略）
 #[derive(Debug, Deserialize)]
 struct SectlLatestTagResponse {
-    #[allow(dead_code)]
     success: bool,
-    #[allow(dead_code)]
-    project: Option<SectlProject>,
     latest: Option<SectlLatestRelease>,
     tag: Option<String>,
-    #[allow(dead_code)]
-    error: Option<String>,
     error_description: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
-#[allow(dead_code)]
-struct SectlProject {
-    id: String,
-    name: String,
-    slug: String,
-    repo: String,
-    cached_latest_version: Option<String>,
-}
-
-#[derive(Debug, Deserialize)]
 struct SectlLatestRelease {
-    #[allow(dead_code)]
-    tag: String,
     name: Option<String>,
-    #[allow(dead_code)]
-    source: Option<String>,
     html_url: Option<String>,
-    #[allow(dead_code)]
-    published_at: Option<String>,
-    #[allow(dead_code)]
-    prerelease: Option<bool>,
-    #[allow(dead_code)]
-    draft: Option<bool>,
 }
 
 /// 版本检测结果
@@ -2512,18 +2481,6 @@ fn camera_light_get_state() -> Result<(bool, u8), String> {
     Err("展台灯控制仅支持 Windows".to_string())
 }
 
-#[cfg(target_os = "windows")]
-#[tauri::command]
-fn camera_light_detect() -> bool {
-    camera_light::camera_light_detect()
-}
-
-#[cfg(not(target_os = "windows"))]
-#[tauri::command]
-fn camera_light_detect() -> bool {
-    false
-}
-
 #[tauri::command]
 async fn camera_light_detect_and_save(app: tauri::AppHandle) -> bool {
     #[cfg(target_os = "windows")]
@@ -2694,7 +2651,6 @@ pub fn app_init_run() {
             camera_light_on,
             camera_light_off,
             camera_light_get_state,
-            camera_light_detect,
             camera_light_detect_and_save
         ])
         .run(tauri::generate_context!())
