@@ -239,7 +239,6 @@ class TileRenderer {
 
     _calc_target_dpr(scale) {
         const cfg = window.DRAW_CONFIG;
-        if (cfg.dynamicDprEnabled === false) return cfg.dpr;
         const baseDpr = cfg.baseDpr || window.devicePixelRatio || 1;
         const minDpr = cfg.dprMin || 1;
         const maxDpr = cfg.dprMax || 4;

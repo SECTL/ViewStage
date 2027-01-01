@@ -179,9 +179,6 @@ async function settings_load_camera_config() {
                 DRAW_CONFIG.dpr = window.main_calc_capped_dpr(DRAW_CONFIG.baseDpr, DRAW_CONFIG.dprLimit);
             }
 
-            if (settings.dynamicDprEnabled !== undefined) {
-                DRAW_CONFIG.dynamicDprEnabled = !!settings.dynamicDprEnabled;
-            }
             if (settings.dprMin !== undefined) {
                 DRAW_CONFIG.dprMin = Number(settings.dprMin) || 1;
             }

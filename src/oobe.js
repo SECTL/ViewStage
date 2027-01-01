@@ -19,7 +19,6 @@ const state = {
   themeAccent: 'blue',
   themeAccentCustom: '#3b82f6',
   penEffectMode: 'limited',
-  dynamicDprEnabled: true,
   frameRateMode: 'adaptive',
   blackboardEnabled: true,
   cameraDeviceId: '',
@@ -260,8 +259,6 @@ function gatherStepData(step) {
     if (frActive) state.frameRateMode = frActive.dataset.value;
   }
   if (step === 4) {
-    const dprToggle = document.getElementById('dynamicDprToggle');
-    state.dynamicDprEnabled = dprToggle ? dprToggle.checked : true;
     const bbToggle = document.getElementById('blackboardEnabledToggle');
     state.blackboardEnabled = bbToggle ? bbToggle.checked : true;
     const group = document.getElementById('penEffectGroup');
@@ -368,16 +365,6 @@ const STEP_TPL = [
     <div class="step-icon"></div>
     <div class="step-title">${_t('oobe.drawingSettings')}</div>
     <div class="step-subtitle">${_t('oobe.drawingSettingsDesc')}</div>
-    <div class="toggle-row">
-      <div>
-        <div class="toggle-label">${_t('settings.dynamicResolution')}</div>
-        <div class="toggle-desc">${_t('settings.dynamicResolutionHint')}</div>
-      </div>
-      <label class="toggle-switch">
-        <input type="checkbox" id="dynamicDprToggle" ${state.dynamicDprEnabled ? 'checked' : ''}>
-        <span class="toggle-slider"></span>
-      </label>
-    </div>
     <div class="toggle-row">
       <div>
         <div class="toggle-label">${_t('settings.blackboardEnabled')}</div>
@@ -596,9 +583,6 @@ function setupDrawing() {
       btn.classList.add('active');
     });
   }
-  document.getElementById('dynamicDprToggle')?.addEventListener('change', (e) => {
-    state.dynamicDprEnabled = e.target.checked;
-  });
   document.getElementById('blackboardEnabledToggle')?.addEventListener('change', (e) => {
     state.blackboardEnabled = e.target.checked;
   });
@@ -1160,7 +1144,6 @@ function mergeSettings() {
     themeAccent: state.themeAccent,
     themeAccentCustom: state.themeAccentCustom,
     penEffectMode: state.penEffectMode,
-    dynamicDprEnabled: state.dynamicDprEnabled,
     frameRateMode: state.frameRateMode,
     blackboardEnabled: state.blackboardEnabled,
     defaultRotation: state.defaultRotation,

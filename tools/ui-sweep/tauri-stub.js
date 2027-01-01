@@ -22,7 +22,6 @@
             '#1e293b', '#000000', '#ffffff'],
         penSizePresets: [2, 5, 10, 15, 21],
         eraserSizePresets: [5, 15, 25, 38, 50],
-        dynamicDprEnabled: true,
         dprMin: 1,
         dprMax: 4,
         dprStep: 0.25,

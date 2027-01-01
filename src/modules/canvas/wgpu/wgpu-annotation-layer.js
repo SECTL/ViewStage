@@ -257,7 +257,6 @@ export function create_annotation_layer(options = {}) {
 function calc_preview_dpr(scale, cfg = {}) {
     // Preview DPR: prefer explicit preview DPR; otherwise follow annotation DPR policy.
     if (cfg.wgpuPreviewDpr != null && cfg.wgpuPreviewDpr > 0) return cfg.wgpuPreviewDpr;
-    if (cfg.dynamicDprEnabled === false) return cfg.dpr || 1;
     const baseDpr = cfg.baseDpr
         || (typeof window !== 'undefined' ? window.devicePixelRatio : 0)
         || 1;

@@ -268,22 +268,6 @@ document.addEventListener('DOMContentLoaded', async () => {
                     }
                 }
                 
-                const dprLimitSelected = document.getElementById('dprLimitSelected');
-                const dprLimitOptionsContainer = document.getElementById('dprLimitOptions');
-
-                if (dprLimitSelected && dprLimitOptionsContainer) {
-                    const savedDprLimit = settings.dprLimit !== undefined ? settings.dprLimit : 2;
-                    const dprLimitOptions = dprLimitOptionsContainer.querySelectorAll('.select-option');
-                    dprLimitOptions.forEach(option => {
-                        if (parseFloat(option.dataset.value) === savedDprLimit) {
-                            dprLimitSelected.textContent = option.textContent;
-                            option.classList.add('selected');
-                        } else {
-                            option.classList.remove('selected');
-                        }
-                    });
-                }
-
                 const overlayDprSelected = document.getElementById('overlayDprSelected');
                 const overlayDprOptionsContainer = document.getElementById('overlayDprOptions');
                 if (overlayDprSelected && overlayDprOptionsContainer) {
@@ -297,12 +281,6 @@ document.addEventListener('DOMContentLoaded', async () => {
                             option.classList.remove('selected');
                         }
                     });
-                }
-
-                const dynamicDprEnabled = settings.dynamicDprEnabled !== undefined ? settings.dynamicDprEnabled : true;
-                const dprToggle = document.getElementById('dynamicDprToggle');
-                if (dprToggle) {
-                    dprToggle.checked = dynamicDprEnabled;
                 }
 
                 const eraserSpeedEnabled = settings.eraserSpeedEnabled !== undefined ? settings.eraserSpeedEnabled : false;
@@ -337,15 +315,6 @@ document.addEventListener('DOMContentLoaded', async () => {
                     window.DRAW_CONFIG.annotationBackend = webgpuAnnotationEnabled ? 'webgpu' : 'canvas2d';
                 }
                 // WebGPU 批注渲染（实验）开关回显 —— 结束
-                const dprRangeItem = document.getElementById('dprRangeItem');
-                if (dprRangeItem) {
-                    dprRangeItem.style.display = dynamicDprEnabled ? '' : 'none';
-                }
-                const dprLimitItem = document.getElementById('dprLimitItem');
-                if (dprLimitItem) {
-                    dprLimitItem.style.display = dynamicDprEnabled ? 'none' : '';
-                }
-
                 function settings_load_dpr_select(id, key, defaultVal) {
                     const selSelected = document.getElementById(id.replace('Select', 'Selected'));
                     const selOptions = document.getElementById(id.replace('Select', 'Options'));
@@ -988,31 +957,6 @@ document.addEventListener('DOMContentLoaded', async () => {
         });
     }
     
-    // DPR 限制选择
-    const dprLimitSelect = document.getElementById('dprLimitSelect');
-    const dprLimitSelected = document.getElementById('dprLimitSelected');
-    const dprLimitOptions = document.getElementById('dprLimitOptions');
-    if (dprLimitSelect && dprLimitSelected && dprLimitOptions) {
-        dprLimitOptions.addEventListener('click', async (e) => {
-            const option = e.target.closest('.select-option');
-            if (!option) return;
-            const value = parseFloat(option.dataset.value);
-            dprLimitSelected.textContent = option.textContent;
-            dprLimitOptions.querySelectorAll('.select-option').forEach(opt => opt.classList.remove('selected'));
-            option.classList.add('selected');
-            closeSelect(dprLimitSelect);
-            const saved = await settings_save_all_local({ dprLimit: value });
-            if (saved) {
-                const restartModal = document.getElementById('restartModal');
-                const modalMessage = restartModal?.querySelector('.modal-message');
-                if (modalMessage) modalMessage.textContent = window.i18n?.format_translate('settings.dprChanged') || '画面精度已更改，建议重启应用以确保完全生效。';
-                if (restartModal) restartModal.classList.add('active');
-            } else {
-                settings_show_dialog(window.i18n?.format_translate('settings.saveFailed') || '保存失败', window.i18n?.format_translate('settings.saveFailedRetry') || '保存设置失败，请重试', 'error');
-            }
-        });
-    }
-
     // 通用选择保存（dprMin / dprMax）
     function settings_bind_select_save(id, settingsKey) {
         const sel = document.getElementById(id);
@@ -1050,18 +994,6 @@ document.addEventListener('DOMContentLoaded', async () => {
             }
             await settings_save_all_local({ overlayDpr: value });
             window.sync_all_overlay_dpr?.();
-        });
-    }
-
-    const dprToggle = document.getElementById('dynamicDprToggle');
-    if (dprToggle) {
-        dprToggle.addEventListener('change', async () => {
-            const value = dprToggle.checked;
-            const dprRangeItem = document.getElementById('dprRangeItem');
-            if (dprRangeItem) dprRangeItem.style.display = value ? '' : 'none';
-            const dprLimitItem = document.getElementById('dprLimitItem');
-            if (dprLimitItem) dprLimitItem.style.display = value ? 'none' : '';
-            await settings_save_all_local({ dynamicDprEnabled: value });
         });
     }
 

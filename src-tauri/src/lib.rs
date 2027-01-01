@@ -917,7 +917,6 @@ fn config_fetch_default() -> serde_json::Value {
         "frameRateMode": "adaptive",
         "defaultRotation": 0,
         "dprLimit": 2,
-        "dynamicDprEnabled": true,
         "dprMin": 1,
         "dprMax": 4,
         "dprStep": 0.5,
@@ -2798,7 +2797,6 @@ mod tests {
         assert_eq!(d["cameraWidth"], 1280);
         assert_eq!(d["cameraHeight"], 720);
         assert_eq!(d["dprLimit"], 2);
-        assert_eq!(d["dynamicDprEnabled"], true);
         assert_eq!(d["dprMin"], 1);
         assert_eq!(d["dprMax"], 4);
         assert_eq!(d["dprStep"], 0.5);

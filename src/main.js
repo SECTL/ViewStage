@@ -319,7 +319,6 @@ let _lastWgpuDprSyncScale = 0;
 const _WGPU_DPR_SETTLE_MS = 300;
 
 function _calc_main_annotation_dpr(scale) {
-    if (DRAW_CONFIG.dynamicDprEnabled === false) return DRAW_CONFIG.dpr || 1;
     const baseDpr = DRAW_CONFIG.baseDpr || window.devicePixelRatio || 1;
     const minDpr = DRAW_CONFIG.dprMin || 1;
     const maxDpr = (DRAW_CONFIG.wgpuDprMax != null) ? Math.min((DRAW_CONFIG.dprMax || 4), DRAW_CONFIG.wgpuDprMax) : (DRAW_CONFIG.dprMax || 4);
@@ -759,7 +758,6 @@ const DRAW_CONFIG = {
     screenH: 0,
     dprLimit: 2,
     dpr: 1,
-    dynamicDprEnabled: true,
     dprMin: 1,
     dprMax: 4,
     dprStep: 0.25,
@@ -1497,9 +1495,6 @@ function main_setup_app_events() {
             needRestartCamera = true;
         }
         
-        if (settings.dynamicDprEnabled !== undefined) {
-            DRAW_CONFIG.dynamicDprEnabled = settings.dynamicDprEnabled;
-        }
         if (settings.dprMin !== undefined) {
             DRAW_CONFIG.dprMin = settings.dprMin;
         }
@@ -1512,7 +1507,7 @@ function main_setup_app_events() {
         if (settings.overlayDpr !== undefined) {
             DRAW_CONFIG.overlayDpr = settings.overlayDpr;
         }
-        if (settings.dynamicDprEnabled !== undefined || settings.dprMin !== undefined ||
+        if (settings.dprMin !== undefined ||
             settings.dprMax !== undefined || settings.dprStep !== undefined ||
             settings.overlayDpr !== undefined) {
             if (window.tileRenderer) {

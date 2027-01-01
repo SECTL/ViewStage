@@ -128,7 +128,6 @@ class RealtimeBatchDrawManager {
     _calc_overlay_dpr(scale) {
         const cfg = window.DRAW_CONFIG ?? {};
         if (cfg.overlayDpr != null && cfg.overlayDpr > 0) return cfg.overlayDpr;
-        if (cfg.dynamicDprEnabled === false) return Math.min(cfg.dpr ?? 1, 2);
         return 1;
     }
 

@@ -79,7 +79,6 @@ export function split_stroke_runs(strokes) {
 }
 
 export function calc_annotation_dpr(scale, cfg = {}) {
-    if (cfg.dynamicDprEnabled === false) return cfg.dpr || 1;
     const baseDpr = cfg.baseDpr
         || (typeof window !== 'undefined' ? window.devicePixelRatio : 0)
         || 1;
