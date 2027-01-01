@@ -285,6 +285,7 @@ async function settings_load_camera_config() {
                 import('./modules/eraser/eraser.js').catch(e => { console.error('[init] eraser load error:', e); return null; }),
                 DRAW_CONFIG.eraserSpeedEnabled ? import('./modules/eraser/eraser_speed.js').catch(e => { console.error('[init] eraser speed load error:', e); return null; }) : Promise.resolve(null)
             ]);
+            palmMod?.reset_finger_baseline?.();
             window.__palmEraser = palmMod;
             window.__eraser = eraserMod;
             window.__eraserSpeed = eraserSpeedMod;

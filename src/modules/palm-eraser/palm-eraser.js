@@ -8,12 +8,14 @@ export const PALM_CONFIG = {
     // width/height 与屏幕缩放相关，旧实现用固定的 37.5px 阈值会把手指判成手掌（#15-4）。
     minPalmWidth: 70,
     minPalmArea: 4200,
-    // 只有低于该尺寸的触点才参与“手指基准”学习，避免手掌把基准抬高
-    fingerLearnMax: 60,
+    // 只有低于该尺寸/面积的触点才参与“手指基准”学习，避免手掌把基准抬高；
+    // 高 DPI 触屏上手指长边可达 70~80px，上限过低会让大屏手指始终学不到基准而误判成手掌
+    fingerLearnMax: 85,
+    fingerLearnAreaMax: 5000,
     // 相对于学到的“手指基准”的倍数
     palmRatio: 1.8,
-    // 手指基准 EMA 系数
-    fingerBaselineAlpha: 0.1,
+    // 手指基准 EMA 系数（较 0.1 收敛更快，减少刚开启时的误判）
+    fingerBaselineAlpha: 0.2,
 };
 
 // 触摸设备上“手指”接触面的经验基准（长边，单位 CSS px）。
@@ -48,17 +50,20 @@ export function is_palm_by_pointer(e) {
     const area = w * h;
     const base = _fingerBaselineDim;
 
-    // 小触点 → 手指，持续学习基准；不触发橡皮
-    if (dim < PALM_CONFIG.fingerLearnMax) {
+    const bigEnough = dim >= PALM_CONFIG.minPalmWidth && area >= PALM_CONFIG.minPalmArea;
+    // 无基准时保守：需明显超过绝对下限（minPalmWidth × palmRatio）才判手掌，
+    // 避免高 DPI 触屏上首次落下的大手指被误判为手掌并擦掉笔迹
+    const absPalm = base <= 0 && dim >= PALM_CONFIG.minPalmWidth * PALM_CONFIG.palmRatio;
+    const relativelyBig = base > 0 && dim >= base * PALM_CONFIG.palmRatio;
+    const isPalm = bigEnough && (absPalm || relativelyBig);
+
+    // 非手掌且未接近手掌尺寸时学习手指基准，让大屏手指也能建立自适应基准
+    if (!isPalm && dim < PALM_CONFIG.fingerLearnMax && area < PALM_CONFIG.fingerLearnAreaMax) {
         _learn_finger_baseline(dim);
-        return { isPalm: false, width: w, height: h };
     }
 
-    const bigEnough = dim >= PALM_CONFIG.minPalmWidth && area >= PALM_CONFIG.minPalmArea;
-    const relativelyBig = base <= 0 || dim >= base * PALM_CONFIG.palmRatio;
-
     return {
-        isPalm: bigEnough && relativelyBig,
+        isPalm,
         width: w,
         height: h
     };

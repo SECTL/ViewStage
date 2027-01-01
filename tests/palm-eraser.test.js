@@ -18,12 +18,13 @@ import {
 beforeEach(() => reset_finger_baseline());
 
 describe('PALM_CONFIG', () => {
-    test('关键阈值与实现一致（手掌长边 70 / 面积 4200 / 学习上限 60 / 倍数 1.8 / EMA 0.1）', () => {
+    test('关键阈值与实现一致（手掌长边 70 / 面积 4200 / 学习上限 85×5000 / 倍数 1.8 / EMA 0.2）', () => {
         assert.equal(PALM_CONFIG.minPalmWidth, 70);
         assert.equal(PALM_CONFIG.minPalmArea, 4200);
-        assert.equal(PALM_CONFIG.fingerLearnMax, 60);
+        assert.equal(PALM_CONFIG.fingerLearnMax, 85);
+        assert.equal(PALM_CONFIG.fingerLearnAreaMax, 5000);
         assert.equal(PALM_CONFIG.palmRatio, 1.8);
-        assert.equal(PALM_CONFIG.fingerBaselineAlpha, 0.1);
+        assert.equal(PALM_CONFIG.fingerBaselineAlpha, 0.2);
         assert.equal(PALM_CONFIG.palmSizeMultiplier, 1.2);
         assert.equal(PALM_CONFIG.eraserSizeK, 1.0);
         assert.equal(PALM_CONFIG.fallbackTouchCount, 4);
@@ -46,11 +47,13 @@ describe('is_palm_by_pointer', () => {
         assert.equal(is_palm_by_pointer({ width: -5, height: -5 }).isPalm, false);
     });
 
-    test('大触点（长边 100 × 80 面积 8000）无基准时判定手掌', () => {
+    test('无基准时保守判定：100×80 大手指不误判，130×100 明显超绝对下限才判手掌', () => {
         const r = is_palm_by_pointer({ width: 100, height: 80 });
-        assert.equal(r.isPalm, true);
-        assert.equal(r.width, 100);
-        assert.equal(r.height, 80);
+        assert.equal(r.isPalm, false, '首次落下的大手指不应被当作手掌擦掉笔迹');
+        const palm = is_palm_by_pointer({ width: 130, height: 100 });
+        assert.equal(palm.isPalm, true, '130 ≥ 70×1.8=126 且面积 13000 ≥ 4200');
+        assert.equal(palm.width, 130);
+        assert.equal(palm.height, 100);
     });
 
     test('长边达到 70 但面积不足 4200 判定非手掌', () => {
@@ -66,24 +69,26 @@ describe('is_palm_by_pointer', () => {
     test('触点长边 69（差 1px）判定非手掌', () => {
         // 69×60：长边 69 < 70，面积 4140 < 4200 → 双重不满足
         assert.equal(is_palm_by_pointer({ width: 69, height: 60 }).isPalm, false);
-        // 69×80：长边 80 ≥ 70 且面积 5520 ≥ 4200 → 手掌（长边取 max）
+        // 建立细手指基准 40 后，69×80 长边 80 ≥ 70、面积 5520 ≥ 4200、80 ≥ 40×1.8 → 手掌（长边取 max）
+        reset_finger_baseline();
+        is_palm_by_pointer({ width: 40, height: 40 });
         assert.equal(is_palm_by_pointer({ width: 69, height: 80 }).isPalm, true);
     });
 
-    test('小触点（<60）用于学习手指基准，不触发手掌', () => {
+    test('小于学习上限的触点用于学习手指基准，不触发手掌', () => {
         const r = is_palm_by_pointer({ width: 30, height: 40 }); // 长边 40
         assert.equal(r.isPalm, false);
         // 基准已学为 40：60×80 长边 80、面积 4800 → 双门槛均满足，且 80 ≥ 40×1.8 → 手掌
         assert.equal(is_palm_by_pointer({ width: 60, height: 80 }).isPalm, true);
     });
 
-    test('手指基准 EMA：首样本播种，随后 0.9/0.1 混合', () => {
+    test('手指基准 EMA：首样本播种，随后 0.8/0.2 混合', () => {
         is_palm_by_pointer({ width: 50, height: 50 });  // 基准 = 50
-        is_palm_by_pointer({ width: 40, height: 40 });  // 基准 = 50*0.9 + 40*0.1 = 47
-        // 长边 80（max(80,60)）、面积 4800：bigEnough ✓；相对 47*1.8=84.6 → 80 < 84.6 → 非手掌
+        is_palm_by_pointer({ width: 40, height: 40 });  // 基准 = 50*0.8 + 40*0.2 = 48
+        // 长边 80、面积 4800：bigEnough ✓；相对 48*1.8=86.4 → 80 < 86.4 → 非手掌并学习到 54.4
         assert.equal(is_palm_by_pointer({ width: 80, height: 60 }).isPalm, false);
-        // 长边 90（max(90,60)）：90 ≥ 84.6 → 手掌
-        assert.equal(is_palm_by_pointer({ width: 90, height: 60 }).isPalm, true);
+        // 基准 54.4 → 阈值 97.92；长边 100 → 手掌
+        assert.equal(is_palm_by_pointer({ width: 100, height: 60 }).isPalm, true);
     });
 
     test('基准 threshold 边界：dim >= baseline*1.8 判定手掌', () => {
@@ -102,8 +107,21 @@ describe('is_palm_by_pointer', () => {
     test('reset_finger_baseline 清空学习基准', () => {
         is_palm_by_pointer({ width: 50, height: 50 });
         reset_finger_baseline();
-        // 无基准时相对条件恒真 → 80×100 直接判手掌
-        assert.equal(is_palm_by_pointer({ width: 80, height: 100 }).isPalm, true);
+        assert.equal(is_palm_by_pointer({ width: 100, height: 80 }).isPalm, false, '清空后回到保守判定');
+        assert.equal(is_palm_by_pointer({ width: 130, height: 100 }).isPalm, true);
+    });
+
+    test('高 DPI 大屏手指（80×60）建立基准后不误判，真手掌仍触发', () => {
+        assert.equal(is_palm_by_pointer({ width: 80, height: 60 }).isPalm, false);
+        assert.equal(is_palm_by_pointer({ width: 80, height: 60 }).isPalm, false);
+        assert.equal(is_palm_by_pointer({ width: 85, height: 60 }).isPalm, false);
+        assert.equal(is_palm_by_pointer({ width: 150, height: 110 }).isPalm, true);
+    });
+
+    test('接近手掌的大触点不参与基准学习，避免抬高阈值导致漏判', () => {
+        is_palm_by_pointer({ width: 50, height: 50 }); // 基准 50 → 阈值 90
+        assert.equal(is_palm_by_pointer({ width: 89, height: 89 }).isPalm, false);
+        assert.equal(is_palm_by_pointer({ width: 90, height: 90 }).isPalm, true, '基准未被 89×89 抬高');
     });
 
     test('无 pointerType 且无宽高（裸对象）判定非手掌', () => {
