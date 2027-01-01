@@ -91,8 +91,6 @@
         "about": "关于",
         "language": "语言",
         "resolution": "分辨率",
-        "eraserSpeed": "速度擦",
-        "eraserSpeedHint": "橡皮擦大小随移动速度自动变化",
         "palmEraser": "手掌擦除",
         "palmEraserHint": "手掌/多指触摸时自动切换为方块擦除",
         "webgpuAnnotation": "WebGPU 批注渲染",

@@ -86,8 +86,6 @@
         "about": "À propos",
         "language": "Langue",
         "resolution": "Résolution",
-        "eraserSpeed": "Gomme de vitesse",
-        "eraserSpeedHint": "La taille de la gomme change automatiquement selon la vitesse de déplacement",
         "palmEraser": "Gomme paume",
         "palmEraserHint": "Bascule automatiquement vers la gomme carrée au contact de la paume/du multi-touch",
         "webgpuAnnotation": "Rendu des annotations WebGPU",

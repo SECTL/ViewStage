@@ -1542,7 +1542,6 @@ class BlackboardManager {
                     this._update_mode_buttons('move');
                     return;
                 }
-                if (mode === 'eraser' && window.DRAW_CONFIG?.eraserSpeedEnabled) return;
                 window.main_show_pen_control_panel?.(btn, mode);
             } else {
                 // 切换到新模式

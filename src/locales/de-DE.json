@@ -86,8 +86,6 @@
         "about": "Über",
         "language": "Sprache",
         "resolution": "Auflösung",
-        "eraserSpeed": "Geschwindigkeits-Radierer",
-        "eraserSpeedHint": "Radierergröße ändert sich automatisch mit der Bewegungsgeschwindigkeit",
         "palmEraser": "Handballen-Radierer",
         "palmEraserHint": "Automatische Umschaltung auf eckigen Radierer bei Handballen-/Multitouch-Kontakt",
         "webgpuAnnotation": "WebGPU-Annotations-Rendering",

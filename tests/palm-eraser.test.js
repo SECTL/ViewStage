@@ -247,7 +247,6 @@ describe('PalmEraserSession', () => {
         assert.equal(stroke.eraserSize, 30);
         assert.equal(stroke.eraserSizeRaw, 60);
         assert.equal(stroke.eraserShape, 'square');
-        assert.equal(stroke.eraserSpeedEnabled, false);
         assert.equal(stroke.scale, 2);
         assert.deepEqual(stroke.points, []);
         assert.deepEqual(stroke.bounds, { minX: Infinity, minY: Infinity, maxX: -Infinity, maxY: -Infinity });

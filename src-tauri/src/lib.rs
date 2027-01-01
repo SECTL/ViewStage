@@ -944,7 +944,6 @@ fn config_fetch_default() -> serde_json::Value {
         "themeAccent": "blue",
         "themeAccentCustom": "#3b82f6",
         "showToolbarText": false,
-        "eraserSpeedEnabled": false,
         "eraserSizePresets": [5, 15, 25, 38, 50],
         "penEffectMode": "limited",
         "penRealFeelEnabled": false,
@@ -2816,7 +2815,6 @@ mod tests {
         assert_eq!(d["themeAccent"], "blue");
         assert_eq!(d["themeAccentCustom"], "#3b82f6");
         assert_eq!(d["showToolbarText"], false);
-        assert_eq!(d["eraserSpeedEnabled"], false);
         assert_eq!(d["penEffectMode"], "limited");
         assert_eq!(d["penRealFeelEnabled"], false);
         assert_eq!(d["momentumEnabled"], true);

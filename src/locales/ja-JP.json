@@ -86,8 +86,6 @@
         "about": "バージョン情報",
         "language": "言語",
         "resolution": "解像度",
-        "eraserSpeed": "スピード消しゴム",
-        "eraserSpeedHint": "移動速度に応じて消しゴムサイズが自動変化",
         "palmEraser": "パームイレイサー",
         "palmEraserHint": "手のひら/マルチタッチ接触時に角消しゴムに自動切替",
         "webgpuAnnotation": "WebGPU 注釈レンダリング",

@@ -239,10 +239,6 @@ async function settings_load_camera_config() {
                 DRAW_CONFIG.penEffectMode = settings.penEffectMode;
             }
 
-            if (settings.eraserSpeedEnabled !== undefined) {
-                DRAW_CONFIG.eraserSpeedEnabled = !!settings.eraserSpeedEnabled;
-            }
-
             if (settings.momentumEnabled !== undefined) {
                 DRAW_CONFIG.momentumEnabled = !!settings.momentumEnabled;
             }
@@ -288,15 +284,13 @@ async function settings_load_camera_config() {
 
             // 并行加载橡皮擦相关模块
             const t_mod = performance.now();
-            const [palmMod, eraserMod, eraserSpeedMod] = await Promise.all([
+            const [palmMod, eraserMod] = await Promise.all([
                 palmEraserEnabled ? import('./modules/palm-eraser/palm-eraser.js').catch(e => { console.error('[init] palm eraser load error:', e); return null; }) : Promise.resolve(null),
-                import('./modules/eraser/eraser.js').catch(e => { console.error('[init] eraser load error:', e); return null; }),
-                DRAW_CONFIG.eraserSpeedEnabled ? import('./modules/eraser/eraser_speed.js').catch(e => { console.error('[init] eraser speed load error:', e); return null; }) : Promise.resolve(null)
+                import('./modules/eraser/eraser.js').catch(e => { console.error('[init] eraser load error:', e); return null; })
             ]);
             palmMod?.reset_finger_baseline?.();
             window.__palmEraser = palmMod;
             window.__eraser = eraserMod;
-            window.__eraserSpeed = eraserSpeedMod;
             console.log(`[init] eraser modules loaded in ${(performance.now() - t_mod).toFixed(0)}ms`);
 
             DRAW_CONFIG.developerMode = !!settings.developerMode;

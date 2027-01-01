@@ -86,8 +86,6 @@
         "about": "정보",
         "language": "언어",
         "resolution": "해상도",
-        "eraserSpeed": "속도 지우개",
-        "eraserSpeedHint": "이동 속도에 따라 지우개 크기 자동 변경",
         "palmEraser": "손바닥 지우개",
         "palmEraserHint": "손바닥/멀티터치 접촉 시 사각 지우개로 자동 전환",
         "webgpuAnnotation": "WebGPU 주석 렌더링",

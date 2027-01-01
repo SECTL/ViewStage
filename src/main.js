@@ -804,10 +804,6 @@ const DRAW_CONFIG = {
     penSizePresets: [2, 5, 10, 15, 21],
     eraserSize: 15,
     eraserSizePresets: [5, 15, 25, 38, 50],
-    eraserSpeedEnabled: false,
-    eraserSpeedMinSize: 5,
-    eraserSpeedMaxSize: 120,
-    eraserSpeedFactor: 0.3,
     palmEraserEnabled: false,
     palmEraserSize: 60,
     momentumEnabled: true,
@@ -2500,7 +2496,7 @@ function main_setup_mode_events() {
         }
     });
     dom.btnEraser.addEventListener('click', () => {
-        if (state.drawMode === 'eraser' && !DRAW_CONFIG.eraserSpeedEnabled) {
+        if (state.drawMode === 'eraser') {
             main_show_pen_control_panel(dom.btnEraser, 'eraser');
         } else {
             main_update_mode('eraser');
@@ -3058,7 +3054,7 @@ function main_show_pen_control_panel(targetBtn, mode) {
     } else if (mode === 'eraser') {
         if (penSizeControl) penSizeControl.style.display = 'none';
         if (colorButtons) colorButtons.style.display = 'none';
-        if (eraserSizeControl) eraserSizeControl.style.display = DRAW_CONFIG.eraserSpeedEnabled ? 'none' : 'flex';
+        if (eraserSizeControl) eraserSizeControl.style.display = 'flex';
     }
     
     // 重置面板布局 → 强制重排获取准确尺寸 → 计算并约束位置
@@ -3387,7 +3383,6 @@ function main_start_stroke(type, eraserShape) {
         eraserSize: baseEraserSize,
         eraserSizeRaw: DRAW_CONFIG.eraserSize,
         eraserShape: eraserShape || 'square',
-        ...(window.__eraserSpeed ? window.__eraserSpeed.eraser_speed_build_config(DRAW_CONFIG, invScale) : { eraserSpeedEnabled: false }),
         scale: state.scale,
         bounds: {
             minX: Infinity,
@@ -3404,8 +3399,6 @@ function main_start_stroke(type, eraserShape) {
     state.cachedDrawColor = type === 'draw' ? DRAW_CONFIG.penColor : '#000000';
     const startScale = main_fetch_safe_scale();
     state.cachedDrawLineWidth = type === 'draw' ? DRAW_CONFIG.penWidth / startScale : DRAW_CONFIG.eraserSize / startScale;
-    
-    state.eraserSpeedState = window.__eraserSpeed?.eraser_speed_create_state() ?? null;
     
     batchDrawManager.eraserShape = state.currentStroke.eraserShape;
     // WebGPU 接管批注层时，本笔实时预览改走 GPU 预览表面（sink）；
@@ -3433,9 +3426,6 @@ function main_save_stroke_point(fromX, fromY, toX, toY) {
     
     if (stroke.type === 'draw') {
         state.cachedDrawLineWidth = DRAW_CONFIG.penWidth / currentScale;
-    } else if (stroke.type === 'erase' && stroke.eraserSpeedEnabled) {
-        currentWidth = window.__eraserSpeed.eraser_speed_update(state.eraserSpeedState, stroke, toX, toY);
-        state.cachedDrawLineWidth = currentWidth;
     } else if (stroke.type === 'erase') {
         state.cachedDrawLineWidth = DRAW_CONFIG.eraserSize / currentScale;
     }

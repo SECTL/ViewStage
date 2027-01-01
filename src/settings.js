@@ -283,15 +283,6 @@ document.addEventListener('DOMContentLoaded', async () => {
                     });
                 }
 
-                const eraserSpeedEnabled = settings.eraserSpeedEnabled !== undefined ? settings.eraserSpeedEnabled : false;
-                const eraserSpeedToggle = document.getElementById('eraserSpeedToggle');
-                if (eraserSpeedToggle) {
-                    eraserSpeedToggle.checked = eraserSpeedEnabled;
-                }
-                const eraserPresetsItem = document.getElementById('eraserPresetsItem');
-                if (eraserPresetsItem) {
-                    eraserPresetsItem.style.display = eraserSpeedEnabled ? 'none' : '';
-                }
                 const momentumEnabled = settings.momentumEnabled !== undefined ? settings.momentumEnabled : true;
                 const momentumToggle = document.getElementById('momentumToggle');
                 if (momentumToggle) {
@@ -1009,19 +1000,6 @@ document.addEventListener('DOMContentLoaded', async () => {
             }
             await settings_save_all_local({ overlayDpr: value });
             window.sync_all_overlay_dpr?.();
-        });
-    }
-
-    const eraserSpeedToggle = document.getElementById('eraserSpeedToggle');
-    if (eraserSpeedToggle) {
-        eraserSpeedToggle.addEventListener('change', async () => {
-            await settings_save_all_local({ eraserSpeedEnabled: eraserSpeedToggle.checked });
-            const restartModal = document.getElementById('restartModal');
-            const modalMessage = restartModal?.querySelector('.modal-message');
-            if (modalMessage) {
-                modalMessage.textContent = window.i18n?.format_translate('settings.languageChanged') || '需要重启应用才能生效。';
-            }
-            if (restartModal) restartModal.classList.add('active');
         });
     }
 

@@ -34,7 +34,6 @@
         momentumLevel: 'normal',
         pinchZoomV2: true,
         pinchZoomV2Migrated: true,
-        eraserSpeedEnabled: false,
         blackboardEnabled: true,
         blurEnabled: false,
         developerMode: false,

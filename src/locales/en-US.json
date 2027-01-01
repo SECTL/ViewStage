@@ -91,8 +91,6 @@
         "about": "About",
         "language": "Language",
         "resolution": "Resolution",
-        "eraserSpeed": "Speed Eraser",
-        "eraserSpeedHint": "Eraser size changes automatically with movement speed",
         "palmEraser": "Palm Eraser",
         "palmEraserHint": "Auto-switch to square eraser on palm/multi-touch contact",
         "webgpuAnnotation": "WebGPU Annotation Rendering",

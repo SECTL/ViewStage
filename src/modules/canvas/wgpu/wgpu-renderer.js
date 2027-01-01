@@ -638,8 +638,8 @@ export function create_wgpu_renderer(canvas, options = {}) {
 
     /**
      * 笔画包络盒（画布坐标）：点集 min/max 外扩「最大半宽 + AA 余量」。
-     * 半宽取 lineWidth / eraserSpeed 尺寸 / stored|variable widths 最大值 / 配置笔宽
-     * 的最大值（速度重算宽度不会超过基础笔宽），宁可偏大不可偏小。
+     * 半宽取 lineWidth / stored|variable widths 最大值 / 配置笔宽的最大值，
+     * 宁可偏大不可偏小。
      */
     function _stroke_bounds(stroke, opts) {
         const pts = (stroke && Array.isArray(stroke.points)) ? stroke.points : [];
