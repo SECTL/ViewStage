@@ -21,6 +21,7 @@ import {
     // 注：MAX_HISTORY_STEPS 为死导入（仅 history.js 与测试使用），已移除
 } from './modules/history.js';
 import { InputSource, DragTapSource, PinchZoomSourceV2, ZoomWallDamper, TOLERANCE, PINCH_IGNORE_NEW_FINGER_AFTER_MS, PINCH_ANNOTATE_SCALE_ARM_PX } from './modules/gesture/index.js';
+import { MOMENTUM_MAX_SPEED, momentum_friction_base, momentum_clamp_factor } from './modules/gesture/momentum.js';
 import { CameraManager } from './modules/camera/camera.js'; // camera_format_blob_to_data_url 为死导入，已移除
 import { resetContextState } from './modules/canvas/context-state.js'; // updateContextState 包装器已死，随其移除导入
 import { renderStrokesToContext, getPenEffectMode } from './modules/canvas/stroke-renderer.js';
@@ -639,7 +640,7 @@ function main_update_transform_schedule(x, y, scale) {
     }
 }
 
-// ===== 惯性系统（动量/平滑减速）=====
+// ===== 惯性系统（1:1 移植自 ViewPDF motion.js）=====
 
 /** 取消惯性动画 */
 function main_cancel_momentum() {
@@ -649,47 +650,63 @@ function main_cancel_momentum() {
     }
 }
 
-/**
- * 启动惯性动画
- * @param {'xy'|'xyv'} mode - 'xy': 仅平移动量，'xyv': 平移+缩放动量
- */
-function main_start_momentum(mode = 'xy') {
-    if (!DRAW_CONFIG.momentumEnabled) return;
-    main_cancel_smooth_transform();
-    if (state._momentumRaf !== null) return;
-    state._momentumRaf = requestAnimationFrame(() => main_momentum_tick(mode));
-}
-
-const MOMENTUM_FRICTION_BASE = 0.65; // 基础摩擦（低速 ≈ 急停）
-const MOMENTUM_FRICTION_MAX = 0.85;  // 极速时摩擦（再快也不会低于此值）
-const MOMENTUM_SPEED_SMOOTH = 8;     // 速度特征尺度（px/帧），控制阻力随速度下降的快慢
 const MOMENTUM_STOP_THRESHOLD = 0.5; // 速度低于此值停止
 
-function main_calc_adaptive_friction(speed) {
-    // 速度越高阻力越小：高速 → 接近 1.0（几乎无衰减），低速 → 接近 BASE（快速停止）
-    return MOMENTUM_FRICTION_MAX - (MOMENTUM_FRICTION_MAX - MOMENTUM_FRICTION_BASE) * Math.exp(-speed / MOMENTUM_SPEED_SMOOTH);
+function main_start_momentum(mode = 'xy') {
+    if (window.DRAW_CONFIG && !window.DRAW_CONFIG.momentumEnabled) return false;
+    // 双指手势默认不触发惯性；仅「批注模式 + 用户显式开启
+    // pinchMomentumEnabled」时例外。移动模式在 onPinchCompleted 里
+    // 结束双指标记后按两指平均速度滑行（纯缩放平均速度为 0，不甩）。
+    if (state._multiTouchActive) {
+        const pinchOk = state.drawMode !== 'move' &&
+            window.DRAW_CONFIG?.pinchMomentumEnabled === true;
+        if (!pinchOk) return false;
+    }
+    // 手指松开前已停顿（>120ms 无位移）：旧速度不再代表手势意图，不触发惯性
+    if (state._lastMoveTime !== null && performance.now() - state._lastMoveTime > 120) {
+        state._gestureVx = 0;
+        state._gestureVy = 0;
+        main_cancel_smooth_transform();
+        return false;
+    }
+    main_cancel_momentum();
+    if (state._momentumRaf !== null) return false;
+    // 矢量钳制：等比缩放保持方向，只压速度（依据见 MOMENTUM_MAX_SPEED）
+    const k = momentum_clamp_factor(state._gestureVx, state._gestureVy, MOMENTUM_MAX_SPEED);
+    state._gestureVx *= k;
+    state._gestureVy *= k;
+    state._momentumLastTs = null;   // 首帧用参考帧长
+    main_cancel_smooth_transform();
+    state._momentumRaf = requestAnimationFrame(() => main_momentum_tick(mode));
+    return true;
 }
 
 function main_momentum_tick(mode) {
-    let vx = state._gestureVx;
-    let vy = state._gestureVy;
+    const now = performance.now();
+    const dt = state._momentumLastTs === null
+        ? 16.7
+        : Math.min(64, Math.max(1, now - state._momentumLastTs));
+    state._momentumLastTs = now;
 
-    const speed = Math.sqrt(vx * vx + vy * vy);
-    const friction = main_calc_adaptive_friction(speed);
-
-    // 应用自适应摩擦衰减
-    vx *= friction;
-    vy *= friction;
+    // 指数衰减、帧率无关：每 16.7ms 保留 base（由 momentumLevel 选档）
+    const base = momentum_friction_base(window.DRAW_CONFIG?.momentumLevel);
+    const friction = Math.pow(base, dt / 16.7);
+    let vx = state._gestureVx * friction;
+    let vy = state._gestureVy * friction;
+    // 每帧再钳一次：边界反弹、重复启动或外部直接写速度都可能把速度叠加放大
+    const k = momentum_clamp_factor(vx, vy, MOMENTUM_MAX_SPEED);
+    vx *= k;
+    vy *= k;
     state._gestureVx = vx;
     state._gestureVy = vy;
 
-    // 应用速度到画布位置
+    // 位移同样按 dt 缩放（速度单位是「每 16.7ms 的像素」）
+    const step = dt / 16.7;
     const prevX = state.canvasX;
     const prevY = state.canvasY;
-    state.canvasX += vx;
-    state.canvasY += vy;
+    state.canvasX += vx * step;
+    state.canvasY += vy * step;
 
-    // 边界钳制
     main_update_move_bound();
     main_update_canvas_position();
 
@@ -703,7 +720,6 @@ function main_momentum_tick(mode) {
         vy = 0;
     }
 
-    // 更新渲染
     main_update_canvas_transform();
     // 惯性收尾同步批注层视图（pinch→惯性→停止后 DPR 滞留修复）：sync_view 内部
     // 按 DPR/尺寸去重，平移期间 scale 不变 → 近零开销
@@ -713,23 +729,71 @@ function main_momentum_tick(mode) {
         state._momentumRaf = requestAnimationFrame(() => main_momentum_tick(mode));
     } else {
         state._momentumRaf = null;
-        // 速度归零后做一次缓动到位
         main_update_canvas_transform_smooth(state.canvasX, state.canvasY, state.scale, 150);
     }
 }
 
-/** 在 touchmove 中更新速度追踪（每次调用记录当前帧速度） */
-function main_update_gesture_velocity(isTwoFinger) {
+/** 单指速度采样：事件频率归一化 + EMA（1:1 ViewPDF _dr_update_gesture_velocity） */
+function main_update_gesture_velocity() {
+    const now = performance.now();
+    const dt = now - state._lastMoveTime;
+    state._lastMoveTime = now;
     const dx = state.canvasX - state._lastCanvasX;
     const dy = state.canvasY - state._lastCanvasY;
-
-    // EMA 平滑：两指用较大惯性（0.4），单指用较小（0.6）
-    const alpha = isTwoFinger ? 0.4 : 0.6;
-    state._gestureVx = state._gestureVx * (1 - alpha) + dx * alpha;
-    state._gestureVy = state._gestureVy * (1 - alpha) + dy * alpha;
-
     state._lastCanvasX = state.canvasX;
     state._lastCanvasY = state.canvasY;
+    // 停顿 >200ms（拖住不动再继续）：旧速度作废，从零重新估计
+    if (!(dt > 0) || dt > 200) {
+        state._gestureVx = 0;
+        state._gestureVy = 0;
+        return;
+    }
+    // 事件频率归一化：折算成「每 16.7ms 的位移」，鼠标/触屏/手写笔事件率不同但手感一致
+    const k = 16.7 / dt;
+    const alpha = 0.5;
+    state._gestureVx = state._gestureVx * (1 - alpha) + dx * k * alpha;
+    state._gestureVy = state._gestureVy * (1 - alpha) + dy * k * alpha;
+}
+
+/**
+ * 双指惯性速度：两根手指分别取样、各自平滑，再取平均。
+ *
+ * 不用画布位置：缩放时画布会因锚点变化而移动，纯缩放松手后也会被甩出去。
+ * 分别取样保留了每根手指自己的速度：两指同向平移时平均就是平移速度；
+ * 两指反向张开时互相抵消；一指静止时平均值恰好是中点速度。
+ */
+function main_update_pinch_velocity(f0, f1) {
+    const now = performance.now();
+    const dt = now - state._lastMoveTime;
+    state._lastMoveTime = now;
+
+    const last0 = state._pinchLast0 || (state._pinchLast0 = { x: f0.x, y: f0.y });
+    const last1 = state._pinchLast1 || (state._pinchLast1 = { x: f1.x, y: f1.y });
+    const dx0 = f0.x - last0.x, dy0 = f0.y - last0.y;
+    const dx1 = f1.x - last1.x, dy1 = f1.y - last1.y;
+    last0.x = f0.x; last0.y = f0.y;
+    last1.x = f1.x; last1.y = f1.y;
+
+    // 停顿 >200ms（拖住不动再继续）：旧速度作废，从零重新估计
+    if (!(dt > 0) || dt > 200) {
+        state._pinchV0x = 0; state._pinchV0y = 0;
+        state._pinchV1x = 0; state._pinchV1y = 0;
+        state._gestureVx = 0;
+        state._gestureVy = 0;
+        return;
+    }
+
+    // 与单指同一套归一化：折算成「每 16.7ms 的位移」再做指数平滑
+    const k = 16.7 / dt;
+    const alpha = 0.5;
+    state._pinchV0x = state._pinchV0x * (1 - alpha) + dx0 * k * alpha;
+    state._pinchV0y = state._pinchV0y * (1 - alpha) + dy0 * k * alpha;
+    state._pinchV1x = state._pinchV1x * (1 - alpha) + dx1 * k * alpha;
+    state._pinchV1y = state._pinchV1y * (1 - alpha) + dy1 * k * alpha;
+
+    // 两指速度取平均作为惯性速度
+    state._gestureVx = (state._pinchV0x + state._pinchV1x) / 2;
+    state._gestureVy = (state._pinchV0y + state._pinchV1y) / 2;
 }
 
 // === 全局配置 ===
@@ -746,7 +810,9 @@ const DRAW_CONFIG = {
     eraserSpeedFactor: 0.3,
     palmEraserEnabled: false,
     palmEraserSize: 60,
-    momentumEnabled: false,
+    momentumEnabled: true,
+    pinchMomentumEnabled: false,
+    momentumLevel: 'normal',
     annotationBackend: 'webgpu',  // 批注渲染后端：webgpu（默认） | canvas2d（一键回退）；无键/旧值由解析层归一为 webgpu，Canvas2D 算法全量保留作回退
     minScale: 0.5,
     maxScale: 3,
@@ -1127,7 +1193,16 @@ let state = {
     _gestureVy: 0,
     _lastCanvasX: 0,
     _lastCanvasY: 0,
+    _multiTouchActive: false,
+    _lastMoveTime: null,
+    _momentumLastTs: null,
     _momentumRaf: null,
+    _pinchLast0: null,
+    _pinchLast1: null,
+    _pinchV0x: 0,
+    _pinchV0y: 0,
+    _pinchV1x: 0,
+    _pinchV1y: 0,
 
     // 缩放边界阻尼器（pinch 开始时创建/重置，见 ZoomWallDamper）
     _zoomDamper: null,
@@ -1995,7 +2070,7 @@ function main_setup_gesture_system() {
             state.canvasX = ev.position.x - state.startDragX;
             state.canvasY = ev.position.y - state.startDragY;
             main_update_canvas_position();
-            main_update_gesture_velocity(false);
+            main_update_gesture_velocity();
             main_update_transform_schedule(state.canvasX, state.canvasY, state.scale);
             return;
         }
@@ -2107,10 +2182,12 @@ function main_setup_gesture_system() {
         const lastEv = input.activeEvents[0];
         state.startDragX = (lastEv?.position.x || 0) - state.canvasX;
         state.startDragY = (lastEv?.position.y || 0) - state.canvasY;
+        state._multiTouchActive = false;  // 全新单指拖拽：允许惯性
         state._lastCanvasX = state.canvasX;
         state._lastCanvasY = state.canvasY;
         state._gestureVx = 0;
         state._gestureVy = 0;
+        state._lastMoveTime = performance.now();
         dom.canvasWrapper.classList.add('dragging');
     };
 
@@ -2122,7 +2199,7 @@ function main_setup_gesture_system() {
         state.canvasX = ev.position.x - state.startDragX;
         state.canvasY = ev.position.y - state.startDragY;
         main_update_canvas_position();
-        main_update_gesture_velocity(false);
+        main_update_gesture_velocity();
         main_update_transform_schedule(state.canvasX, state.canvasY, state.scale);
     };
 
@@ -2178,6 +2255,8 @@ function main_setup_gesture_system() {
             main_submit_stroke();
         }
 
+        state._multiTouchActive = true;  // 双指手势：松手不触发惯性（除非显式开启）
+        main_cancel_momentum();
         state.isScaling = true;
         state.startScale = state.scale;
 
@@ -2205,6 +2284,12 @@ function main_setup_gesture_system() {
         state._lastCanvasY = state.canvasY;
         state._gestureVx = 0;
         state._gestureVy = 0;
+        state._lastMoveTime = performance.now();
+        // 双指惯性按每根手指分别取样：记下两指当前位置与各自的速度估计
+        state._pinchLast0 = { x: ev.finger0?.x ?? 0, y: ev.finger0?.y ?? 0 };
+        state._pinchLast1 = { x: ev.finger1?.x ?? 0, y: ev.finger1?.y ?? 0 };
+        state._pinchV0x = 0; state._pinchV0y = 0;
+        state._pinchV1x = 0; state._pinchV1y = 0;
     };
 
     pinch.onPinchDelta = (ev) => {
@@ -2241,7 +2326,7 @@ function main_setup_gesture_system() {
         main_update_move_bound();
         main_update_canvas_position();
 
-        main_update_gesture_velocity(true);
+        main_update_pinch_velocity(ev.finger0, ev.finger1);
 
         // 脏检查 + rAF 节流（与拖拽路径对齐，避免每帧直接写 DOM）
         if (last_canvas_transform.x !== state.canvasX ||
@@ -2255,6 +2340,10 @@ function main_setup_gesture_system() {
 
     pinch.onPinchCompleted = () => {
         state.isScaling = false;
+        // 双指手势到此结束。移动模式下紧接着的只剩单指拖拽或松手，
+        // 都属于新手势：不清掉这个标记，_start_momentum 的双指守卫
+        // 会把移动模式捏合后的惯性永远挡掉。批注模式刻意保留。
+        if (state.drawMode === 'move') state._multiTouchActive = false;
         dom.canvasWrapper.style.willChange = '';
         dom.canvasWrapper.classList.remove('dragging');
         main_cancel_zoom_debounce();
@@ -2272,10 +2361,12 @@ function main_setup_gesture_system() {
                 state._pinchResidualDragFingerId = ev.id;
                 state.startDragX = ev.position.x - state.canvasX;
                 state.startDragY = ev.position.y - state.canvasY;
+                state._multiTouchActive = false;  // 残指单指拖拽：允许惯性
                 state._lastCanvasX = state.canvasX;
                 state._lastCanvasY = state.canvasY;
                 state._gestureVx = 0;
                 state._gestureVy = 0;
+                state._lastMoveTime = performance.now();
                 dom.canvasWrapper.classList.add('dragging');
             }
         } else if (input.activeCount === 0) {

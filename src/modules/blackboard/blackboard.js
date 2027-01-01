@@ -14,6 +14,7 @@
  */
 
 import { InputSource, PinchZoomSourceV2, ZoomWallDamper, VirtualDeviceType } from '../gesture/index.js';
+import { MOMENTUM_MAX_SPEED, momentum_friction_base, momentum_clamp_factor } from '../gesture/momentum.js';
 import { BlackboardPageManager } from './blackboard-page.js';
 import { DrawingEngine } from './drawing-engine.js';
 import { history_state, history_validate_undo, history_reset_executing } from '../history.js';
@@ -101,10 +102,13 @@ class BlackboardManager {
 
         // 惯性（动量）
         this._momentum_raf = null;
+        this._momentum_last_ts = null;
         this._gesture_vx = 0;
         this._gesture_vy = 0;
         this._last_canvas_x = 0;
         this._last_canvas_y = 0;
+        this._last_move_time = null;
+        this._multi_touch_active = false;
 
         this.draw_mode = 'comment';
 
@@ -690,26 +694,50 @@ class BlackboardManager {
 
     _start_momentum() {
         if (window.DRAW_CONFIG && !window.DRAW_CONFIG.momentumEnabled) return;
+        // 双指（缩放/平移）手势松手不触发惯性，仅单指拖拽允许惯性滑行
+        if (this._multi_touch_active) return;
+        // 手指松开前已停顿（>120ms 无位移）：旧速度不再代表手势意图，不触发惯性
+        if (this._last_move_time !== null && performance.now() - this._last_move_time > 120) {
+            this._gesture_vx = 0;
+            this._gesture_vy = 0;
+            return;
+        }
         this._cancel_momentum();
         if (this._momentum_raf !== null) return;
+        // 矢量钳制：等比缩放保持方向，只压速度
+        const k = momentum_clamp_factor(this._gesture_vx, this._gesture_vy, MOMENTUM_MAX_SPEED);
+        this._gesture_vx *= k;
+        this._gesture_vy *= k;
+        this._momentum_last_ts = null;   // 首帧用参考帧长
         this._momentum_raf = requestAnimationFrame(() => this._momentum_tick());
     }
 
     _momentum_tick() {
-        let vx = this._gesture_vx;
-        let vy = this._gesture_vy;
-        const speed = Math.sqrt(vx * vx + vy * vy);
-        const friction = 0.85 - 0.20 * Math.exp(-speed / 8);
-        vx *= friction;
-        vy *= friction;
+        const now = performance.now();
+        const dt = this._momentum_last_ts === null
+            ? 16.7
+            : Math.min(64, Math.max(1, now - this._momentum_last_ts));
+        this._momentum_last_ts = now;
+
+        // 指数衰减、帧率无关：每 16.7ms 保留 base（由 momentumLevel 选档）
+        const base = momentum_friction_base(window.DRAW_CONFIG?.momentumLevel);
+        const friction = Math.pow(base, dt / 16.7);
+        let vx = this._gesture_vx * friction;
+        let vy = this._gesture_vy * friction;
+        // 每帧再钳一次：边界反弹或外部直接写速度都可能把速度叠加放大
+        const k = momentum_clamp_factor(vx, vy, MOMENTUM_MAX_SPEED);
+        vx *= k;
+        vy *= k;
         this._gesture_vx = vx;
         this._gesture_vy = vy;
 
+        // 位移同样按 dt 缩放（速度单位是「每 16.7ms 的像素」）
+        const step = dt / 16.7;
         const s = this.bb_state;
         const prevX = s.canvas_x;
         const prevY = s.canvas_y;
-        s.canvas_x += vx;
-        s.canvas_y += vy;
+        s.canvas_x += vx * step;
+        s.canvas_y += vy * step;
 
         this._update_move_bound();
         this._update_canvas_position();
@@ -724,6 +752,7 @@ class BlackboardManager {
             vy = 0;
         }
 
+        // 惯性逐帧只做合成层位移；脏块重活交给收尾的 _sync_bb_transform_smooth
         this._sync_bb_transform();
 
         if (Math.abs(vx) > 0.5 || Math.abs(vy) > 0.5) {
@@ -736,13 +765,24 @@ class BlackboardManager {
 
     _update_bb_gesture_velocity() {
         const s = this.bb_state;
+        const now = performance.now();
+        const dt = now - this._last_move_time;
+        this._last_move_time = now;
         const dx = s.canvas_x - this._last_canvas_x;
         const dy = s.canvas_y - this._last_canvas_y;
-        const alpha = 0.5;
-        this._gesture_vx = this._gesture_vx * (1 - alpha) + dx * alpha;
-        this._gesture_vy = this._gesture_vy * (1 - alpha) + dy * alpha;
         this._last_canvas_x = s.canvas_x;
         this._last_canvas_y = s.canvas_y;
+        // 停顿 >200ms（拖住不动再继续）：旧速度作废，从零重新估计
+        if (!(dt > 0) || dt > 200) {
+            this._gesture_vx = 0;
+            this._gesture_vy = 0;
+            return;
+        }
+        // 事件频率归一化：折算成「每 16.7ms 的位移」，鼠标/触屏/手写笔事件率不同但手感一致
+        const k = 16.7 / dt;
+        const alpha = 0.5;
+        this._gesture_vx = this._gesture_vx * (1 - alpha) + dx * k * alpha;
+        this._gesture_vy = this._gesture_vy * (1 - alpha) + dy * k * alpha;
     }
 
     /** 触控交互时启用 GPU 合成层（will-change: transform 内联样式，不使用带 transition 的 class） */
@@ -1197,6 +1237,8 @@ class BlackboardManager {
 
             // 拖拽平移（move 模式）
             if (this.draw_mode === 'move') {
+                this._multi_touch_active = false;  // 全新单指拖拽：允许惯性
+                this._last_move_time = performance.now();
                 this.bb_state.is_dragging = true;
                 this.bb_state.start_drag_x = ev.position.x - this.bb_state.canvas_x;
                 this.bb_state.start_drag_y = ev.position.y - this.bb_state.canvas_y;
@@ -1316,6 +1358,7 @@ class BlackboardManager {
 
         pinch.onPinchStarted = (ev) => {
             if (!this.is_open) return;
+            this._multi_touch_active = true;  // 双指手势：松手不触发惯性
             this._cancel_momentum();
             // 取消任何 pending 的 transform rAF，避免残留覆盖新位置
             if (this._bb_transform_raf_id !== null) {
@@ -1397,10 +1440,12 @@ class BlackboardManager {
             this._pending_bb_transform = null;
             this._cancel_zoom_debounce();
 
+            if (this.draw_mode === 'move') this._multi_touch_active = false;
             if (input.activeCount === 1 && this.draw_mode === 'move') {
                 const ev = input.activeEvents[0];
                 if (ev) {
                     s.is_dragging = true;
+                    this._last_move_time = performance.now();
                     s.start_drag_x = ev.position.x - s.canvas_x;
                     s.start_drag_y = ev.position.y - s.canvas_y;
                 }
