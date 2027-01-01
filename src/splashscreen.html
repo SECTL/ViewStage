@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <!--
   ViewStage 启动闪屏
-  展示 Logo、应用名称、加载进度条，支持主题样式适配
+  参考新版 Word（Microsoft 365）启动页：纯白底 + 官方 Logo + SECTL 品牌行 + 左下角加载状态
 -->
 <html lang="zh-CN">
 <head>
@@ -20,11 +20,11 @@
             width: 100%;
             height: 100%;
             overflow: hidden;
+            background: #ffffff;
         }
 
         body {
-            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif;
-            background: #e8eaed;
+            font-family: "Segoe UI", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
             touch-action: none;
             -ms-touch-action: none;
             -webkit-touch-callout: none;
@@ -33,244 +33,296 @@
             -webkit-user-select: none;
         }
 
-        .splash-card {
-            width: 100%;
-            height: 100%;
-            background-color: #ffffff;
-            overflow: hidden;
-            display: flex;
-        }
-
-        .info-section {
-            width: 45%;
-            flex-shrink: 0;
-            padding: 40px 36px;
-            display: flex;
-            flex-direction: column;
-        }
-
-        .header {
-            display: flex;
-            align-items: center;
-            gap: 14px;
-        }
-
-        .center-content {
-            margin-top: auto;
-            margin-bottom: auto;
-        }
-
-        .logo-wrapper {
-            width: 40px;
-            height: 40px;
-            flex-shrink: 0;
-            border-radius: 10px;
-            overflow: hidden;
-            box-shadow: 0 2px 8px rgba(52, 152, 219, 0.25);
-        }
-
-        .logo-wrapper img {
-            width: 100%;
-            height: 100%;
-            object-fit: contain;
-        }
-
-        .app-name {
-            font-size: 20px;
-            font-weight: 700;
-            color: #1a1a1a;
-            letter-spacing: -0.3px;
-        }
-
-        .loading-text {
-            font-size: 11px;
-            color: rgba(0, 0, 0, 0.4);
-            letter-spacing: 0.3px;
-            min-height: 16px;
-        }
-
-        .copyright {
-            font-size: 10px;
-            line-height: 1.5;
-            color: rgba(0, 0, 0, 0.25);
-        }
-
-        .bottom-bar {
-            margin-top: auto;
-            display: flex;
-            align-items: center;
-            gap: 8px;
-        }
-
-        .bottom-bar img {
-            width: 24px;
-            height: 24px;
-            object-fit: contain;
-        }
-
-        .bottom-bar-text {
-            font-size: 15px;
-            font-weight: 600;
-            color: rgba(0, 0, 0, 0.3);
-            letter-spacing: 0.3px;
-        }
-
-        .image-section {
-            width: 55%;
-            flex-shrink: 0;
+        .splash {
             position: relative;
-            background-color: #f5f5f7;
+            width: 100%;
+            height: 100%;
+            overflow: hidden;
+            background: #ffffff;
+        }
+
+        .pill-badge {
+            position: absolute;
+            left: 26px;
+            top: 22px;
+            z-index: 5;
+            display: inline-flex;
+            align-items: center;
+            padding: 4px 11px;
+            background: #e7f0fc;
+            color: #1b5aa8;
+            font-size: 12px;
+            font-weight: 600;
+            line-height: 1.3;
+            letter-spacing: 0.2px;
+            border-radius: 4px;
+        }
+
+        .win-controls {
+            position: absolute;
+            right: 8px;
+            top: 8px;
+            display: flex;
+            z-index: 10;
+        }
+
+        .win-btn {
+            width: 40px;
+            height: 32px;
+            border: 0;
+            padding: 0;
+            background: transparent;
+            border-radius: 4px;
             display: flex;
             align-items: center;
             justify-content: center;
+            cursor: pointer;
+            color: #444444;
+            outline: none;
+            transition: background-color 0.12s ease, color 0.12s ease;
+        }
+
+        .win-btn:hover {
+            background-color: rgba(0, 0, 0, 0.06);
+        }
+
+        .win-btn:active {
+            background-color: rgba(0, 0, 0, 0.1);
+        }
+
+        .win-btn.close:hover {
+            background-color: #e81123;
+            color: #ffffff;
+        }
+
+        .win-btn.close:active {
+            background-color: #c50f1f;
+            color: #ffffff;
+        }
+
+        .win-btn svg {
+            width: 12px;
+            height: 12px;
+            stroke: currentColor;
+            stroke-width: 1.15;
+            fill: none;
+        }
+
+        .brand-center {
+            position: absolute;
+            left: 0;
+            right: 0;
+            top: 46%;
+            transform: translateY(-50%);
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+        }
+
+        .app-logo {
+            width: 112px;
+            height: 112px;
+            border-radius: 20px;
             overflow: hidden;
         }
 
-        .image-section img {
+        .app-logo img {
             width: 100%;
             height: 100%;
-            object-fit: cover;
+            object-fit: contain;
+            display: block;
         }
 
-        .photo-credit {
+        .pub-row {
+            margin-top: 18px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            gap: 8px;
+        }
+
+        .pub-row img {
+            width: 20px;
+            height: 20px;
+            object-fit: contain;
+            display: block;
+        }
+
+        .pub-row span {
+            font-size: 14px;
+            font-weight: 500;
+            color: #595959;
+            letter-spacing: 0.2px;
+            line-height: 1;
+        }
+
+        .status-text {
             position: absolute;
-            bottom: 14px;
-            right: 18px;
-            font-size: 9px;
-            color: rgba(255, 255, 255, 0.7);
-            text-shadow: 0 1px 3px rgba(0, 0, 0, 0.5);
+            left: 26px;
+            bottom: 20px;
+            max-width: calc(100% - 52px);
+            font-size: 12.5px;
+            font-weight: 400;
+            color: #666666;
+            letter-spacing: 0.1px;
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+        }
+
+        .status-text.error {
+            color: #e81123;
         }
     </style>
 </head>
 <body>
-    <div class="splash-card">
-        <div class="info-section">
-            <div class="header">
-                <div class="logo-wrapper">
-                    <img src="assets/Square1024x1024Logo.png" alt="ViewStage">
-                </div>
-                <div class="app-name">ViewStage</div>
+    <div class="splash" data-tauri-drag-region>
+        <div class="pill-badge" data-tauri-drag-region>ViewStage</div>
+
+        <div class="win-controls">
+            <button type="button" class="win-btn" id="btnMinimize" title="最小化" aria-label="最小化">
+                <svg viewBox="0 0 12 12"><line x1="1.5" y1="6" x2="10.5" y2="6"/></svg>
+            </button>
+            <button type="button" class="win-btn close" id="btnClose" title="关闭启动页" aria-label="关闭启动页">
+                <svg viewBox="0 0 12 12"><line x1="2" y1="2" x2="10" y2="10"/><line x1="10" y1="2" x2="2" y2="10"/></svg>
+            </button>
+        </div>
+
+        <div class="brand-center" data-tauri-drag-region>
+            <div class="app-logo" data-tauri-drag-region>
+                <img src="assets/Square1024x1024Logo.png" alt="ViewStage" draggable="false">
             </div>
-            <div class="center-content">
-                <div class="copyright">&copy; 2025 SECTL. All rights reserved.</div>
-                <div class="loading-text" id="loadingText"></div>
-            </div>
-            <div class="bottom-bar">
-                <img src="assets/logo.png" alt="ViewStage">
-                <span class="bottom-bar-text">SECTL</span>
+            <div class="pub-row" data-tauri-drag-region>
+                <img src="assets/logo.png" alt="SECTL" draggable="false">
+                <span>SECTL</span>
             </div>
         </div>
-        <div class="image-section">
-            <img src="assets/splashscreen_photo.jpg" alt="ViewStage">
-            <div class="photo-credit">Photo by Milan Malfait on Unsplash</div>
-        </div>
+
+        <div class="status-text" id="loadingText" data-tauri-drag-region>正在启动 ViewStage...</div>
     </div>
 
     <script>
-        console.log('[splash] script start, __TAURI__:', !!window.__TAURI__);
         const loadingText = document.getElementById('loadingText');
-        console.log('[splash] DOM refs:', { text: !!loadingText });
-        
+        const btnMinimize = document.getElementById('btnMinimize');
+        const btnClose = document.getElementById('btnClose');
+
         const listen = window.__TAURI__?.event?.listen;
         const invoke = window.__TAURI__?.core?.invoke;
-        console.log('[splash] Tauri APIs:', { hasListen: !!listen, hasInvoke: !!invoke });
-        
+        const currentWindow = window.__TAURI__?.window?.getCurrentWindow?.();
+
+        // 最小化启动页（不影响后台加载）
+        btnMinimize.addEventListener('click', async (e) => {
+            e.stopPropagation();
+            try {
+                if (currentWindow) {
+                    await currentWindow.minimize();
+                }
+            } catch (err) {
+                console.warn('[splash] minimize failed:', err);
+            }
+        });
+
+        // 关闭启动页本身；主窗口继续加载，就绪后由 init.js 正常拉起
+        btnClose.addEventListener('click', async (e) => {
+            e.stopPropagation();
+            try {
+                if (currentWindow) {
+                    await currentWindow.close();
+                    return;
+                }
+            } catch (err) {
+                console.warn('[splash] close failed, fallback to window_hide_splashscreen:', err);
+            }
+            if (invoke) {
+                try {
+                    await invoke('window_hide_splashscreen');
+                } catch (err) {
+                    console.error('[splash] window_hide_splashscreen failed:', err);
+                }
+            }
+        });
+
         const loadingSteps = [
-            { key: 'init', text: '正在初始化...', progress: 10 },
-            { key: 'settings', text: '正在加载设置...', progress: 25 },
-            { key: 'components', text: '正在加载组件...', progress: 45 },
-            { key: 'theme', text: '正在加载主题...', progress: 60 },
-            { key: 'camera', text: '正在初始化摄像头...', progress: 75 },
-            { key: 'finalize', text: '正在完成...', progress: 90 },
-            { key: 'done', text: '', progress: 100 }
+            { key: 'init', text: '正在启动 ViewStage...' },
+            { key: 'settings', text: '正在加载设置...' },
+            { key: 'components', text: '正在加载组件...' },
+            { key: 'theme', text: '正在加载主题...' },
+            { key: 'camera', text: '正在初始化摄像头...' },
+            { key: 'finalize', text: '正在完成...' },
+            { key: 'done', text: '' }
         ];
-        
+
         let currentStep = 0;
 
-        // 注：启动屏不做主题适配（原 splash_apply_theme 为无操作桩，
-        // 且其 getSettings() IPC 只会拖慢闪屏首绘，已整体移除）
+        function setLoadingText(text, isError = false) {
+            loadingText.textContent = text;
+            loadingText.classList.toggle('error', isError);
+        }
 
         function splash_update_progress(step) {
             console.log('[splash] progress:', step);
             currentStep = step;
             const stepData = loadingSteps[step];
             if (stepData) {
-                loadingText.textContent = stepData.text;
+                setLoadingText(stepData.text);
             }
         }
-        
-        console.log('[splash] initial progress 0');
+
         splash_update_progress(0);
 
         if (listen) {
-            console.log('[splash] registering listen splash-progress');
             listen('splash-progress', (event) => {
                 const { step, message } = event.payload || {};
-                console.log('[splash] event received:', { step, message });
-                
+
                 if (step === -1) {
-                    // 诊断信息
-                    console.log('[splash] DIAG:', message);
-                    loadingText.textContent = '诊断: ' + message;
+                    setLoadingText('诊断: ' + message);
                     return;
                 }
-                
+
                 if (step !== undefined) {
                     splash_update_progress(step);
                 }
-                
+
                 if (message) {
-                    loadingText.textContent = message;
+                    setLoadingText(message);
                 }
-            }).then(() => {
-                console.log('[splash] listen registered successfully');
             }).catch((err) => {
-                console.log('[splash] listen failed:', err?.message || err);
+                console.warn('[splash] listen failed:', err?.message || err);
             });
-        } else {
-            console.log('[splash] listen API not available');
         }
-        
-        console.log('[splash] setting fallback timeout 300ms');
+
+        // 兜底：若 300ms 内未收到进度事件，自动推进到下一步
         setTimeout(() => {
-            console.log('[splash] fallback timeout fired, currentStep:', currentStep);
             if (currentStep === 0) {
                 splash_update_progress(1);
             }
         }, 300);
-        
-        // 诊断：如果 5 秒后没有收到任何 progress 事件，检查主窗口状态
+
+        // 诊断：如果 5 秒后还没有加载完成，检查主窗口状态
         setTimeout(async () => {
-            console.log('[splash] diagnostic check start');
             if (invoke) {
                 try {
                     const loaded = await invoke('main_check_loaded');
                     console.log('[splash] main_check_loaded =', loaded);
                     if (!loaded) {
-                        loadingText.textContent = '诊断：主窗口脚本未加载，检查控制台错误';
-                        loadingText.style.color = '#ff6b6b';
+                        setLoadingText('诊断：主窗口脚本未加载，检查控制台错误', true);
                     }
                 } catch (e) {
-                    console.log('[splash] diagnostic error:', e);
+                    console.warn('[splash] diagnostic error:', e);
                 }
             }
         }, 5000);
 
         // 控制台命令：跳过加载，直接显示主界面
         window.skipSplash = async function() {
-            console.log('[splash] skipSplash: 跳过加载，显示主界面...');
             if (invoke) {
                 try {
                     await invoke('window_hide_splashscreen');
-                    console.log('[splash] skipSplash: 已切换到主界面');
                 } catch (e) {
                     console.error('[splash] skipSplash 失败:', e);
                 }
-            } else {
-                console.error('[splash] skipSplash: Tauri invoke 不可用');
             }
         };
-        console.log('[splash] 提示：如加载卡住，可在控制台执行 skipSplash() 直接进入主界面');
     </script>
 </body>
 </html>
