@@ -76,7 +76,7 @@ describe('index.html：对照入口与视图 DOM', () => {
 
     test('对照视图骨架齐备：两窗格（wrapper+image+hint）+ 分隔线 + 退出控件', () => {
         for (const id of [
-            'compareView', 'compareExitBtn', 'compareDivider',
+            'compareView', 'compareDivider',
             'comparePaneLeft', 'comparePaneLeftWrapper', 'comparePaneLeftImage', 'comparePaneLeftHint',
             'comparePaneRight', 'comparePaneRightWrapper', 'comparePaneRightImage', 'comparePaneRightHint',
         ]) {
@@ -95,9 +95,9 @@ describe('index.html：对照入口与视图 DOM', () => {
         assert.ok(HTML.includes('data-i18n-title="compare.dividerHint"'));
     });
 
-    test('退出控件带 i18n 标题', () => {
-        assert.ok(HTML.includes('id="compareExitBtn"'));
-        assert.ok(HTML.includes('data-i18n-title="compare.exitTitle"'));
+    test('退出控件已移除（再次点击 btnCompare 退出对照）', () => {
+        assert.ok(!HTML.includes('compareExitBtn'), 'index.html 不再含退出按钮');
+        assert.ok(!HTML.includes('compare-exit-btn'), 'index.html 不再含退出按钮样式类');
     });
 
     test('窗格提示引用 i18n 键（右侧打开 / 左侧重新打开）', () => {
@@ -225,7 +225,7 @@ describe('main.js：分屏接线契约（排查报告 C — D1/D2/D5/D6 + 拖拽
             '仅成功退出时收回');
         // 两条退出路径（工具栏按钮 / 退出控件）都经公共封装
         assert.ok(toggleBody.includes('main_compare_exit_with_revoke()'), 'main_toggle_compare 退出经公共封装');
-        assert.ok(MAIN.includes('main_compare_exit_with_revoke().catch'), 'compareExitBtn 经公共封装');
+        assert.ok(!MAIN.includes('compareExitBtn'), '退出按钮事件绑定已移除');
         // 活动窗格图片被单图路径接管：移出登记，收回时跳过（防误收致恢复图损坏）
         assert.ok(MAIN.includes('compareBlobUrls.delete(src)'), '接管 URL 移出登记');
     });
@@ -590,8 +590,8 @@ describe('styles.css：对照布局与活动高亮', () => {
         assert.ok(block.includes('transform-origin: 0 0'));
     });
 
-    test('退出按钮样式存在', () => {
-        assert.ok(CSS.includes('.compare-exit-btn'));
+    test('退出按钮样式已移除', () => {
+        assert.ok(!CSS.includes('.compare-exit-btn'));
     });
 
     test('拖拽视觉反馈样式已落地（落点窗格高亮 + 拖影；compare-drag.js 契约类名）', () => {

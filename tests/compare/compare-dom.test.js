@@ -16,7 +16,7 @@ describe('程序化创建对照骨架', () => {
         const css = readFileSync(new URL('../../src/styles.css', import.meta.url), 'utf8');
         assert.match(css, /\.compare-pane-hint\s*\{[^}]*max-width:\s*calc\(100% - 32px\)[^}]*overflow-wrap:\s*anywhere/);
         assert.match(css, /\.compare-divider:focus-visible\s*\{[^}]*outline:\s*2px solid var\(--color-brand-accent\)/);
-        assert.match(css, /\.compare-exit-btn:focus-visible\s*\{[^}]*outline:\s*2px solid var\(--color-brand-accent\)/);
+        assert.ok(!css.includes('.compare-exit-btn'), '退出按钮样式已移除');
         assert.match(css, /@media \(max-width: 520px\)\s*\{[\s\S]*?\.compare-pane-hint/);
     });
 
@@ -28,7 +28,7 @@ describe('程序化创建对照骨架', () => {
         assert.equal(dom.is_visible(), false);
     });
 
-    test('两个窗格 + 分隔线 + 退出控件齐备', () => {
+    test('两个窗格 + 分隔线齐备', () => {
         const dom = create_compare_view({ doc: makeDocument(), container: makeElement('div') });
         for (const side of [dom.left, dom.right]) {
             assert.ok(side.pane, 'pane');
@@ -38,7 +38,7 @@ describe('程序化创建对照骨架', () => {
         }
         assert.ok(dom.divider);
         assert.ok(dom.grip);
-        assert.ok(dom.exitButton);
+        assert.equal(dom.exitButton, undefined, '退出按钮已移除');
         // 子节点挂在 wrapper 内（GPU 画布/preview 亦将挂这里）
         assert.equal(dom.left.wrapper.children[0], dom.left.image);
         // 分隔线在左右窗格之间（DOM 顺序）
@@ -47,7 +47,6 @@ describe('程序化创建对照骨架', () => {
             COMPARE_DOM_IDS.left.pane,
             COMPARE_DOM_IDS.divider,
             COMPARE_DOM_IDS.right.pane,
-            COMPARE_DOM_IDS.exitButton,
         ]);
     });
 
@@ -59,7 +58,6 @@ describe('程序化创建对照骨架', () => {
         assert.equal(dom.left.hint.id, 'comparePaneLeftHint');
         assert.equal(dom.divider.id, 'compareDivider');
         assert.equal(dom.right.pane.id, 'comparePaneRight');
-        assert.equal(dom.exitButton.id, 'compareExitBtn');
     });
 
     test('分隔線無障礙屬性：role=separator + aria-label + tabindex', () => {
@@ -80,7 +78,6 @@ describe('程序化创建对照骨架', () => {
         assert.equal(dom.left.hint.textContent, 'T:compare.openLeft');
         assert.equal(dom.right.hint.textContent, 'T:compare.openRight');
         assert.ok(seen.includes('compare.dividerHint'));
-        assert.ok(seen.includes('compare.exitTitle'));
     });
 
     test('set_visible 切换 hidden / 类，且 is_visible 同步', () => {
@@ -123,7 +120,6 @@ describe('静态骨架查找', () => {
     test('从 document 替身解析静态 id 表', () => {
         const elements = {
             compareView: makeElement('div'),
-            compareExitBtn: makeElement('button'),
             compareDivider: makeElement('div'),
             comparePaneLeft: makeElement('div'),
             comparePaneLeftWrapper: makeElement('div'),
@@ -139,7 +135,6 @@ describe('静态骨架查找', () => {
         assert.equal(dom.left.pane, elements.comparePaneLeft);
         assert.equal(dom.right.image, elements.comparePaneRightImage);
         assert.equal(dom.divider, elements.compareDivider);
-        assert.equal(dom.exitButton, elements.compareExitBtn);
     });
 
     test('骨架缺失返回 null（管理器随后走程序化创建）', () => {

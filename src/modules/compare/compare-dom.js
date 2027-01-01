@@ -1,8 +1,8 @@
 /**
  * 對照視圖 DOM —— 骨架查找 / 程序化創建 / 顯隱切換
  *
- * 唯一事實源：index.html 的靜態骨架（#compareView + 兩個窗格 + 分隔線 + 退出
- * 控件，初始隱藏）。本模塊負責把它解析為「管理器可直接操作的句柄」；
+ * 唯一事實源：index.html 的靜態骨架（#compareView + 兩個窗格 + 分隔線，初始
+ * 隱藏）。本模塊負責把它解析為「管理器可直接操作的句柄」；
  * 若靜態骨架缺失（其它頁面 / 測試環境），退化为程序化創建同一組 id 的節點，
  * 兩條路徑產出的結構與 id 完全一致，行為無分歧。
  */
@@ -10,7 +10,6 @@
 /** 靜態骨架的 id 契約（index.html 與本文件共同遵守） */
 export const COMPARE_DOM_IDS = Object.freeze({
     root: 'compareView',
-    exitButton: 'compareExitBtn',
     divider: 'compareDivider',
     left: {
         pane: 'comparePaneLeft',
@@ -76,7 +75,6 @@ export function find_compare_dom(doc) {
     const left = pick(COMPARE_DOM_IDS.left);
     const right = pick(COMPARE_DOM_IDS.right);
     const divider = doc.getElementById(COMPARE_DOM_IDS.divider);
-    const exitButton = doc.getElementById(COMPARE_DOM_IDS.exitButton);
     if (!left.pane || !left.wrapper || !left.image || !right.pane || !right.wrapper || !right.image) return null;
 
     return {
@@ -85,7 +83,6 @@ export function find_compare_dom(doc) {
         right,
         divider,
         grip: divider ? divider.querySelector ? divider.querySelector('.compare-divider-grip') : null : null,
-        exitButton,
         set_visible(visible) {
             apply_visible(root, !!visible);
         },
@@ -143,22 +140,15 @@ export function create_compare_view(options = {}) {
     divider.appendChild(grip);
     const right = make_pane('right', COMPARE_DOM_IDS.right);
 
-    const exitButton = el('button', 'compare-exit-btn', COMPARE_DOM_IDS.exitButton);
-    exitButton.type = 'button';
-    exitButton.setAttribute('data-i18n-title', 'compare.exitTitle');
-    exitButton.title = t('compare.exitTitle');
-    exitButton.textContent = '✕';
-
     root.appendChild(left.pane);
     root.appendChild(divider);
     root.appendChild(right.pane);
-    root.appendChild(exitButton);
     if (container && typeof container.appendChild === 'function') {
         container.appendChild(root);
     }
 
     return {
-        root, left, right, divider, grip, exitButton,
+        root, left, right, divider, grip,
         set_visible(visible) {
             apply_visible(root, !!visible);
         },

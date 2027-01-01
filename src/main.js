@@ -5199,7 +5199,7 @@ function main_compare_revoke_blob_urls() {
     compareBlobUrls.clear();
 }
 
-/** 對照退出公共封裝：manager.exit() → 成功退出時收回會話 blob URL（工具欄按鈕/退出控件共用） */
+/** 對照退出公共封裝：manager.exit() → 成功退出時收回會話 blob URL（工具欄按鈕觸發） */
 async function main_compare_exit_with_revoke() {
     try {
         const result = await compareManager.exit();
@@ -5376,7 +5376,7 @@ function main_compare_update_undo_button() {
     if (dom.btnUndo) dom.btnUndo.disabled = !canUndo;
 }
 
-/** 工具欄按鈕 / 退出控件文案隨模式刷新（進入=高亮+退出語，退出=原語） */
+/** 工具欄按鈕文案隨模式刷新（進入=高亮+退出語，退出=原語） */
 function main_compare_update_button_state() {
     const btn = document.getElementById('btnCompare') || dom.btnCompare;
     if (!btn) return;
@@ -5386,12 +5386,10 @@ function main_compare_update_button_state() {
     const title = window.i18n?.format_translate(titleKey) || (inCompare ? '退出對照' : '對照');
     btn.title = title;
     btn.setAttribute('data-i18n-title', titleKey);
-    const exitBtn = document.getElementById('compareExitBtn');
-    if (exitBtn) exitBtn.title = window.i18n?.format_translate('compare.exitTitle') || '退出對照';
 }
 
 /**
- * 綁定對照相關事件（btnCompare 開關 + 退出控件 + 空窗格提示）。
+ * 綁定對照相關事件（btnCompare 開關 + 空窗格提示）。
  * 分隔線拖動由管理器內部的 split controller 自行掛載。
  */
 function main_setup_compare_events() {
@@ -5399,12 +5397,6 @@ function main_setup_compare_events() {
     const btnCompare = document.getElementById('btnCompare') || dom.btnCompare;
     btnCompare?.addEventListener('click', () => {
         main_toggle_compare();
-    });
-
-    document.getElementById('compareExitBtn')?.addEventListener('click', () => {
-        if (main_compare_active()) {
-            main_compare_exit_with_revoke().catch((err) => console.error('退出對照失敗:', err));
-        }
     });
 
     // 空窗格點擊任意處打開選擇器（右側窗格主入口 / 左側重新打開）。

@@ -222,7 +222,6 @@ export function createCompareFixture(extra = {}) {
 
     const domElements = {
         compareView: makeElement('div'),
-        compareExitBtn: makeElement('button'),
         compareDivider: makeElement('div'),
         comparePaneLeft: makeElement('div'),
         comparePaneLeftWrapper: makeElement('div'),
