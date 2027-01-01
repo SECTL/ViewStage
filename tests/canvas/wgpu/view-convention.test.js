@@ -433,6 +433,33 @@ describe('view 約定 — 預覽 stage（create_preview_stage）', () => {
         assert.equal(u[5], 9, 'offsetY 透传');
     });
 
+    test('高缩放清晰度：预览表面收缩到视口子矩形，DPR 按 scale 推导且不被整幅画布预算压糊', async () => {
+        // 4x 缩放 + 4000×3000 画布：旧实现离屏表面 = 整幅画布，8M 像素预算把 DPR 压到
+        // ≈0.82（scale 4 时屏幕放大 5 倍 → 即时笔迹发虚）。新实现表面只覆盖可见区域，
+        // 物理像素 ≈ 2000×1500 屏幕像素，DPR 可保持 4（与主批注瓦片同基准）。
+        baseConfig({
+            screenW: 2000, screenH: 1500,
+            canvasW: 4000, canvasH: 3000,
+            baseDpr: 1, dprMax: 4, wgpuDprMax: 4,
+        });
+        const stage = makeStage({ scale: 4, canvasX: -500, canvasY: -300 }, { space: VIEW_SPACE_CANVAS });
+        await stage.begin([drawStroke()]);
+        assert.equal(await stage.submit_segments([seg(150, 100, 160, 100)]), true);
+
+        // 可见画布矩形 = [125, 625] × [75, 450]（2000/4 × 1500/4），表面尺寸/原点与之对齐
+        assert.deepEqual(stage.stats.surface, { w: 500, h: 375, dpr: 4 });
+        const u = uniforms[uniforms.length - 1];
+        assert.equal(u[3], 1, '画布空间：着色器 scale 恒等');
+        assert.equal(u[4], -125, 'offsetX = -表面原点（画布坐标 → 表面局部坐标）');
+        assert.equal(u[5], -75, 'offsetY = -表面原点');
+        assert.equal(u[2], 4, 'DPR 保持按 scale 推导（不被整幅画布像素预算压低）');
+        const c = stage.canvas;
+        assert.ok(parseFloat(c.style.left) >= 125 && parseFloat(c.style.width) <= 500,
+            '交换链呈现盒位于视口子表面内（画布坐标）');
+        assert.equal(c.width, Math.round(parseFloat(c.style.width) * 4),
+            '物理像素 = CSS 盒 × DPR（高缩放屏幕 1:1）');
+    });
+
     test('預覽與主批注表面同幾何（canvas 空間：邏輯尺寸/DPR 一致，呈現為子矩形）', async () => {
         const state = { scale: 1.5, canvasX: -240, canvasY: 130 };
         globalThis.window.state = { ...state };
@@ -549,8 +576,8 @@ describe('view 約定 — 三路徑調用點一致（源码契约）', () => {
     test('wgpu-annotation-layer.js：預覽 stage 默認 screen、canvas 空間由選項開啟且正規化', () => {
         const src = read('src/modules/canvas/wgpu/wgpu-annotation-layer.js');
         assert.ok(/space\s*=\s*VIEW_SPACE_SCREEN/.test(src), '缺省保持 screen（低層契約）');
-        assert.ok(/canvasSpace\s*\?\s*1\s*:\s*scale/.test(src), 'canvas 空間下 scale 归一为 1');
-        assert.ok(/canvasSpace\s*\?\s*0\s*:/.test(src), 'canvas 空間下 offset 归一为 0');
+        assert.ok(/scale:\s*1\s*,/.test(src), 'canvas 空間下 scale 归一为 1');
+        assert.ok(/offsetX:\s*x === 0 \? 0 : -x/.test(src), 'canvas 空間下 offset 归一为 -表面原點');
         assert.ok(/export const VIEW_SPACE_CANVAS/.test(src), '常量随模块导出');
     });
 });

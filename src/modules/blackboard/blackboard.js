@@ -628,6 +628,8 @@ class BlackboardManager {
                         // 与黑板 committed render 同约束：'canvas' 空间，平移/缩放由
                         // bb_wrapper 的 CSS transform 承担，预览/历史笔迹同一坐标系。
                         space: 'canvas',
+                        // 预览表面只覆盖黑板当前可见画布区域（高缩放下保持屏幕级清晰度）
+                        getViewportRect: () => this._fetch_visible_rect(),
                         hooks: { onInactive: (reason) => this._bb_preview_sink?._deactivate(reason) },
                     });
                 },

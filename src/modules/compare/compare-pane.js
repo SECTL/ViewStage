@@ -513,6 +513,18 @@ export function create_compare_pane(options = {}) {
                 // 視圖約定：預覽畫布與窗格 wrapper 同在 CSS transform 容器內，
                 // 平移/縮放由 transform 獨家承擔，著色器按畫布座標系輸出
                 space: 'canvas',
+                // 預覽表面只覆蓋本窗格可見畫布區域（高縮放下保持螢幕級清晰度）
+                getViewportRect: () => {
+                    const off = _pane_offset();
+                    const { vw, vh } = _pane_viewport();
+                    const s = Math.max(0.001, Number(view.scale) || 1);
+                    return {
+                        x: (off.x - view.canvasX) / s,
+                        y: (off.y - view.canvasY) / s,
+                        w: vw / s,
+                        h: vh / s,
+                    };
+                },
                 hooks: { onInactive: () => { previewing = false; } },
             };
             previewPromise = Promise.resolve(previewStageFactory(opts))

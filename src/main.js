@@ -469,10 +469,11 @@ function main_get_preview_sink() {
                     getStrokes: () => state.strokeHistory,
                     // 视图约定：'canvas' = 预览画布与主批注画布一样挂在带 CSS
                     // transform 的 canvasWrapper 内，平移/缩放由容器 CSS
-                    // transform 独家承担，着色器必须按画布坐标系输出
-                    // （offset/scale 恒等）——否则叠加两次，预览笔与历史
-                    // 笔迹/图片错位。常量见 wgpu-annotation-layer.js
-                    space: 'canvas',
+                    // transform 独家承担，着色器按画布坐标系输出（scale 恒等、
+                    // offset = -表面原点）——否则叠加两次，预览笔与历史
+                    // 预览表面只覆盖可见画布区域（视口子矩形）：物理像素 ≈ 屏幕
+                    // 物理像素，高缩放下不再被整幅画布 × 高 DPR 的预算压糊
+                    getViewportRect: () => main_fetch_visible_rect(),
                     hooks: { onInactive: (reason) => renderPreviewSink?._deactivate(reason) },
                     // Reuse tile-integration WebGPU device/pipelines to avoid a second WGPU stack (cold start + memory).
                     getSharedGpuResources: () => {

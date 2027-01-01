@@ -343,8 +343,9 @@ const ERASE_HISTORY_PAD_RATIO = 0.5;
 /**
  * Pixel budget for the preview offscreen surface (w*dpr * h*dpr).
  * When exceeded, preview DPR is capped (coords/aspect preserved) to limit GPU memory/bandwidth.
+ * 表面为视口子矩形（物理像素 ≈ 屏幕物理像素），16M 可容纳 4K/5K 屏 1:1 渲染而不压 DPR。
  */
-const PREVIEW_MAX_SURFACE_PIXELS = 8_000_000;
+const PREVIEW_MAX_SURFACE_PIXELS = 16_000_000;
 
 
 /**
@@ -395,6 +396,10 @@ export function create_preview_stage(options = {}) {
         // canvasWrapper 内，平移/缩放由容器 CSS transform 独家承担，着色器必须按
         // 画布坐标系输出，否则与 CSS transform 叠加两次（见「视图约定」注释）。
         space = VIEW_SPACE_SCREEN,
+        // 画布空间可选注入：返回当前视口对应的画布坐标矩形（{x,y,w,h} 或
+        // {x,y,width,height}）。提供后预览表面只覆盖可见区域，物理像素量
+        // 约等于屏幕物理像素，高缩放下不会被整幅画布 × 高 DPR 的预算压糊。
+        getViewportRect = null,
     } = options;
     const canvasSpace = space === VIEW_SPACE_CANVAS;
     const getSharedGpuResources = typeof options.getSharedGpuResources === 'function'
@@ -435,25 +440,94 @@ export function create_preview_stage(options = {}) {
         catch { /* 日志不影响主流程 */ }
     }
 
+    /** 裁剪矩形到画布范围；退化（无面积）返回 null */
+    function _clip_to_canvas(x, y, w, h, cw, ch) {
+        const x0 = Math.max(0, Math.min(cw, x));
+        const y0 = Math.max(0, Math.min(ch, y));
+        const x1 = Math.max(x0, Math.min(cw, x + w));
+        const y1 = Math.max(y0, Math.min(ch, y + h));
+        if (!(x1 - x0 > 0) || !(y1 - y0 > 0)) return null;
+        return { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
+    }
+
     /**
-     * 视图：尺寸=画布逻辑尺寸、dpr=动态推导；scale/offset 与主批注路径同一份 state，
-     * 但**画布坐标系**（VIEW_SPACE_CANVAS）下强制恒等——平移/缩放由容器 CSS
-     * transform 独家承担，与主批注表面同一视图约定（见 wgpu-integration.js
-     * 文件头「视图约定」）。VIEW_SPACE_SCREEN（缺省）下按 state 原样输出。
+     * 画布空间中预览表面应覆盖的子矩形（画布坐标，逻辑 px）：
+     *  - 优先使用调用方注入的 getViewportRect()（黑板 / 对照窗格各自视口）；
+     *  - 否则用 screenW/screenH + state.canvasX/Y/scale 推导可见画布范围（主窗口）；
+     *  - 都不可用（无屏幕信息的测试 / 极端配置）→ 退回整幅画布（旧行为）。
+     * @returns {{x:number,y:number,w:number,h:number}}
+     */
+    function _resolve_viewport_rect(cfg, st, scale, cw, ch) {
+        if (typeof getViewportRect === 'function') {
+            try {
+                const r = getViewportRect();
+                if (r) {
+                    const rx = Number(r.x);
+                    const ry = Number(r.y);
+                    const rw = Number(r.w != null ? r.w : r.width);
+                    const rh = Number(r.h != null ? r.h : r.height);
+                    if ([rx, ry, rw, rh].every(Number.isFinite) && rw > 0 && rh > 0) {
+                        const clipped = _clip_to_canvas(rx, ry, rw, rh, cw, ch);
+                        if (clipped) return clipped;
+                    }
+                }
+            } catch { /* 注入回调异常：退回后续推导 */ }
+        }
+        const sw = Number(cfg.screenW);
+        const sh = Number(cfg.screenH);
+        if (sw > 0 && sh > 0) {
+            const s = (Number.isFinite(scale) && scale > 0) ? scale : 1;
+            const cx = Number.isFinite(st.canvasX) ? st.canvasX : 0;
+            const cy = Number.isFinite(st.canvasY) ? st.canvasY : 0;
+            const clipped = _clip_to_canvas(-cx / s, -cy / s, sw / s, sh / s, cw, ch);
+            if (clipped) return clipped;
+        }
+        return { x: 0, y: 0, w: cw, h: ch };
+    }
+
+    /**
+     * 视图：画布空间下表面 = 可见区域子矩形（原点 x/y、尺寸 w/h、dpr 动态推导，
+     * 着色器 scale 恒等 + offset = -原点，把画布坐标映射到表面局部坐标）；
+     * 平移/缩放仍由容器 CSS transform 独家承担。
+     * VIEW_SPACE_SCREEN（缺省）保持既有低层契约（整幅画布 + state 原样进 uniform）。
      */
     function resolve_view() {
         const cfg = getConfig() || {};
         const st = getState() || {};
-        const w = Math.max(1, Number(cfg.canvasW) || 1);
-        const h = Math.max(1, Number(cfg.canvasH) || 1);
+        const cw = Math.max(1, Number(cfg.canvasW) || 1);
+        const ch = Math.max(1, Number(cfg.canvasH) || 1);
         const scale = Number.isFinite(st.scale) ? st.scale : 1;
-        const dpr = cap_dpr_for_budget(w, h, calc_preview_dpr(scale, cfg), cfg.wgpuPreviewMaxPixels);
+        if (canvasSpace) {
+            const rect = _resolve_viewport_rect(cfg, st, scale, cw, ch);
+            let dpr = cap_dpr_for_budget(rect.w, rect.h, calc_preview_dpr(scale, cfg), cfg.wgpuPreviewMaxPixels);
+            // 对齐到物理像素网格（原点/尺寸 × dpr 为整数），避免非整数原点的半像素采样发虚
+            let x = Math.max(0, Math.min(cw - 1 / dpr, Math.floor(rect.x * dpr) / dpr));
+            let y = Math.max(0, Math.min(ch - 1 / dpr, Math.floor(rect.y * dpr) / dpr));
+            let x2 = Math.max(x + 1 / dpr, Math.min(cw, Math.ceil((rect.x + rect.w) * dpr) / dpr));
+            let y2 = Math.max(y + 1 / dpr, Math.min(ch, Math.ceil((rect.y + rect.h) * dpr) / dpr));
+            // 对齐只会增少量像素：按最终尺寸再核一次预算，保证物理像素不超限
+            dpr = cap_dpr_for_budget(x2 - x, y2 - y, dpr, cfg.wgpuPreviewMaxPixels);
+            x = Math.max(0, Math.min(cw - 1 / dpr, Math.floor(x * dpr) / dpr));
+            y = Math.max(0, Math.min(ch - 1 / dpr, Math.floor(y * dpr) / dpr));
+            x2 = Math.max(x + 1 / dpr, Math.min(cw, Math.ceil(x2 * dpr) / dpr));
+            y2 = Math.max(y + 1 / dpr, Math.min(ch, Math.ceil(y2 * dpr) / dpr));
+            return {
+                x, y, w: x2 - x, h: y2 - y, dpr,
+                canvasW: cw, canvasH: ch,
+                scale: 1,
+                offsetX: x === 0 ? 0 : -x,
+                offsetY: y === 0 ? 0 : -y,
+                space: VIEW_SPACE_CANVAS,
+            };
+        }
+        const dpr = cap_dpr_for_budget(cw, ch, calc_preview_dpr(scale, cfg), cfg.wgpuPreviewMaxPixels);
         return {
-            w, h, dpr,
-            scale: canvasSpace ? 1 : scale,
-            offsetX: canvasSpace ? 0 : (Number.isFinite(st.canvasX) ? st.canvasX : 0),
-            offsetY: canvasSpace ? 0 : (Number.isFinite(st.canvasY) ? st.canvasY : 0),
-            space: canvasSpace ? VIEW_SPACE_CANVAS : VIEW_SPACE_SCREEN,
+            x: 0, y: 0, w: cw, h: ch, dpr,
+            canvasW: cw, canvasH: ch,
+            scale,
+            offsetX: Number.isFinite(st.canvasX) ? st.canvasX : 0,
+            offsetY: Number.isFinite(st.canvasY) ? st.canvasY : 0,
+            space: VIEW_SPACE_SCREEN,
         };
     }
 
@@ -618,30 +692,37 @@ export function create_preview_stage(options = {}) {
      */
     function _present_geometry() {
         if (!strokeRect || !view) return null;
-        const w = view.w, h = view.h;
-        const x = Math.max(0, Math.min(w - 1, strokeRect.x));
-        const y = Math.max(0, Math.min(h - 1, strokeRect.y));
-        const x2 = Math.max(x + 1, Math.min(w, strokeRect.x2));
-        const y2 = Math.max(y + 1, Math.min(h, strokeRect.y2));
+        const vx = view.x || 0;
+        const vy = view.y || 0;
+        const maxX = vx + view.w;
+        const maxY = vy + view.h;
+        // strokeRect 为画布坐标，先裁剪到当前预览表面范围（视口子矩形）
+        const x = Math.max(vx, Math.min(maxX - 1, strokeRect.x));
+        const y = Math.max(vy, Math.min(maxY - 1, strokeRect.y));
+        const x2 = Math.max(x + 1, Math.min(maxX, strokeRect.x2));
+        const y2 = Math.max(y + 1, Math.min(maxY, strokeRect.y2));
         const dpr = view.dpr;
         return {
-            css: { x, y, w: x2 - x, h: y2 - y },
+            // box：画布坐标（canvas 元素在 wrapper 内的定位）；css/px：相对预览表面
+            box: { x, y, w: x2 - x, h: y2 - y },
+            css: { x: x - vx, y: y - vy, w: x2 - x, h: y2 - y },
             px: {
-                x: Math.round(x * dpr),
-                y: Math.round(y * dpr),
+                x: Math.round((x - vx) * dpr),
+                y: Math.round((y - vy) * dpr),
                 w: Math.round((x2 - x) * dpr),
                 h: Math.round((y2 - y) * dpr),
             },
         };
     }
 
-    /** 把当前包络盒应用到画布元素定位与交换链子矩形（裁剪到画布范围） */
+    /** 把当前包络盒应用到画布元素定位与交换链子矩形（裁剪到表面范围） */
     function _apply_present_rect() {
         if (!layer) return null;
         const g = _present_geometry();
         if (!g) return null;
-        canvas.style.left = g.css.x + 'px';
-        canvas.style.top = g.css.y + 'px';
+        const box = g.box || g.css;
+        canvas.style.left = box.x + 'px';
+        canvas.style.top = box.y + 'px';
         canvas.style.width = g.css.w + 'px';
         canvas.style.height = g.css.h + 'px';
         const applied = layer.set_present_rect(g.px);
@@ -768,16 +849,24 @@ export function create_preview_stage(options = {}) {
             lastSubmit = { items: previewItems.slice(), stroke: deltaStrokes[0] || null, strokes: deltaStrokes };
             if (deltaStrokes.length === 0) return true;
             // 提供紧凑脏区提示：renderer 仍可自行计算，但直接给出本批 bounds 可省去重复扫描。
-            // 仅在恒等变换下使用原始段坐标；screen-space 变换时交给 renderer 按 stroke bounds 计算。
+            // 画布空间：段坐标是画布坐标，表面是视口子矩形 → 减表面原点后乘 dpr。
+            // screen 空间：仅在恒等变换下使用原始段坐标；否则交给 renderer 按 stroke bounds 计算。
             const noTransform = (opts.scale == null || opts.scale === 1) && !opts.offsetX && !opts.offsetY;
-            const dirty = noTransform ? _segments_rect(items) : null;
+            const dirty = (canvasSpace || noTransform) ? _segments_rect(items) : null;
             const dpr = (view && view.dpr) || 1;
-            const scissor = dirty ? {
-                x: Math.floor(dirty.x * dpr),
-                y: Math.floor(dirty.y * dpr),
-                w: Math.max(1, Math.ceil((dirty.x2 - dirty.x) * dpr)),
-                h: Math.max(1, Math.ceil((dirty.y2 - dirty.y) * dpr)),
-            } : null;
+            let scissor = null;
+            if (dirty) {
+                const ox = (canvasSpace && view && Number.isFinite(view.x)) ? view.x : 0;
+                const oy = (canvasSpace && view && Number.isFinite(view.y)) ? view.y : 0;
+                const [pw, ph] = _surface_px();
+                const sx0 = Math.max(0, Math.floor((dirty.x - ox) * dpr));
+                const sy0 = Math.max(0, Math.floor((dirty.y - oy) * dpr));
+                const sx1 = Math.min(pw, Math.ceil((dirty.x2 - ox) * dpr));
+                const sy1 = Math.min(ph, Math.ceil((dirty.y2 - oy) * dpr));
+                if (sx1 > sx0 && sy1 > sy0) {
+                    scissor = { x: sx0, y: sy0, w: sx1 - sx0, h: sy1 - sy0 };
+                }
+            }
             ok = await layer.render_strokes(deltaStrokes, scissor ? { ...opts, scissor } : opts);
             if (!ok) {
                 // 回退到全量文档渲染（兼容异常路径）
