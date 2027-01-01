@@ -347,4 +347,46 @@ describe('PalmEraserSession', () => {
         await session.end();
         assert.equal(session.isErasing, false);
     });
+
+    test('start 记录 sourceIds，getSourceCenter 只取触发手掌的触点中心并复用对象', () => {
+        const host = makeHost();
+        const session = new PalmEraserSession(host);
+        session.start(200, 150, 60, [7, 8]);
+        assert.deepEqual([...session.sourceIds], [7, 8]);
+        const events = [
+            { id: 7, position: { x: 100, y: 200 } },
+            { id: 99, position: { x: 900, y: 900 } }, // 非手掌触点（如另一只手的笔）
+            { id: 8, position: { x: 200, y: 300 } },
+        ];
+        const c1 = session.getSourceCenter(events);
+        assert.deepEqual({ x: c1.x, y: c1.y }, { x: 150, y: 250 });
+        assert.equal(session.getSourceCenter(events), c1, '复用中心对象，避免每帧 GC');
+    });
+
+    test('仅触发手掌的源触点全部离场才结束，非源触点抬起或离场不影响', () => {
+        const host = makeHost();
+        const session = new PalmEraserSession(host);
+        session.start(200, 150, 60, [7, 8]);
+        assert.equal(session.hasActiveSource([7, 8, 99]), true);
+        assert.equal(session.hasActiveSource([8, 99]), true, '一指抬起但手掌仍压在屏上');
+        assert.equal(session.hasActiveSource([99]), false, '源触点全部离场');
+        assert.equal(session.getSourceCenter([{ id: 99, position: { x: 0, y: 0 } }]), null);
+    });
+
+    test('未指定 sourceIds 时兼容旧调用', () => {
+        const host = makeHost();
+        const session = new PalmEraserSession(host);
+        session.start(200, 150, 60);
+        assert.equal(session.sourceIds, null);
+        assert.equal(session.hasActiveSource([]), true);
+        assert.equal(session.getSourceCenter([{ id: 1, position: { x: 0, y: 0 } }]), null);
+    });
+
+    test('end 清空 sourceIds', async () => {
+        const host = makeHost();
+        const session = new PalmEraserSession(host);
+        session.start(200, 150, 60, [7]);
+        await session.end();
+        assert.equal(session.sourceIds, null);
+    });
 });

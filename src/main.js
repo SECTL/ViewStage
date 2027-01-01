@@ -1926,7 +1926,7 @@ function main_setup_gesture_system() {
                 // 否则当前笔画会被直接丢弃（#15-1）
                 await main_finish_active_stroke();
                 const size = window.__palmEraser.compute_palm_eraser_size_from_pointer(palmResult.width, palmResult.height);
-                main_start_palm_erase(ev.position.x, ev.position.y, size);
+                main_start_palm_erase(ev.position.x, ev.position.y, size, [ev.id]);
                 return;
             }
         }
@@ -1960,7 +1960,8 @@ function main_setup_gesture_system() {
 
                 if (isPalm) {
                     await main_finish_active_stroke();
-                    main_start_palm_erase(centerX, centerY, DRAW_CONFIG.palmEraserSize);
+                    const sourceIds = input.activeEvents.map(e => e.id);
+                    main_start_palm_erase(centerX, centerY, DRAW_CONFIG.palmEraserSize, sourceIds);
                     return;
                 }
             }
@@ -1999,7 +2000,13 @@ function main_setup_gesture_system() {
             return;
         }
         if (state.isPalmErasing) {
-            main_update_palm_erase(ev.position.x, ev.position.y);
+            const session = main_get_palm_session();
+            const center = session?.getSourceCenter(input.activeEvents);
+            if (center) {
+                main_update_palm_erase(center.x, center.y);
+            } else if (!session?.sourceIds) {
+                main_update_palm_erase(ev.position.x, ev.position.y);
+            }
             return;
         }
 
@@ -2056,7 +2063,9 @@ function main_setup_gesture_system() {
             return;
         }
         if (state.isPalmErasing) {
-            if (input.activeCount < 4) {
+            const session = main_get_palm_session();
+            const activeIds = input.activeEvents.map(e => e.id);
+            if (!session?.sourceIds || !session.hasActiveSource(activeIds)) {
                 await main_end_palm_erase();
             }
             return;
@@ -3126,9 +3135,9 @@ function main_get_palm_session() {
     return _palmSession;
 }
 
-function main_start_palm_erase(clientX, clientY, eraserWidth) {
+function main_start_palm_erase(clientX, clientY, eraserWidth, sourceIds) {
     const session = main_get_palm_session();
-    if (session) session.start(clientX, clientY, eraserWidth);
+    if (session) session.start(clientX, clientY, eraserWidth, sourceIds);
 }
 
 function main_update_palm_erase(clientX, clientY) {

@@ -132,13 +132,18 @@ export class PalmEraserSession {
         this.lastX = 0;
         this.lastY = 0;
         this.palmEraserSize = 60;
+        this.sourceIds = null;
+        this._center = { x: 0, y: 0 };
     }
 
-    start(clientX, clientY, eraserWidth) {
+    start(clientX, clientY, eraserWidth, sourceIds = null) {
         if (this.isErasing) return null;
         const h = this.host;
         this.isErasing = true;
         this.palmEraserSize = eraserWidth || h.defaultEraserSize || 60;
+        this.sourceIds = (Array.isArray(sourceIds) && sourceIds.length > 0)
+            ? new Set(sourceIds)
+            : null;
 
         const rect = h.getCanvasRect();
         const scale = h.getScale();
@@ -168,6 +173,32 @@ export class PalmEraserSession {
         return stroke;
     }
 
+    /** 触发手掌的触点是否仍在屏幕上；未指定 sourceIds 时由宿主决定结束时机 */
+    hasActiveSource(activeIds) {
+        if (!this.sourceIds) return true;
+        for (const id of activeIds) {
+            if (this.sourceIds.has(id)) return true;
+        }
+        return false;
+    }
+
+    /** 触发手掌触点在客户端坐标下的中心（复用内部对象，避免每帧 GC） */
+    getSourceCenter(activeEvents) {
+        if (!this.sourceIds) return null;
+        let cx = 0, cy = 0, n = 0;
+        for (const ev of activeEvents) {
+            if (this.sourceIds.has(ev.id)) {
+                cx += ev.position.x;
+                cy += ev.position.y;
+                n++;
+            }
+        }
+        if (n === 0) return null;
+        this._center.x = cx / n;
+        this._center.y = cy / n;
+        return this._center;
+    }
+
     update(clientX, clientY) {
         if (!this.isErasing) return;
         const h = this.host;
@@ -191,6 +222,7 @@ export class PalmEraserSession {
     async end() {
         if (!this.isErasing) return;
         this.isErasing = false;
+        this.sourceIds = null;
         const h = this.host;
         try {
             h.hideHint?.();

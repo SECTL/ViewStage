@@ -17,7 +17,6 @@ import { InputSource, PinchZoomSourceV2, ZoomWallDamper, VirtualDeviceType } fro
 import { BlackboardPageManager } from './blackboard-page.js';
 import { DrawingEngine } from './drawing-engine.js';
 import { history_state, history_validate_undo, history_reset_executing } from '../history.js';
-import { is_palm_by_touch_count, get_palm_center } from '../palm-eraser/palm-eraser.js';
 // 渲染后端调度（WebGPU / Canvas2D 隔离层）：与主窗口 main.js 复用同一调度器实现，
 // 不新建并行实现；WebGPU 不可用/失败时整体回退既有 Canvas2D 瓦片管线（旧算法零改动）
 import { create_render_backend_scheduler } from '../canvas/render-backend/index.js';
@@ -1186,7 +1185,8 @@ class BlackboardManager {
                             this.drawing_engine.is_drawing = false;
                             await this.drawing_engine._submit_stroke();
                         }
-                        this.drawing_engine._start_palm_erase(centerX, centerY, window.DRAW_CONFIG?.palmEraserSize || 60);
+                        const sourceIds = input.activeEvents.map(e => e.id);
+                        this.drawing_engine._start_palm_erase(centerX, centerY, window.DRAW_CONFIG?.palmEraserSize || 60, sourceIds);
                         return;
                     }
                 }
@@ -1231,10 +1231,7 @@ class BlackboardManager {
             if (!this.is_open) return;
 
             if (this.drawing_engine.isPalmErasing) {
-                const center = ev.originEvent?.touches
-                    ? get_palm_center(ev.originEvent.touches)
-                    : { x: ev.position.x, y: ev.position.y };
-                this.drawing_engine._update_palm_erase(center.x, center.y);
+                this.drawing_engine._update_palm_erase_from_input(input);
                 return;
             }
 
@@ -1275,7 +1272,7 @@ class BlackboardManager {
             if (!this.is_open) return;
 
             if (this.drawing_engine.isPalmErasing) {
-                if (input.activeCount < 4) {
+                if (!this.drawing_engine._has_active_palm_source(input)) {
                     await this.drawing_engine._end_palm_erase();
                 }
                 return;

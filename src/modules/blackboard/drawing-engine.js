@@ -375,7 +375,7 @@ export class DrawingEngine {
         const palmResult = is_palm_by_pointer(e);
         if (palmResult.isPalm && (window.DRAW_CONFIG?.palmEraserEnabled !== false)) {
             const size = compute_palm_eraser_size_from_pointer(palmResult.width, palmResult.height);
-            this._start_palm_erase(e.clientX, e.clientY, size);
+            this._start_palm_erase(e.clientX, e.clientY, size, [e.pointerId]);
             return;
         }
 
@@ -673,15 +673,27 @@ export class DrawingEngine {
         });
     }
 
-    _start_palm_erase(clientX, clientY, eraserWidth) {
+    _start_palm_erase(clientX, clientY, eraserWidth, sourceIds) {
         this.draw_canvas_rect = this._get_canvas_rect();
         if (!this.draw_canvas_rect) return;
         this._init_palm_session();
-        if (this._palmSession) this._palmSession.start(clientX, clientY, eraserWidth);
+        if (this._palmSession) this._palmSession.start(clientX, clientY, eraserWidth, sourceIds);
     }
 
     _update_palm_erase(clientX, clientY) {
         if (this._palmSession) this._palmSession.update(clientX, clientY);
+    }
+
+    _update_palm_erase_from_input(input) {
+        if (!this._palmSession) return;
+        const center = this._palmSession.getSourceCenter(input.activeEvents);
+        if (center) this._palmSession.update(center.x, center.y);
+    }
+
+    _has_active_palm_source(input) {
+        if (!this._palmSession?.sourceIds) return false;
+        const activeIds = input.activeEvents.map(e => e.id);
+        return this._palmSession.hasActiveSource(activeIds);
     }
 
     async _end_palm_erase() {
