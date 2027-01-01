@@ -1498,7 +1498,7 @@ async fn download_from_sectl(
 
     let mut downloaded: u64 = 0;
     let mut stream = dl_response.bytes_stream();
-    use futures::stream::StreamExt;
+    use futures_util::stream::StreamExt;
     let mut last_reported: u32 = 0;
 
     while let Some(chunk) = stream.next().await {
@@ -1619,7 +1619,7 @@ async fn update_download_file(
 
         let mut downloaded: u64 = 0;
         let mut stream = response.bytes_stream();
-        use futures::stream::StreamExt;
+        use futures_util::stream::StreamExt;
 
         let mut last_reported_progress: u32 = 0;
 
