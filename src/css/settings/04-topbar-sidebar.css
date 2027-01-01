@@ -137,6 +137,11 @@
     height: 92vh;
 }
 
+.content:has(#pageUpdate.active),
+.content:has(#pageUpdateOptions.active) {
+    overflow-y: hidden;
+}
+
 .sidebar-btn {
     display: flex;
     align-items: center;

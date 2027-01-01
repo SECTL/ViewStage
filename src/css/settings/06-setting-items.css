@@ -45,3 +45,20 @@
     margin-top: 4px;
     order: 3;
 }
+
+
+/* 可点击入口行（如检查更新） */
+.setting-entry {
+    cursor: pointer;
+}
+
+.setting-entry:hover {
+    background: var(--color-surface-hover, rgba(255, 255, 255, 0.06));
+}
+
+.setting-entry-arrow {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--color-muted, #888);
+}

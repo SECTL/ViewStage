@@ -72,21 +72,33 @@
                 <span class="btn-icon"><img data-icon="app-settings" width="16" height="16"></span>
                 <span class="btn-text" data-i18n="settings.appSettings">应用设置</span>
             </button>
-            <button class="sidebar-btn" id="btnStorage">
-                <span class="btn-icon"><img data-icon="folder" width="16" height="16"></span>
-                <span class="btn-text" data-i18n="settings.storage">存储</span>
+            <button class="sidebar-btn" id="btnSource">
+                <span class="btn-icon"><img data-icon="camera" width="16" height="16"></span>
+                <span class="btn-text" data-i18n="settings.sourceAdjust">摄像头设置</span>
+            </button>
+            <button class="sidebar-btn" id="btnRender">
+                <span class="btn-icon"><img data-icon="canvas" width="16" height="16"></span>
+                <span class="btn-text" data-i18n="settings.rendering">渲染</span>
+            </button>
+            <button class="sidebar-btn" id="btnAnnotation">
+                <span class="btn-icon"><img data-icon="pen" width="16" height="16"></span>
+                <span class="btn-text" data-i18n="settings.annotation">批注</span>
             </button>
             <button class="sidebar-btn" id="btnCanvas">
-                <span class="btn-icon"><img data-icon="canvas" width="16" height="16"></span>
-                <span class="btn-text" data-i18n="settings.canvasAdjust">Canvas调节</span>
-            </button>
-            <button class="sidebar-btn" id="btnSource">
-                <span class="btn-icon"><img data-icon="source" width="16" height="16"></span>
-                <span class="btn-text" data-i18n="settings.sourceAdjust">信号源调节</span>
+                <span class="btn-icon"><img data-icon="move" width="16" height="16"></span>
+                <span class="btn-text" data-i18n="settings.canvasAdjust">操作</span>
             </button>
             <button class="sidebar-btn" id="btnTheme">
                 <span class="btn-icon"><img data-icon="theme-icon" width="16" height="16"></span>
                 <span class="btn-text" data-i18n="settings.theme">主题</span>
+            </button>
+            <button class="sidebar-btn" id="btnStorage">
+                <span class="btn-icon"><img data-icon="folder" width="16" height="16"></span>
+                <span class="btn-text" data-i18n="settings.storage">存储</span>
+            </button>
+            <button class="sidebar-btn" id="btnUpdatePage">
+                <span class="btn-icon"><img data-icon="update" width="16" height="16"></span>
+                <span class="btn-text" data-i18n="settings.update">更新</span>
             </button>
             <button class="sidebar-btn" id="btnAbout">
                 <span class="btn-icon"><img data-icon="about" width="16" height="16"></span>
@@ -129,13 +141,6 @@
                             <button class="btn-action" id="btnImportSettings" data-i18n="settings.importSettings">导入设置</button>
                         </div>
                     </div>
-                    <div class="setting-item">
-                        <span class="setting-label" data-i18n="settings.blackboardEnabled">小黑板</span>
-                        <label class="toggle-switch">
-                            <input type="checkbox" id="blackboardEnabledToggle" checked>
-                            <span class="toggle-slider"></span>
-                        </label>
-                    </div>
                     <div class="setting-item flex-start" id="telemetryItem">
                         <span class="setting-label" data-i18n="settings.telemetry">遥测功能</span>
                         <div style="display:flex;flex-direction:column;align-items:flex-end;gap:4px;">
@@ -146,23 +151,13 @@
                             <span class="setting-hint" data-i18n="settings.telemetryHint" style="text-align:right;">上报设备在线状态和摄像头信息</span>
                         </div>
                     </div>
-                    <div class="setting-item flex-start" id="autoCheckUpdateItem">
-                        <span class="setting-label" data-i18n="settings.autoCheckUpdate">自动检查更新</span>
-                        <div style="display:flex;flex-direction:column;align-items:flex-end;gap:4px;">
-                            <label class="toggle-switch">
-                                <input type="checkbox" id="autoCheckUpdateToggle" checked>
-                                <span class="toggle-slider"></span>
-                            </label>
-                            <span class="setting-hint" data-i18n="settings.autoCheckUpdateHint" style="text-align:right;">后台自动检查并下载更新，安装前仍需确认</span>
-                        </div>
-                    </div>
                     <div class="setting-item">
                         <button class="btn-reset" id="btnReset" data-i18n="settings.resetApp">重置应用</button>
                     </div>
                 </div>
                 
-                    <div class="page" id="pageCanvas">
-                        <h2 class="page-title" data-i18n="settings.canvasAdjust">Canvas调节</h2>
+                    <div class="page" id="pageRender">
+                        <h2 class="page-title" data-i18n="settings.rendering">渲染</h2>
 
                         <div class="setting-item">
                             <span class="setting-label" data-i18n="settings.frameRateMode">帧率模式</span>
@@ -170,70 +165,6 @@
                                 <button class="option-btn" data-value="low" data-i18n="settings.frameRateLow">低帧率</button>
                                 <button class="option-btn" data-value="adaptive" data-i18n="settings.frameRateAdaptive">自适应</button>
                                 <button class="option-btn" data-value="high" data-i18n="settings.frameRateHigh">高帧率</button>
-                            </div>
-                        </div>
-                        <div class="setting-item flex-start">
-                            <span class="setting-label"><span data-i18n="settings.penRealFeel">真实笔感</span><span class="experimental-badge" data-i18n="settings.experimentalBadge">实验性</span></span>
-                            <div style="display:flex;flex-direction:column;align-items:flex-end;gap:4px;">
-                                <label class="toggle-switch">
-                                    <input type="checkbox" id="penRealFeelToggle">
-                                    <span class="toggle-slider"></span>
-                                </label>
-                                <span class="setting-hint" data-i18n="settings.penRealFeelHint" style="text-align:right;">更接近真实笔：压力动态范围 0.6–1.4，起笔与收笔都有收缩；开启时接管「钢笔效果」</span>
-                            </div>
-                        </div>
-                        <div class="setting-item">
-                            <span class="setting-label" data-i18n="settings.penEffect">钢笔效果</span>
-                            <div class="option-group" id="penEffectModeGroup">
-                                <button class="option-btn" data-value="off" data-i18n="settings.penEffectOff">关闭</button>
-                                <button class="option-btn" data-value="limited" data-i18n="settings.penEffectLimited">限制</button>
-                                <button class="option-btn" data-value="full" data-i18n="settings.penEffectFull">完整</button>
-                            </div>
-                        </div>
-
-                        <div class="setting-item flex-start">
-                            <span class="setting-label" data-i18n="settings.momentum">惯性移动</span>
-                            <div style="display:flex;flex-direction:column;align-items:flex-end;gap:4px;">
-                                <label class="toggle-switch">
-                                    <input type="checkbox" id="momentumToggle">
-                                    <span class="toggle-slider"></span>
-                                </label>
-                                <span class="setting-hint" data-i18n="settings.momentumHint">单指拖拽释放后画布继续滑行（双指手势不触发）</span>
-                            </div>
-                        </div>
-                        <div class="setting-item flex-start">
-                            <span class="setting-label" data-i18n="settings.pinchMomentum">双指缩放惯性</span>
-                            <div style="display:flex;flex-direction:column;align-items:flex-end;gap:4px;">
-                                <label class="toggle-switch">
-                                    <input type="checkbox" id="pinchMomentumToggle">
-                                    <span class="toggle-slider"></span>
-                                </label>
-                                <span class="setting-hint" data-i18n="settings.pinchMomentumHint">批注模式双指缩放松手后是否继续滑行；移动模式始终启用</span>
-                            </div>
-                        </div>
-                        <div class="setting-item flex-start" id="momentumLevelItem">
-                            <span class="setting-label" data-i18n="settings.momentumLevel">惯性速率</span>
-                            <div style="display:flex;flex-direction:column;align-items:flex-end;gap:4px;">
-                                <div class="custom-select" id="momentumLevelSelect">
-                                    <div class="select-selected" id="momentumLevelSelected" data-i18n="settings.momentumLevelNormal">标准</div>
-                                    <div class="select-options" id="momentumLevelOptions">
-                                        <div class="select-option" data-value="slow" data-i18n="settings.momentumLevelSlow">慢</div>
-                                        <div class="select-option" data-value="normal" data-i18n="settings.momentumLevelNormal">标准</div>
-                                        <div class="select-option" data-value="fast" data-i18n="settings.momentumLevelFast">快</div>
-                                        <div class="select-option" data-value="ultra" data-i18n="settings.momentumLevelUltra">极快</div>
-                                    </div>
-                                </div>
-                                <span class="setting-hint" data-i18n="settings.momentumLevelHint" style="text-align:right;">惯性滑行的衰减速度：档位越高，松手后滑得越远</span>
-                            </div>
-                        </div>
-                        <div class="setting-item flex-start" id="palmEraserItem">
-                            <span class="setting-label" data-i18n="settings.palmEraser">手掌擦除</span>
-                            <div style="display:flex;flex-direction:column;align-items:flex-end;gap:4px;">
-                                <label class="toggle-switch">
-                                    <input type="checkbox" id="palmEraserToggle">
-                                    <span class="toggle-slider"></span>
-                                </label>
-                                <span class="setting-hint" data-i18n="settings.palmEraserHint">手掌/多指触摸时自动切换为方块擦除</span>
                             </div>
                         </div>
                         <div class="setting-item flex-start" id="webgpuAnnotationItem">
@@ -283,6 +214,47 @@
                                     <div class="select-option" data-value="1.5">1.5x</div>
                                     <div class="select-option" data-value="2">2x</div>
                                 </div>
+                            </div>
+                        </div>
+
+                    </div>
+
+                    <div class="page" id="pageAnnotation">
+                        <h2 class="page-title" data-i18n="settings.annotation">批注</h2>
+
+                        <div class="setting-item">
+                            <span class="setting-label" data-i18n="settings.blackboardEnabled">小黑板</span>
+                            <label class="toggle-switch">
+                                <input type="checkbox" id="blackboardEnabledToggle" checked>
+                                <span class="toggle-slider"></span>
+                            </label>
+                        </div>
+                        <div class="setting-item flex-start">
+                            <span class="setting-label"><span data-i18n="settings.penRealFeel">真实笔感</span><span class="experimental-badge" data-i18n="settings.experimentalBadge">实验性</span></span>
+                            <div style="display:flex;flex-direction:column;align-items:flex-end;gap:4px;">
+                                <label class="toggle-switch">
+                                    <input type="checkbox" id="penRealFeelToggle">
+                                    <span class="toggle-slider"></span>
+                                </label>
+                                <span class="setting-hint" data-i18n="settings.penRealFeelHint" style="text-align:right;">更接近真实笔：压力动态范围 0.6–1.4，起笔与收笔都有收缩；开启时接管「钢笔效果」</span>
+                            </div>
+                        </div>
+                        <div class="setting-item">
+                            <span class="setting-label" data-i18n="settings.penEffect">钢笔效果</span>
+                            <div class="option-group" id="penEffectModeGroup">
+                                <button class="option-btn" data-value="off" data-i18n="settings.penEffectOff">关闭</button>
+                                <button class="option-btn" data-value="limited" data-i18n="settings.penEffectLimited">限制</button>
+                                <button class="option-btn" data-value="full" data-i18n="settings.penEffectFull">完整</button>
+                            </div>
+                        </div>
+                        <div class="setting-item flex-start" id="palmEraserItem">
+                            <span class="setting-label" data-i18n="settings.palmEraser">手掌擦除</span>
+                            <div style="display:flex;flex-direction:column;align-items:flex-end;gap:4px;">
+                                <label class="toggle-switch">
+                                    <input type="checkbox" id="palmEraserToggle">
+                                    <span class="toggle-slider"></span>
+                                </label>
+                                <span class="setting-hint" data-i18n="settings.palmEraserHint">手掌/多指触摸时自动切换为方块擦除</span>
                             </div>
                         </div>
 
@@ -444,9 +416,50 @@
                         </div>
 
                     </div>
-                
+
+                    <div class="page" id="pageCanvas">
+                        <h2 class="page-title" data-i18n="settings.canvasAdjust">操作</h2>
+
+                        <div class="setting-item flex-start">
+                            <span class="setting-label" data-i18n="settings.momentum">惯性移动</span>
+                            <div style="display:flex;flex-direction:column;align-items:flex-end;gap:4px;">
+                                <label class="toggle-switch">
+                                    <input type="checkbox" id="momentumToggle">
+                                    <span class="toggle-slider"></span>
+                                </label>
+                                <span class="setting-hint" data-i18n="settings.momentumHint">单指拖拽释放后画布继续滑行（双指手势不触发）</span>
+                            </div>
+                        </div>
+                        <div class="setting-item flex-start">
+                            <span class="setting-label" data-i18n="settings.pinchMomentum">双指缩放惯性</span>
+                            <div style="display:flex;flex-direction:column;align-items:flex-end;gap:4px;">
+                                <label class="toggle-switch">
+                                    <input type="checkbox" id="pinchMomentumToggle">
+                                    <span class="toggle-slider"></span>
+                                </label>
+                                <span class="setting-hint" data-i18n="settings.pinchMomentumHint">批注模式双指缩放松手后是否继续滑行；移动模式始终启用</span>
+                            </div>
+                        </div>
+                        <div class="setting-item flex-start" id="momentumLevelItem">
+                            <span class="setting-label" data-i18n="settings.momentumLevel">惯性速率</span>
+                            <div style="display:flex;flex-direction:column;align-items:flex-end;gap:4px;">
+                                <div class="custom-select" id="momentumLevelSelect">
+                                    <div class="select-selected" id="momentumLevelSelected" data-i18n="settings.momentumLevelNormal">标准</div>
+                                    <div class="select-options" id="momentumLevelOptions">
+                                        <div class="select-option" data-value="slow" data-i18n="settings.momentumLevelSlow">慢</div>
+                                        <div class="select-option" data-value="normal" data-i18n="settings.momentumLevelNormal">标准</div>
+                                        <div class="select-option" data-value="fast" data-i18n="settings.momentumLevelFast">快</div>
+                                        <div class="select-option" data-value="ultra" data-i18n="settings.momentumLevelUltra">极快</div>
+                                    </div>
+                                </div>
+                                <span class="setting-hint" data-i18n="settings.momentumLevelHint" style="text-align:right;">惯性滑行的衰减速度：档位越高，松手后滑得越远</span>
+                            </div>
+                        </div>
+
+                    </div>
+
                 <div class="page" id="pageSource">
-                    <h2 class="page-title" data-i18n="settings.sourceAdjust">信号源调节</h2>
+                    <h2 class="page-title" data-i18n="settings.sourceAdjust">摄像头设置</h2>
                     <div class="setting-item">
                         <span class="setting-label" data-i18n="settings.defaultCamera">默认摄像头</span>
                         <div class="custom-select" id="cameraSelect">
@@ -578,7 +591,6 @@
                     <div class="about-version">
                         <span class="version-label" data-i18n="settings.version">版本</span>
                         <span class="version-number" id="versionNumber">...</span>
-                        <span class="version-build-info" id="versionBuildInfo"></span>
                     </div>
                     <div class="about-info">
                         <p data-i18n="about.description">ViewStage 是一款用于视频演示和文档批注的应用程序。</p>
@@ -592,10 +604,6 @@
                             <span class="link-icon"><img data-icon="file-text" width="14" height="14"></span>
                             <span data-i18n="settings.openSource">开源许可</span>
                         </a>
-                        <button class="link-item" id="btnUpdate">
-                            <span class="link-icon"><img data-icon="update" width="14" height="14"></span>
-                            <span data-i18n="settings.update">更新</span>
-                        </button>
                     </div>
                     <div class="about-copyright">
                         <p id="copyrightText">© <span id="copyrightYear"></span> SECTL. All rights reserved.</p>
@@ -605,22 +613,69 @@
                 <div class="page" id="pageDevOptions"></div>
                 
                 <div class="page" id="pageUpdate">
-                    <div class="update-banner" id="updateBanner" style="display:none"></div>
-                    <div class="update-app-info" id="updateAppInfo" style="display:none">
-                        <img class="update-logo" src="assets/Square1024x1024Logo.png" alt="ViewStage">
-                        <span class="update-app-name">ViewStage</span>
+                    <div class="setting-item setting-entry" id="entryUpdateOptions" role="button" tabindex="0">
+                        <span class="setting-label" data-i18n="settings.updateOptions">更新设置</span>
+                        <span class="setting-entry-arrow" aria-hidden="true">
+                            <img data-icon="chevron-right" width="14" height="14">
+                        </span>
                     </div>
-                    <div class="release-notes" id="updateNotes" style="display:none"></div>
-                    <div class="update-actions" id="updateActions">
-                        <button class="btn-action btn-update-download" id="btnUpdateDownload" style="display:none" data-i18n="settings.downloadUpdate">下载更新</button>
+                    <div class="update-status-block" id="updateStatusBlock">
+                        <div class="update-state update-state-latest" id="updateStateLatest">
+                            <div class="update-status-version" id="updateStatusVersion"></div>
+                            <div class="update-status-text" id="updateStatusText" data-i18n="settings.upToDate">已是最新版本</div>
+                        </div>
+                        <div class="update-state update-state-available" id="updateStateAvailable" style="display:none">
+                            <div class="update-status-eyebrow" data-i18n="settings.updateAvailable">有新版本可用</div>
+                            <div class="update-status-version update-status-version-new" id="updateNewVersion"></div>
+                            <div class="update-status-current" id="updateCurrentVersionHint"></div>
+                            <div class="update-notes-card" id="updateNotesCard" style="display:none">
+                                <div class="update-notes-body" id="updateNotesBody"></div>
+                                <button class="update-notes-toggle" id="updateNotesToggle" type="button" style="display:none" data-i18n="settings.showMore">展开</button>
+                            </div>
+                            <button class="update-primary-btn" id="btnUpdateAction" type="button">
+                                <span class="update-primary-btn-progress" id="btnUpdateActionProgress"></span>
+                                <span class="update-primary-btn-text" id="btnUpdateActionText" data-i18n="settings.downloadAndInstall">下载并安装</span>
+                            </button>
+                        </div>
                     </div>
-                    <div class="update-download-progress" id="updateDownloadProgress" style="display:none">
-                        <div class="progress-bar"><div class="progress-fill" id="updateProgressBar"></div></div>
-                        <div class="progress-label" id="updateProgressText">0%</div>
+                </div>
+
+                <div class="page" id="pageUpdateOptions">
+                    <div class="page-header">
+                        <button class="btn-back" id="btnUpdateOptionsBack" type="button" aria-label="Back">
+                            <img data-icon="arrow-left-short" width="16" height="16">
+                        </button>
+                        <h2 class="page-title" data-i18n="settings.updateOptions">更新设置</h2>
                     </div>
-                    <div id="updateStatus">
-                        <div class="spinner"></div>
-                        <div class="update-text">检查更新...</div>
+                    <div class="setting-item flex-start" id="autoCheckUpdateItem">
+                        <span class="setting-label" data-i18n="settings.autoCheckUpdate">自动检查更新</span>
+                        <div style="display:flex;flex-direction:column;align-items:flex-end;gap:4px;">
+                            <label class="toggle-switch">
+                                <input type="checkbox" id="autoCheckUpdateToggle" checked>
+                                <span class="toggle-slider"></span>
+                            </label>
+                            <span class="setting-hint" data-i18n="settings.autoCheckUpdateHint" style="text-align:right;">后台定期检查新版本</span>
+                        </div>
+                    </div>
+                    <div class="setting-item flex-start" id="autoDownloadUpdateItem">
+                        <span class="setting-label" data-i18n="settings.autoDownloadUpdate">自动下载更新</span>
+                        <div style="display:flex;flex-direction:column;align-items:flex-end;gap:4px;">
+                            <label class="toggle-switch">
+                                <input type="checkbox" id="autoDownloadUpdateToggle" checked>
+                                <span class="toggle-slider"></span>
+                            </label>
+                            <span class="setting-hint" data-i18n="settings.autoDownloadUpdateHint" style="text-align:right;">发现新版本时自动下载，安装前仍需确认</span>
+                        </div>
+                    </div>
+                    <div class="setting-item">
+                        <span class="setting-label" data-i18n="settings.updateChannel">更新通道</span>
+                        <div class="custom-select" id="updateChannelSelect">
+                            <div class="select-selected" id="updateChannelSelected" data-i18n="settings.channelStable">正式版</div>
+                            <div class="select-options" id="updateChannelOptions">
+                                <div class="select-option" data-value="stable" data-i18n="settings.channelStable">正式版</div>
+                                <div class="select-option" data-value="prerelease" data-i18n="settings.channelPrerelease">预发布版</div>
+                            </div>
+                        </div>
                     </div>
                 </div>
         </div>

@@ -4,12 +4,12 @@
 #pageUpdate.active {
     display: flex;
     flex-direction: column;
-    align-items: center;
-    justify-content: center;
+    align-items: stretch;
+    justify-content: flex-start;
     gap: var(--spacing-md, 16px);
-    padding: var(--spacing-lg, 24px);
-    min-height: 100%;
+    padding: 0 24px 24px;
     box-sizing: border-box;
+    min-height: 100%;
 }
 
 #pageUpdate .update-app-info {
@@ -377,4 +377,223 @@
     font-size: 13px;
     color: var(--color-muted);
     font-weight: 500;
+}
+
+
+/* 更新状态（iOS 风格） */
+.update-status-block {
+    margin-top: 0;
+    padding: 0 16px 8px;
+    flex: 1;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+}
+
+.update-state {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    text-align: center;
+}
+
+.update-hero-icon {
+    color: var(--color-brand-accent, #4a9eff);
+    margin-bottom: 14px;
+    line-height: 0;
+}
+
+.update-status-version {
+    font-size: 28px;
+    font-weight: 700;
+    color: var(--color-ink, #fff);
+    letter-spacing: -0.5px;
+    line-height: 1.2;
+}
+
+.update-status-text {
+    margin-top: 8px;
+    font-size: 14px;
+    color: var(--color-muted, #888);
+}
+
+#updateStateLatest {
+    min-height: 120px;
+    justify-content: center;
+}
+
+#updateStateLatest .update-status-version {
+    display: none;
+}
+
+#updateStateLatest .update-status-text {
+    margin-top: 0;
+}
+
+.update-status-eyebrow {
+    font-size: 13px;
+    font-weight: 500;
+    color: var(--color-muted, #888);
+    margin-bottom: 6px;
+}
+
+.update-status-version-new {
+    font-size: 34px;
+    margin-bottom: 4px;
+}
+
+.update-status-current {
+    margin-top: 8px;
+    font-size: 13px;
+    color: var(--color-muted, #888);
+}
+
+.update-primary-btn {
+    position: relative;
+    margin-top: 20px;
+    min-width: 180px;
+    height: 38px;
+    padding: 0 24px;
+    border: none;
+    border-radius: 980px;
+    background: var(--color-brand-accent, #4a9eff);
+    color: #fff;
+    font-size: 14px;
+    font-weight: 600;
+    cursor: pointer;
+    overflow: hidden;
+    transition: opacity 0.15s ease, transform 0.1s ease;
+}
+
+.update-primary-btn:hover {
+    opacity: 0.92;
+}
+
+.update-primary-btn:active {
+    transform: scale(0.98);
+}
+
+.update-primary-btn:disabled {
+    opacity: 0.6;
+    cursor: default;
+}
+
+.update-primary-btn-progress {
+    position: absolute;
+    left: 0;
+    top: 0;
+    bottom: 0;
+    width: 0%;
+    background: rgba(255, 255, 255, 0.28);
+    transition: width 0.2s ease;
+    pointer-events: none;
+}
+
+.update-primary-btn-text {
+    position: relative;
+    z-index: 1;
+}
+
+.update-notes-card {
+    width: 100%;
+    max-width: 520px;
+    margin-top: 28px;
+    padding-top: 20px;
+    border-top: 1px solid var(--color-hairline, rgba(255, 255, 255, 0.1));
+    text-align: left;
+}
+
+.update-notes-title {
+    display: none;
+}
+
+.update-notes-body {
+    font-size: 13px;
+    line-height: 1.7;
+    color: var(--color-body, #d1d5db);
+    white-space: normal;
+    word-break: break-word;
+    max-height: 140px;
+    overflow-y: auto;
+    scrollbar-width: none;
+}
+
+.update-notes-body::-webkit-scrollbar {
+    display: none;
+}
+
+.update-notes-body.is-collapsed {
+    max-height: calc(1.7em * 5);
+    overflow: hidden;
+}
+
+#pageUpdate,
+#pageUpdate * {
+    scrollbar-width: none;
+}
+
+#pageUpdate *::-webkit-scrollbar {
+    display: none;
+}
+
+.update-notes-toggle {
+    margin-top: 8px;
+    padding: 0;
+    border: none;
+    background: none;
+    color: var(--color-brand-accent, #4a9eff);
+    font-size: 13px;
+    font-weight: 500;
+    cursor: pointer;
+}
+
+.update-notes-toggle:hover {
+    text-decoration: underline;
+}
+
+.update-notes-body h1,
+.update-notes-body h2,
+.update-notes-body h3,
+.update-notes-body h4 {
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--color-ink, #fff);
+    margin: 10px 0 6px;
+}
+
+.update-notes-body h1:first-child,
+.update-notes-body h2:first-child,
+.update-notes-body h3:first-child,
+.update-notes-body h4:first-child {
+    margin-top: 0;
+}
+
+.update-notes-body ul,
+.update-notes-body ol {
+    padding-left: 18px;
+    margin: 6px 0;
+}
+
+.update-notes-body li {
+    margin: 4px 0;
+}
+
+.update-notes-body p {
+    margin: 6px 0;
+}
+
+.update-notes-body a {
+    color: var(--color-brand-accent, #4a9eff);
+    text-decoration: none;
+}
+
+.update-notes-body a:hover {
+    text-decoration: underline;
+}
+
+.update-notes-body code {
+    font-size: 11px;
+    padding: 1px 4px;
+    border-radius: 4px;
+    background: rgba(255,255,255,0.08);
 }

@@ -100,6 +100,8 @@ document.addEventListener('DOMContentLoaded', async () => {
                 const latestVersion = document.getElementById('latestVersion');
 
                 if (versionNumber) versionNumber.textContent = displayVersion;
+                const updateStatusVersion = document.getElementById('updateStatusVersion');
+                if (updateStatusVersion) updateStatusVersion.textContent = displayVersion;
                 if (versionBuildInfo) {
                     versionBuildInfo.textContent = buildInfo?.prerelease ? (buildInfo.semver || version) : '';
                     versionBuildInfo.style.display = buildInfo?.prerelease ? '' : 'none';
@@ -121,6 +123,14 @@ document.addEventListener('DOMContentLoaded', async () => {
         if (copyrightYear) {
             copyrightYear.textContent = new Date().getFullYear();
         }
+
+        // 初始显示当前版本（检查结果由更新页流程填充）
+        settings_render_update_state_view({
+            hasUpdate: false,
+            latestVersion: '',
+            currentVersion: document.getElementById('versionNumber')?.textContent || '',
+            notes: '',
+        });
     }
     
     // ==================== 摄像头设置禁用 ====================
@@ -516,8 +526,28 @@ document.addEventListener('DOMContentLoaded', async () => {
 
                 // 自动检查更新：默认开启，只有显式 false 才回显为关。
                 const autoCheckUpdateToggle = document.getElementById('autoCheckUpdateToggle');
+                const autoDownloadUpdateToggle = document.getElementById('autoDownloadUpdateToggle');
+                const autoCheckOn = settings.autoCheckUpdate !== false;
+                const autoDownloadOn = settings.autoDownloadUpdate !== false;
                 if (autoCheckUpdateToggle) {
-                    autoCheckUpdateToggle.checked = settings.autoCheckUpdate !== false;
+                    autoCheckUpdateToggle.checked = autoCheckOn;
+                }
+                if (autoDownloadUpdateToggle) {
+                    autoDownloadUpdateToggle.checked = autoDownloadOn;
+                    autoDownloadUpdateToggle.disabled = !autoCheckOn;
+                    const dlItem = document.getElementById('autoDownloadUpdateItem');
+                    if (dlItem) dlItem.classList.toggle('disabled', !autoCheckOn);
+                }
+
+                const updateChannel = settings.updateChannel === 'prerelease' ? 'prerelease' : 'stable';
+                const updateChannelSelected = document.getElementById('updateChannelSelected');
+                const updateChannelOptions = document.getElementById('updateChannelOptions');
+                if (updateChannelSelected && updateChannelOptions) {
+                    updateChannelOptions.querySelectorAll('.select-option').forEach(opt => {
+                        const on = opt.dataset.value === updateChannel;
+                        opt.classList.toggle('selected', on);
+                        if (on) updateChannelSelected.textContent = opt.textContent;
+                    });
                 }
 
                 const blurEnabled = settings.blurEnabled === true;
@@ -982,6 +1012,28 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
     settings_bind_select_save('dprMinSelect', 'dprMin');
     settings_bind_select_save('dprMaxSelect', 'dprMax');
+
+    const updateChannelSelect = document.getElementById('updateChannelSelect');
+    const updateChannelSelected = document.getElementById('updateChannelSelected');
+    const updateChannelOptions = document.getElementById('updateChannelOptions');
+    if (updateChannelSelect && updateChannelSelected && updateChannelOptions) {
+        updateChannelOptions.addEventListener('click', async (e) => {
+            const option = e.target.closest('.select-option');
+            if (!option) return;
+            const value = option.dataset.value || 'stable';
+            updateChannelSelected.textContent = option.textContent;
+            updateChannelOptions.querySelectorAll('.select-option').forEach(opt => opt.classList.remove('selected'));
+            option.classList.add('selected');
+            closeSelect(updateChannelSelect);
+            await settings_save_all_local({ updateChannel: value });
+            // 通道变化后下次进入更新页重新检查
+            _updateChecked = false;
+            _updateResult = null;
+            _latestRelease = null;
+            _downloadFilePath = null;
+            _updateDownloadInProgress = false;
+        });
+    }
 
     const overlayDprSel = document.getElementById('overlayDprSelect');
     const overlayDprSelectedEl = document.getElementById('overlayDprSelected');
@@ -1817,9 +1869,21 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     // 自动检查更新开关：保存后由 settings-changed 通知主窗口的控制器。
     const autoCheckUpdateToggle = document.getElementById('autoCheckUpdateToggle');
+    const autoDownloadUpdateToggle = document.getElementById('autoDownloadUpdateToggle');
     if (autoCheckUpdateToggle) {
         autoCheckUpdateToggle.addEventListener('change', async () => {
-            await settings_save_all_local({ autoCheckUpdate: autoCheckUpdateToggle.checked });
+            const enabled = autoCheckUpdateToggle.checked;
+            if (autoDownloadUpdateToggle) {
+                autoDownloadUpdateToggle.disabled = !enabled;
+                const dlItem = document.getElementById('autoDownloadUpdateItem');
+                if (dlItem) dlItem.classList.toggle('disabled', !enabled);
+            }
+            await settings_save_all_local({ autoCheckUpdate: enabled });
+        });
+    }
+    if (autoDownloadUpdateToggle) {
+        autoDownloadUpdateToggle.addEventListener('change', async () => {
+            await settings_save_all_local({ autoDownloadUpdate: autoDownloadUpdateToggle.checked });
         });
     }
 
@@ -2020,22 +2084,8 @@ document.addEventListener('DOMContentLoaded', async () => {
             }
         }
 
-        const btnAbout = document.getElementById('btnAbout');
-        if (btnAbout) {
-            if (pageId === 'pageUpdate') {
-                const icon = btnAbout.querySelector('.btn-icon img');
-                if (icon) icon.setAttribute('data-icon', 'arrow-left-short');
-                const text = btnAbout.querySelector('.btn-text');
-                if (text) text.textContent = '返回';
-            } else {
-                const icon = btnAbout.querySelector('.btn-icon img');
-                if (icon) icon.setAttribute('data-icon', 'about');
-                const text = btnAbout.querySelector('.btn-text');
-                if (text) {
-                    text.textContent = window.i18n?.format_translate('settings.about') || '关于';
-                }
-            }
-            window.ThemeManager?.theme_load_icons?.();
+        if (pageId === 'pageUpdate') {
+            setupCheckUpdate();
         }
     }
 
@@ -2046,10 +2096,13 @@ document.addEventListener('DOMContentLoaded', async () => {
             
             const pageMap = {
                 'btnApp': 'pageApp',
-                'btnStorage': 'pageStorage',
-                'btnCanvas': 'pageCanvas',
                 'btnSource': 'pageSource',
+                'btnRender': 'pageRender',
+                'btnAnnotation': 'pageAnnotation',
+                'btnCanvas': 'pageCanvas',
                 'btnTheme': 'pageTheme',
+                'btnStorage': 'pageStorage',
+                'btnUpdatePage': 'pageUpdate',
                 'btnAbout': 'pageAbout'
             };
             
@@ -2063,14 +2116,59 @@ document.addEventListener('DOMContentLoaded', async () => {
     const btnUpdate = document.getElementById('btnUpdate');
     if (btnUpdate) {
         btnUpdate.addEventListener('click', () => {
+            document.querySelectorAll('.sidebar-btn').forEach(b => b.classList.remove('active'));
+            document.getElementById('btnUpdatePage')?.classList.add('active');
             settings_show_page('pageUpdate');
-            setupCheckUpdate();
+        });
+    }
+
+    const entryUpdateOptions = document.getElementById('entryUpdateOptions');
+    if (entryUpdateOptions) {
+        const openUpdateOptions = () => {
+            document.querySelectorAll('.sidebar-btn').forEach(b => b.classList.remove('active'));
+            document.getElementById('btnUpdatePage')?.classList.add('active');
+            settings_show_page('pageUpdateOptions');
+        };
+        entryUpdateOptions.addEventListener('click', openUpdateOptions);
+        entryUpdateOptions.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                openUpdateOptions();
+            }
+        });
+    }
+
+    const btnUpdateOptionsBack = document.getElementById('btnUpdateOptionsBack');
+    if (btnUpdateOptionsBack) {
+        btnUpdateOptionsBack.addEventListener('click', () => {
+            document.querySelectorAll('.sidebar-btn').forEach(b => b.classList.remove('active'));
+            document.getElementById('btnUpdatePage')?.classList.add('active');
+            settings_show_page('pageUpdate');
+        });
+    }
+
+    const updateNotesToggle = document.getElementById('updateNotesToggle');
+    if (updateNotesToggle) {
+        updateNotesToggle.addEventListener('click', () => {
+            const notes = document.getElementById('updateNotesBody');
+            if (!notes) return;
+            const expanded = updateNotesToggle.dataset.expanded === '1';
+            if (expanded) {
+                notes.classList.add('is-collapsed');
+                updateNotesToggle.dataset.expanded = '0';
+                updateNotesToggle.textContent = window.i18n?.format_translate('settings.showMore') || '展开';
+            } else {
+                notes.classList.remove('is-collapsed');
+                updateNotesToggle.dataset.expanded = '1';
+                updateNotesToggle.textContent = window.i18n?.format_translate('settings.showLess') || '收起';
+            }
         });
     }
 
     // ==================== 更新功能（OOBE 风格） ====================
 
     let _latestRelease = null;
+    let _updateDownloadInProgress = false;
     let _downloadFilePath = null;
     let _downloadCancelled = false;
     let _updateChecked = false;
@@ -2105,7 +2203,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     /** 把自动更新控制器的状态反映到更新页（下载中 / 已就绪 / 回到可下载）。 */
     function _apply_auto_update_state(state) {
-        if (!state) return;
+        if (!state || !_upd.status) return;
         if (state.phase === 'downloading') {
             _upd.status.innerHTML = '';
             _upd.banner.style.display = 'none';
@@ -2152,24 +2250,93 @@ document.addEventListener('DOMContentLoaded', async () => {
     // addEventListener 绑定（见下方 _upd.btnDownload 监听），onclick 属性路径
     // 与其目标函数均不可达，已移除。
 
-    function setupCheckUpdate() {
-        // 自动更新已经在下载或已就绪：直接显示它的状态，避免重复检查 / 重复下载。
-        const auto = _read_auto_state();
-        if (auto && (auto.phase === 'downloading' || (auto.phase === 'ready' && auto.filePath))) {
-            _apply_auto_update_state(auto);
-            return;
-        }
-        if (_updateChecked) {
-            _showUpdateResult(_updateResult);
+    function settings_set_update_button_progress(percent, label) {
+        const bar = document.getElementById('btnUpdateActionProgress');
+        const text = document.getElementById('btnUpdateActionText');
+        if (bar) bar.style.width = Math.max(0, Math.min(100, Number(percent) || 0)) + '%';
+        if (text && label) text.textContent = label;
+    }
+
+    function settings_render_update_state_view(state) {
+        const latest = document.getElementById('updateStateLatest');
+        const avail = document.getElementById('updateStateAvailable');
+        if (!latest || !avail) return;
+        if (state && state.hasUpdate) {
+            latest.style.display = 'none';
+            avail.style.display = '';
+            const eyebrow = avail.querySelector('.update-status-eyebrow');
+            if (eyebrow) eyebrow.textContent = window.i18n?.format_translate('settings.updateAvailable') || '有新版本可用';
+            const newV = document.getElementById('updateNewVersion');
+            if (newV) newV.textContent = state.latestVersion || '';
+            const cur = document.getElementById('updateCurrentVersionHint');
+            const prefix = window.i18n?.format_translate('settings.currentVersionPrefix') || '当前版本';
+            if (cur) cur.textContent = prefix + (state.currentVersion ? ' ' + state.currentVersion : '');
+            const notes = document.getElementById('updateNotesBody');
+            const card = document.getElementById('updateNotesCard');
+            const toggle = document.getElementById('updateNotesToggle');
+            if (notes && card) {
+                if (state.notes) {
+                    if (typeof renderMarkdownSimple === 'function') {
+                        notes.innerHTML = renderMarkdownSimple(state.notes);
+                    } else {
+                        notes.textContent = state.notes;
+                    }
+                    card.style.display = '';
+                    // 超过 5 行则折叠
+                    notes.classList.remove('is-collapsed');
+                    if (toggle) { toggle.style.display = 'none'; toggle.dataset.expanded = '0'; }
+                    requestAnimationFrame(() => {
+                        const lineHeight = parseFloat(getComputedStyle(notes).lineHeight) || 22;
+                        const maxH = lineHeight * 5;
+                        if (notes.scrollHeight > maxH + 2) {
+                            notes.classList.add('is-collapsed');
+                            if (toggle) {
+                                toggle.style.display = '';
+                                toggle.dataset.expanded = '0';
+                                toggle.textContent = window.i18n?.format_translate('settings.showMore') || '展开';
+                            }
+                        }
+                    });
+                } else {
+                    card.style.display = 'none';
+                    notes.innerHTML = '';
+                    notes.classList.remove('is-collapsed');
+                    if (toggle) toggle.style.display = 'none';
+                }
+            }
+            const btn = document.getElementById('btnUpdateAction');
+            if (btn) btn.disabled = false;
+            if (typeof state.progress === 'number') {
+                const pct = Math.max(0, Math.min(100, state.progress));
+                settings_set_update_button_progress(pct, (state.progressLabel || (window.i18n?.format_translate('settings.downloadingUpdate') || '下载中')) + ' ' + Math.round(pct) + '%');
+            } else {
+                settings_set_update_button_progress(0, state.actionLabel || (window.i18n?.format_translate('settings.downloadAndInstall') || '下载并安装'));
+            }
         } else {
-            _upd.status.innerHTML = '<div class="spinner"></div><div class="update-text">' + (i18n.format_translate('settings.checkingForUpdates') || '检查更新...') + '</div>';
-            _doCheckUpdate();
+            latest.style.display = '';
+            avail.style.display = 'none';
         }
     }
 
+    async function setupCheckUpdate() {
+        if (_updateDownloadInProgress) return;
+        if (_updateChecked) {
+            _showUpdateResult(_updateResult);
+            return;
+        }
+        const cur = document.getElementById('versionNumber')?.textContent || '';
+        settings_render_update_state_view({ hasUpdate: false, currentVersion: cur, latestVersion: '', notes: '' });
+        const statusText = document.getElementById('updateStatusText');
+        if (statusText) statusText.textContent = window.i18n?.format_translate('settings.checkingForUpdates') || '正在检查更新...';
+        await _doCheckUpdate();
+    }
+
     async function _doCheckUpdate() {
+        const channel = document.getElementById('updateChannelSelect')?.querySelector('.select-option.selected')?.dataset.value
+            || (await window.getSettings?.().then(r => r?.settings?.updateChannel).catch(() => null))
+            || 'stable';
         try {
-            const { result } = await checkForUpdate();
+            const { result } = await checkForUpdate(channel);
             _updateChecked = true;
             _updateResult = result;
             _showUpdateResult(result);
@@ -2177,102 +2344,240 @@ document.addEventListener('DOMContentLoaded', async () => {
             console.warn('Update check failed:', err);
             _updateChecked = true;
             _updateResult = null;
-            _upd.status.innerHTML = '';
-            _upd.banner.className = 'update-banner banner-error';
-            _upd.banner.textContent = i18n.format_translate('settings.updateCheckFailedDetail') || '检查更新失败，请稍后重试';
-            _upd.banner.style.display = '';
+            _latestRelease = null;
+            settings_render_update_state_view({
+                hasUpdate: true,
+                currentVersion: document.getElementById('versionNumber')?.textContent || '',
+                latestVersion: '',
+                notes: '',
+                actionLabel: window.i18n?.format_translate('settings.retry') || '重试',
+            });
+            const hint = document.getElementById('updateCurrentVersionHint');
+            if (hint) hint.textContent = window.i18n?.format_translate('settings.updateCheckFailedDetail') || '检查更新失败，请稍后重试';
+            const eyebrow = document.querySelector('#updateStateAvailable .update-status-eyebrow');
+            if (eyebrow) eyebrow.textContent = window.i18n?.format_translate('settings.updateCheckFailed') || '检查更新失败';
+            const newV = document.getElementById('updateNewVersion');
+            if (newV) newV.textContent = '';
         }
     }
 
     function _showUpdateResult(result) {
-        _upd.status.innerHTML = '';
-
+        const currentVersion = result?.current_version || document.getElementById('versionNumber')?.textContent || '';
         if (!result) {
-            _upd.banner.className = 'update-banner banner-error';
-            _upd.banner.textContent = i18n.format_translate('settings.updateCheckFailedDetail') || '检查更新失败，请稍后重试';
-            _upd.banner.style.display = '';
+            settings_render_update_state_view({ hasUpdate: false, currentVersion, latestVersion: '', notes: '' });
+            const statusText = document.getElementById('updateStatusText');
+            if (statusText) statusText.textContent = window.i18n?.format_translate('settings.updateCheckFailedDetail') || '检查更新失败，请稍后重试';
             return;
         }
 
-        _upd.appInfo.style.display = '';
-
         if (result.has_update) {
-            _upd.banner.style.display = 'none';
-            if (result.release?.body) {
-                _upd.notes.innerHTML = renderMarkdownSimple(result.release.body);
-                _upd.notes.style.display = '';
-            } else {
-                _upd.notes.style.display = 'none';
+            _latestRelease = result.release || null;
+            settings_render_update_state_view({
+                hasUpdate: true,
+                currentVersion,
+                latestVersion: result.latest_version ? ('v' + String(result.latest_version).replace(/^v/, '')) : '',
+                notes: result.release?.body || '',
+                actionLabel: window.i18n?.format_translate('settings.downloadAndInstall') || '下载并安装',
+            });
+            return;
+        }
+
+        _latestRelease = null;
+        settings_render_update_state_view({
+            hasUpdate: false,
+            currentVersion,
+            latestVersion: result.latest_version || '',
+            notes: '',
+        });
+        const statusText = document.getElementById('updateStatusText');
+        if (statusText) statusText.textContent = window.i18n?.format_translate('settings.upToDate') || '已是最新版本';
+    }
+
+    const btnUpdateAction = document.getElementById('btnUpdateAction');
+    if (btnUpdateAction) {
+        btnUpdateAction.addEventListener('click', async () => {
+            try {
+                if (_downloadFilePath) {
+                    await _startInstall();
+                    return;
+                }
+
+                if (!_latestRelease) {
+                    // 无可用更新时重新检查
+                    _updateChecked = false;
+                    _updateResult = null;
+                    btnUpdateAction.disabled = true;
+                    await setupCheckUpdate();
+                    btnUpdateAction.disabled = false;
+                    return;
+                }
+
+                if (!_latestRelease.assets?.length) return;
+
+                const platform = await window.__TAURI__.core.invoke('app_fetch_platform');
+                _updateDownloadInProgress = true;
+                btnUpdateAction.disabled = true;
+                settings_set_update_button_progress(0, (window.i18n?.format_translate('settings.downloadingUpdate') || '下载中') + ' 0%');
+
+                offProgress();
+                await onProgress((p) => {
+                    if (_downloadCancelled) return;
+                    const pct = Math.max(0, Math.min(100, Number(p) || 0));
+                    settings_set_update_button_progress(pct, (window.i18n?.format_translate('settings.downloadingUpdate') || '下载中') + ' ' + Math.round(pct) + '%');
+                });
+
+                _downloadFilePath = await startDownload(_latestRelease, platform, '');
+                offProgress();
+                _updateDownloadInProgress = false;
+                btnUpdateAction.disabled = false;
+                settings_set_update_button_progress(100, window.i18n?.format_translate('settings.installNow') || '立即安装');
+            } catch (err) {
+                console.error('Update action failed:', err);
+                offProgress();
+                _updateDownloadInProgress = false;
+                btnUpdateAction.disabled = false;
+                settings_set_update_button_progress(0, window.i18n?.format_translate('settings.retry') || '重试');
             }
+        });
+    }
+
+    async function _startInstall() {
+        if (!_downloadFilePath) return;
+        const btn = document.getElementById('btnUpdateAction');
+        try {
+            if (btn) {
+                btn.disabled = true;
+            }
+            settings_set_update_button_progress(100, window.i18n?.format_translate('settings.installing') || '正在安装...');
+            await installDownload(_downloadFilePath);
+        } catch (error) {
+            console.error('Install failed:', error);
+            if (btn) btn.disabled = false;
+            settings_set_update_button_progress(100, window.i18n?.format_translate('settings.installNow') || '立即安装');
+        }
+    }
+
+    function _apply_auto_update_state(state) {
+        if (!state || !_upd.status) return;
+        if (state.phase === 'downloading') {
+            _upd.status.innerHTML = '';
+            _upd.banner.style.display = 'none';
+            _upd.progress.style.display = '';
+            _upd.progressBar.style.width = (state.progress || 0) + '%';
+            _upd.progressText.textContent = Math.round(state.progress || 0) + '%';
+            _upd.btnDownload.style.display = 'none';
+            return;
+        }
+        if (state.phase === 'ready' && state.filePath) {
+            _autoReadyPath = state.filePath;
+            _downloadFilePath = state.filePath;
+            _upd.status.innerHTML = '';
+            _upd.progress.style.display = 'none';
             _upd.btnDownload.style.display = '';
-            _latestRelease = result.release;
-        } else {
+            _upd.btnDownload.disabled = false;
+            _upd.btnDownload.textContent = _update_text('settings.installNow', '立即安装');
             _upd.banner.className = 'update-banner banner-latest';
-            _upd.banner.textContent = i18n.format_translate('settings.alreadyLatest') || '当前已是最新版本';
+            _upd.banner.textContent = _update_text('settings.updateDownloadedHint', '新版本已下载完成，点击「立即安装」重启后生效');
             _upd.banner.style.display = '';
-            if (result.current_release?.body) {
-                _upd.notes.innerHTML = renderMarkdownSimple(result.current_release.body);
-                _upd.notes.style.display = '';
-            } else {
-                _upd.notes.style.display = 'none';
+            return;
+        }
+        // 其它阶段：只回收来自自动更新的「立即安装」，不清掉手动下载的包。
+        if (_autoReadyPath && _downloadFilePath === _autoReadyPath) {
+            _autoReadyPath = null;
+            _downloadFilePath = null;
+            _upd.progress.style.display = 'none';
+            if (_upd.btnDownload.textContent === _update_text('settings.installNow', '立即安装')) {
+                _upd.btnDownload.textContent = _update_text('settings.downloadUpdate', '下载更新');
             }
         }
     }
 
-    _upd.btnDownload?.addEventListener('click', async () => {
-        // 先看有没有已下载的包：自动更新下载完成时可能还没有 _latestRelease。
-        if (_downloadFilePath) {
-            _startInstall();
+    function _init_auto_update_listener() {
+        const listen = window.__TAURI__?.event?.listen;
+        if (!listen) return;
+        listen('auto-update-state', (event) => {
+            _apply_auto_update_state(event.payload);
+        }).catch((e) => console.warn('[settings] auto update state listen failed:', e));
+    }
+    _init_auto_update_listener();
+
+    // 注：原 _resetUpdateUI / _startDownload 为死代码——真实下载 flow 由
+    // addEventListener 绑定（见下方 _upd.btnDownload 监听），onclick 属性路径
+    // 与其目标函数均不可达，已移除。
+
+    async function setupCheckUpdate() {
+        if (_updateDownloadInProgress) return;
+        if (_updateChecked) {
+            _showUpdateResult(_updateResult);
             return;
         }
-        if (!_latestRelease || !_latestRelease.assets?.length) return;
+        const cur = document.getElementById('versionNumber')?.textContent || '';
+        settings_render_update_state_view({ hasUpdate: false, currentVersion: cur, latestVersion: '', notes: '' });
+        const statusText = document.getElementById('updateStatusText');
+        if (statusText) statusText.textContent = window.i18n?.format_translate('settings.checkingForUpdates') || '正在检查更新...';
+        await _doCheckUpdate();
+    }
 
+    async function _doCheckUpdate() {
+        const channel = document.getElementById('updateChannelSelect')?.querySelector('.select-option.selected')?.dataset.value
+            || (await window.getSettings?.().then(r => r?.settings?.updateChannel).catch(() => null))
+            || 'stable';
         try {
-            const platform = await window.__TAURI__.core.invoke('app_fetch_platform');
-
-            _upd.btnDownload.style.display = 'none';
-            _upd.progress.style.display = '';
-            _upd.progressBar.style.width = '0%';
-            _upd.progressText.textContent = '0%';
-
-            offProgress();
-            await onProgress((p) => {
-                if (_downloadCancelled) return;
-                _upd.progressBar.style.width = p + '%';
-                _upd.progressText.textContent = Math.round(p) + '%';
-            });
-
-            _downloadFilePath = await startDownload(_latestRelease, platform, '');
-
-            offProgress();
-
-            _upd.progress.style.display = 'none';
-            _upd.btnDownload.style.display = '';
-            _upd.btnDownload.disabled = false;
-            _upd.btnDownload.textContent = i18n.format_translate('settings.installNow') || '立即安装';
+            const { result } = await checkForUpdate(channel);
+            _updateChecked = true;
+            _updateResult = result;
+            _showUpdateResult(result);
         } catch (err) {
-            console.error('Download failed:', err);
-            _upd.btnDownload.style.display = '';
-            _upd.btnDownload.disabled = false;
-            _upd.btnDownload.textContent = i18n.format_translate('settings.downloadUpdate') || '下载更新';
-            _upd.progress.style.display = 'none';
+            console.warn('Update check failed:', err);
+            _updateChecked = true;
+            _updateResult = null;
+            _latestRelease = null;
+            settings_render_update_state_view({
+                hasUpdate: true,
+                currentVersion: document.getElementById('versionNumber')?.textContent || '',
+                latestVersion: '',
+                notes: '',
+                actionLabel: window.i18n?.format_translate('settings.retry') || '重试',
+            });
+            const hint = document.getElementById('updateCurrentVersionHint');
+            if (hint) hint.textContent = window.i18n?.format_translate('settings.updateCheckFailedDetail') || '检查更新失败，请稍后重试';
+            const eyebrow = document.querySelector('#updateStateAvailable .update-status-eyebrow');
+            if (eyebrow) eyebrow.textContent = window.i18n?.format_translate('settings.updateCheckFailed') || '检查更新失败';
+            const newV = document.getElementById('updateNewVersion');
+            if (newV) newV.textContent = '';
         }
-    });
+    }
 
-    // 注：原 _startDownload（转发点击 btnDownload）仅被死函数 _resetUpdateUI 引用，已移除
-
-    async function _startInstall() {
-        if (!_downloadFilePath) return;
-        try {
-            _upd.btnDownload.disabled = true;
-            _upd.btnDownload.textContent = i18n.format_translate('settings.installing') || '正在安装...';
-            await installDownload(_downloadFilePath);
-        } catch (error) {
-            console.error('安装更新失败:', error);
-            _upd.btnDownload.disabled = false;
-            _upd.btnDownload.textContent = i18n.format_translate('settings.installNow') || '立即安装';
-            settings_show_dialog(i18n.format_translate('settings.installFailed') || '安装失败', String(error), 'error');
+    function _showUpdateResult(result) {
+        const currentVersion = result?.current_version || document.getElementById('versionNumber')?.textContent || '';
+        if (!result) {
+            settings_render_update_state_view({ hasUpdate: false, currentVersion, latestVersion: '', notes: '' });
+            const statusText = document.getElementById('updateStatusText');
+            if (statusText) statusText.textContent = window.i18n?.format_translate('settings.updateCheckFailedDetail') || '检查更新失败，请稍后重试';
+            return;
         }
+
+        if (result.has_update) {
+            _latestRelease = result.release || null;
+            settings_render_update_state_view({
+                hasUpdate: true,
+                currentVersion,
+                latestVersion: result.latest_version ? ('v' + String(result.latest_version).replace(/^v/, '')) : '',
+                notes: result.release?.body || '',
+                actionLabel: window.i18n?.format_translate('settings.downloadAndInstall') || '下载并安装',
+            });
+            return;
+        }
+
+        _latestRelease = null;
+        settings_render_update_state_view({
+            hasUpdate: false,
+            currentVersion,
+            latestVersion: result.latest_version || '',
+            notes: '',
+        });
+        const statusText = document.getElementById('updateStatusText');
+        if (statusText) statusText.textContent = window.i18n?.format_translate('settings.upToDate') || '已是最新版本';
     }
 
     const linkGithub = document.getElementById('linkGithub');
