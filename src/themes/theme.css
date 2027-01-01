@@ -819,6 +819,36 @@ html[data-window="main"] .sidebar.collapse {
     animation: vs-sidebar-collapse 0.25s cubic-bezier(0.4, 0, 0.2, 1) forwards;
 }
 
+html[data-window="main"] .sidebar,
+html:not([data-window="settings"]) .sidebar-content {
+    scrollbar-width: auto;
+    scrollbar-color: auto;
+}
+
+html[data-window="main"] .sidebar::-webkit-scrollbar,
+html:not([data-window="settings"]) .sidebar-content::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+}
+
+html[data-window="main"] .sidebar::-webkit-scrollbar-track,
+html:not([data-window="settings"]) .sidebar-content::-webkit-scrollbar-track {
+    background: transparent;
+}
+
+html[data-window="main"] .sidebar::-webkit-scrollbar-thumb,
+html:not([data-window="settings"]) .sidebar-content::-webkit-scrollbar-thumb {
+    background-color: var(--scrollbar-thumb);
+    border-radius: 999px;
+    border: 1px solid transparent;
+    background-clip: content-box;
+}
+
+html[data-window="main"] .sidebar::-webkit-scrollbar-thumb:hover,
+html:not([data-window="settings"]) .sidebar-content::-webkit-scrollbar-thumb:hover {
+    background-color: var(--scrollbar-thumb-hover);
+}
+
 @keyframes vs-sidebar-expand {
     0% {
         opacity: 0;
@@ -864,6 +894,10 @@ html:not([data-window="settings"]) .sidebar-header.has-back .sidebar-header-text
 
 html:not([data-window="settings"]) .sidebar-content {
     flex: 1;
+    /* 侧栏是 align-items:center 的列布局，本容器此前按内容收缩（约 160px），
+       图片卡片只能跟着图片固有宽度走；stretch 让它撑满侧栏可用宽度，
+       缩略图随容器等比变宽（侧栏外框宽高与缩略图规则均不变）。 */
+    align-self: stretch;
     overflow-y: auto;
     overflow-x: hidden;
     display: flex;
@@ -888,6 +922,9 @@ html:not([data-window="settings"]) .sidebar-image-item {
     transition: all 0.15s ease;
     flex-shrink: 0;
     width: 100%;
+    /* 卡片容器按 4:3 定高（此前高度由 16:9 缩略图撑开，约 145px）；
+       缩略图铺满容器、按 contain 居中显示，改比例只需改这里。 */
+    aspect-ratio: 4 / 3;
     align-self: center;
 }
 
@@ -902,7 +939,7 @@ html:not([data-window="settings"]) .sidebar-image-item.active {
 
 html:not([data-window="settings"]) .sidebar-thumbnail {
     width: 100%;
-    aspect-ratio: 16 / 9;
+    height: 100%;
     object-fit: contain;
     display: block;
     background: var(--color-surface-card);

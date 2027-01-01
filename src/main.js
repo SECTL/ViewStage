@@ -4160,7 +4160,7 @@ function main_show_sidebar() {
             const filterStyle = imgData.captureFilter ? ` style="filter: ${imgData.captureFilter.replace(/"/g, '&quot;')}"` : '';
             imageListHTML += `
                 <div class="sidebar-image-item ${isActive}" data-index="${index}">
-                    <img src="${imgData.thumbnail}" class="sidebar-thumbnail" alt="${imageAlt}" loading="lazy" width="160" height="90" draggable="false"${filterStyle}>
+                    <img src="${imgData.thumbnail}" class="sidebar-thumbnail" alt="${imageAlt}" loading="lazy" width="160" height="120" draggable="false"${filterStyle}>
                     <div class="sidebar-image-actions">
                         <button class="sidebar-btn-delete" title="${deleteText}">✕</button>
                     </div>
@@ -4382,7 +4382,7 @@ function main_update_sidebar_content() {
             const filterStyle = imgData.captureFilter ? ` style="filter: ${imgData.captureFilter.replace(/"/g, '&quot;')}"` : '';
             imageListHTML += `
                 <div class="sidebar-image-item ${isActive}" data-index="${index}">
-                    <img src="${imgData.thumbnail}" class="sidebar-thumbnail" alt="${imageAlt}" loading="lazy" width="160" height="90" draggable="false"${filterStyle}>
+                    <img src="${imgData.thumbnail}" class="sidebar-thumbnail" alt="${imageAlt}" loading="lazy" width="160" height="120" draggable="false"${filterStyle}>
                     <div class="sidebar-image-actions">
                         <button class="sidebar-btn-delete" title="${deleteText}">✕</button>
                     </div>
