@@ -63,6 +63,7 @@ const ICON_ALIASES = {
     canvas: 'shapes',
     source: 'video',
     'theme-icon': 'color',
+    'accent-custom': 'color-custom',
     about: 'info',
     github: 'github',
     'file-text': 'file-text',
