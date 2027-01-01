@@ -92,7 +92,7 @@
         "eraserSpeedHint": "Radierergröße ändert sich automatisch mit der Bewegungsgeschwindigkeit",
         "palmEraser": "Handballen-Radierer",
         "palmEraserHint": "Automatische Umschaltung auf eckigen Radierer bei Handballen-/Multitouch-Kontakt",
-        "webgpuAnnotation": "WebGPU-Annotations-Rendering (experimentell)",
+        "webgpuAnnotation": "WebGPU-Annotations-Rendering",
         "webgpuAnnotationHint": "Annotationen mit WebGPU rendern; bei Fehlschlag automatischer Rückfall auf Canvas2D (wirkt nach Neustart)",
         "webgpuAnnotationCanvas2dHint": "Haken entfernen, um zur Canvas2D-Rendering-Pipeline zurückzukehren (beste Kompatibilität, wirkt nach Neustart)",
         "momentum": "Momentum",

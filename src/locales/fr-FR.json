@@ -92,7 +92,7 @@
         "eraserSpeedHint": "La taille de la gomme change automatiquement selon la vitesse de déplacement",
         "palmEraser": "Gomme paume",
         "palmEraserHint": "Bascule automatiquement vers la gomme carrée au contact de la paume/du multi-touch",
-        "webgpuAnnotation": "Rendu des annotations WebGPU (expérimental)",
+        "webgpuAnnotation": "Rendu des annotations WebGPU",
         "webgpuAnnotationHint": "Rendu des annotations via WebGPU ; bascule automatique sur Canvas2D en cas d'échec (effectif après redémarrage)",
         "webgpuAnnotationCanvas2dHint": "Décochez pour revenir au pipeline de rendu Canvas2D (priorité à la compatibilité, effectif après redémarrage)",
         "momentum": "Momentum",

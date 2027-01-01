@@ -97,7 +97,7 @@
         "eraserSpeedHint": "橡皮擦大小隨移動速度自動變化",
         "palmEraser": "手掌擦除",
         "palmEraserHint": "手掌/多指觸摸時自動切換為方塊擦除",
-        "webgpuAnnotation": "WebGPU 批註渲染（實驗）",
+        "webgpuAnnotation": "WebGPU 批註渲染",
         "webgpuAnnotationHint": "使用 WebGPU 渲染批註，失敗時自動回退 Canvas2D（重新啟動後生效）",
         "webgpuAnnotationCanvas2dHint": "取消勾選則切換到 Canvas2D 渲染管線（相容性最佳，重新啟動後生效）",
         "momentum": "慣性移動",

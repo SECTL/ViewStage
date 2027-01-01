@@ -820,14 +820,14 @@ describe('设置开关读写 — settings.js load/change（源码提取求值）
 });
 
 describe('设置开关 — settings.html / locale 静态检查', () => {
-    test('settings.html：pageCanvas 内含开关、两个 data-i18n 键与「实验」文案', () => {
+    test('settings.html：pageCanvas 内含开关、两个 data-i18n 键与实验性徽章', () => {
         const html = readFileSync(join(repoRoot, 'src', 'settings.html'), 'utf8');
         const pageCanvasIdx = html.indexOf('id="pageCanvas"');
         const toggleIdx = html.indexOf('id="webgpuAnnotationToggle"');
         assert.ok(pageCanvasIdx >= 0 && toggleIdx > pageCanvasIdx, '开关应位于 pageCanvas 内');
         assert.ok(html.includes('data-i18n="settings.webgpuAnnotation"'));
         assert.ok(html.includes('data-i18n="settings.webgpuAnnotationHint"'));
-        assert.ok(html.includes('WebGPU 批注渲染（实验）'), '标签文案应带「实验」字样');
+        assert.ok(/<span class="setting-label">\s*<span data-i18n="settings\.webgpuAnnotation">[^<]*<\/span>\s*<span class="experimental-badge" data-i18n="settings\.experimentalBadge">[^<]*<\/span>\s*<\/span>/.test(html), '标签应用独立实验性徽章');
         assert.ok(html.includes('失败时自动回退 Canvas2D'), '提示文案应注明失败自动回退');
     });
 
