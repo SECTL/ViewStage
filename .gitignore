@@ -45,3 +45,6 @@ example/
 
 # Documentation
 docs/
+# Local project data
+.mimocode/
+.workbuddy/
