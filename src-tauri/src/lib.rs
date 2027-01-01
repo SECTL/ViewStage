@@ -903,7 +903,6 @@ fn config_backup_corrupted(config_path: &std::path::Path) {
 
 /// 生成默认配置（各字段均设初始值）
 fn config_fetch_default() -> serde_json::Value {
-    // canvasFill2x: 2x 满铺模式开关（默认关闭），前端 init.js 读取并应用
     // annotationBackend: 批注渲染后端，'webgpu'（默认）| 'canvas2d'（一键回退）。
     // 2026-12-14 起默认值由 canvas2d 切换为 webgpu：老用户 config.json 未写过此键时，
     // config_validate_and_merge 会按这里的默认值补齐 → webgpu（“无键 ≠ canvas2d”）；
@@ -920,7 +919,6 @@ fn config_fetch_default() -> serde_json::Value {
         "dprMin": 1,
         "dprMax": 4,
         "dprStep": 0.5,
-        "canvasFill2x": false,
         "penSizePresets": [2, 5, 10, 15, 21],
         "penColors": [
             {"r": 52, "g": 152, "b": 219},
@@ -2800,7 +2798,7 @@ mod tests {
         assert_eq!(d["dprMin"], 1);
         assert_eq!(d["dprMax"], 4);
         assert_eq!(d["dprStep"], 0.5);
-        assert_eq!(d["canvasFill2x"], false);
+        assert!(d.get("canvasFill2x").is_none());
         assert_eq!(d["frameRateMode"], "adaptive");
         assert_eq!(d["defaultRotation"], 0);
         assert_eq!(d["autoClearCacheDays"], 15);

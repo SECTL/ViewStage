@@ -1553,9 +1553,8 @@ describe('拖拽平移（root 坐标 / 无跳变 / 独立）', () => {
 function mainImageLayout(naturalWidth, naturalHeight, cfg) {
     const canvasW = Number(cfg.canvasW);
     const canvasH = Number(cfg.canvasH);
-    const fill2x = cfg.canvasFill2x === true;
-    const baseW = fill2x ? canvasW : Number(cfg.screenW);
-    const baseH = fill2x ? canvasH : Number(cfg.screenH);
+    const baseW = Number(cfg.screenW);
+    const baseH = Number(cfg.screenH);
     const imgRatio = naturalWidth / naturalHeight;
     const baseRatio = baseW / baseH;
     let drawW;
@@ -1580,7 +1579,6 @@ describe('真实比例 cover fit 与全窗格可批注（1600×900 屏 / 3200×1
         return Object.assign({
             canvasW: 3200, canvasH: 1800,
             screenW: 1600, screenH: 900,
-            canvasFill2x: false,
             dprLimit: 2, baseDpr: 1,
             penColor: '#ff0000', penWidth: 5, eraserSize: 15,
             minScale: 0.5, maxScale: 3, maxScaleImage: 4,
@@ -1651,8 +1649,8 @@ describe('真实比例 cover fit 与全窗格可批注（1600×900 屏 / 3200×1
         assert.equal(pane.stroke_count, probes.length, '整个可见窗格（含四角与上下边缘）全部可批注');
     });
 
-    test('图片布局与主路径 main_render_image_centered 一致（canvasFill2x false / true / 默认回退）', () => {
-        // 16:9 图 + screen 1600×900 + canvas 3200×1800（fill2x=false）
+    test('图片布局与主路径 main_render_image_centered 一致（screen 基准与默认回退）', () => {
+        // 16:9 图 + screen 1600×900 + canvas 3200×1800
         const cfgNormal = makeRealConfig();
         const fxNormal = createCompareFixture({ getConfig: () => cfgNormal });
         const imgN = fxNormal.domElements.comparePaneLeftImage;
@@ -1685,18 +1683,6 @@ describe('真实比例 cover fit 与全窗格可批注（1600×900 屏 / 3200×1
         paneR.load_image('blob:4x3');
         assert.deepEqual(paneR.image_rect(), mainImageLayout(1200, 900, cfgNormal));
         assert.deepEqual(paneR.image_rect(), { left: 1000, top: 450, width: 1200, height: 900 });
-
-        // canvasFill2x=true：base = canvas 3200×1800，16:9 图铺满整画布
-        const cfgFill = makeRealConfig({ canvasFill2x: true });
-        const fxFill = createCompareFixture({ getConfig: () => cfgFill });
-        const imgF = fxFill.domElements.comparePaneLeftImage;
-        imgF.naturalWidth = 1600;
-        imgF.naturalHeight = 900;
-        imgF.complete = true;
-        const paneF = makePane(fxFill);
-        paneF.load_image('blob:fill');
-        assert.deepEqual(paneF.image_rect(), mainImageLayout(1600, 900, cfgFill));
-        assert.deepEqual(paneF.image_rect(), { left: 0, top: 0, width: 3200, height: 1800 });
 
         // 默认配置无 screenW/H：回退 canvasW/H（旧 fixture 兼容）
         const fxDefault = createCompareFixture();

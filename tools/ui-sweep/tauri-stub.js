@@ -28,7 +28,6 @@
         dprLimit: 2,
         baseDpr: 1,
         canvasBgColor: '#2a2a2a',
-        canvasFill2x: false,
         palmEraserEnabled: false,
         momentumEnabled: false,
         pinchZoomV2: true,

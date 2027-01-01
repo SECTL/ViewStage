@@ -277,9 +277,8 @@ export class CameraManager {
 
         const rotation = state.cameraRotation;
         const videoRatio = videoW / videoH;
-        const fill2x = DRAW_CONFIG.canvasFill2x;
-        const baseW = fill2x ? DRAW_CONFIG.canvasW : DRAW_CONFIG.screenW;
-        const baseH = fill2x ? DRAW_CONFIG.canvasH : DRAW_CONFIG.screenH;
+        const baseW = DRAW_CONFIG.screenW;
+        const baseH = DRAW_CONFIG.screenH;
         const baseRatio = baseW / baseH;
 
         let drawW, drawH;
@@ -296,12 +295,12 @@ export class CameraManager {
         const cache = this._lastVideoStyleCache;
         if (cache.drawW === drawW && cache.drawH === drawH && cache.offsetX === offsetX &&
             cache.offsetY === offsetY && cache.rotation === rotation && cache.isMirrored === state.isMirrored &&
-            cache.fill2x === fill2x && cache.screenW === DRAW_CONFIG.screenW &&
+            cache.screenW === DRAW_CONFIG.screenW &&
             cache.screenH === DRAW_CONFIG.screenH) return;
         // 缓存键包含屏幕/画布尺寸：最小化恢复后若只比较绘制尺寸，
         // 尺寸碰巧相同（如 16:9 → 16:9 的另一分辨率）会跳过重排（#15-3）
         this._lastVideoStyleCache = {
-            drawW, drawH, offsetX, offsetY, rotation, isMirrored: state.isMirrored, fill2x,
+            drawW, drawH, offsetX, offsetY, rotation, isMirrored: state.isMirrored,
             screenW: DRAW_CONFIG.screenW, screenH: DRAW_CONFIG.screenH
         };
 

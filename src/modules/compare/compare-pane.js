@@ -782,7 +782,7 @@ export function create_compare_pane(options = {}) {
 
     /**
      * 圖片擺放：與單圖主路徑 main_render_image_centered 同公式（畫布座標系）。
-     *   baseW = canvasFill2x ? canvasW : screenW（screenH 同理）
+     *   baseW = screenW（screenH 同理）
      *   圖片 contain 適配 baseW×baseH，再居中放入邏輯畫布 canvasW×canvasH。
      * 測試/無 screenW/H 配置時回退 canvasW/H（舊 fixture 仍可運行）。
      * 這樣退出對照恢復單圖時圖片座標/大小與主路徑一致，批注不會錯位。
@@ -790,11 +790,10 @@ export function create_compare_pane(options = {}) {
     function _layout_image() {
         if (!image || !image.naturalWidth || !image.naturalHeight) return;
         const cfg = getConfig() || {};
-        const fill2x = cfg.canvasFill2x === true;
         const screenW = Number(cfg.screenW) > 0 ? Number(cfg.screenW) : view.canvasW;
         const screenH = Number(cfg.screenH) > 0 ? Number(cfg.screenH) : view.canvasH;
-        const baseW = fill2x ? view.canvasW : screenW;
-        const baseH = fill2x ? view.canvasH : screenH;
+        const baseW = screenW;
+        const baseH = screenH;
         const safeBaseW = Math.max(1, baseW);
         const safeBaseH = Math.max(1, baseH);
         const imgRatio = image.naturalWidth / image.naturalHeight;

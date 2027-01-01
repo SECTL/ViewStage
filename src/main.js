@@ -751,7 +751,6 @@ const DRAW_CONFIG = {
     minScale: 0.5,
     maxScale: 3,
     maxScaleImage: 4,
-    canvasFill2x: false,
     canvasW: 1000,
     canvasH: 600,
     screenW: 0,
@@ -1724,7 +1723,7 @@ async function main_update_canvas_size(newScreenW, newScreenH) {
         main_render_image_centered(state.currentImage);
     }
 
-    // 修复：窗口缩放时摄像头未重排（开启 2x 满铺后会错位）
+    // 修复：窗口缩放时摄像头未重排
     if (state.isCameraOpen) main_update_camera_video_style();
 
     if (state.strokeHistory.length > 0 || state.baseImageObj) {
@@ -4857,9 +4856,9 @@ window.main_load_image = main_load_image;
 window.main_light_off = main_light_off;
 window.main_delete_all_drawings = main_delete_all_drawings;
 
-// 默认缩放：仅在「2x 满铺模式」开启时为 0.5，否则为 1x
+// 默认缩放固定 1x
 function main_default_scale() {
-    return (window.DRAW_CONFIG && window.DRAW_CONFIG.canvasFill2x) ? 0.5 : 1;
+    return 1;
 }
 window.main_default_scale = main_default_scale;
 
@@ -4867,9 +4866,8 @@ function main_render_image_centered(img) {
     main_delete_image_layer();
     main_hide_no_camera_message();
     
-    const fill2x = DRAW_CONFIG.canvasFill2x;
-    const baseW = fill2x ? DRAW_CONFIG.canvasW : DRAW_CONFIG.screenW;
-    const baseH = fill2x ? DRAW_CONFIG.canvasH : DRAW_CONFIG.screenH;
+    const baseW = DRAW_CONFIG.screenW;
+    const baseH = DRAW_CONFIG.screenH;
 
     const imgRatio = img.width / img.height;
     const baseRatio = baseW / baseH;
