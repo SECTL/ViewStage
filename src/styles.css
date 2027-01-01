@@ -1215,21 +1215,14 @@ body {
      （深色模式再经 --icon-filter: invert(1) 反白）；内联 svg 不受 invert 影响，
      用 ink token 等效复刻（浅色 #111 近黑 / 深色 #fff 纯白），比跟随按钮文字
      的 --color-body 灰更接近兄弟图标；
-   - 激活态（品牌色底）改用 --color-on-primary，与按钮文字一致。 */
+   - 高亮态（对照模式中的 .active）不再自绘实心品牌色底，改为复用主题样式的
+     通用 .toolbar-btn.active 规则——与批注/移动/橡皮的 .primary-btn 完全同值
+     （品牌色淡底 + 品牌色描边 + 品牌色文字），图标仍保持 ink 色，与 <img> 兄弟
+     图标同态（不随文字变强调色）。 */
 .toolbar-btn#btnCompare svg {
     width: 18px;
     height: 18px;
     color: var(--color-ink);
-}
-
-/* 工具栏对照按钮激活态（对照模式中高亮，与其它 function-btn 一致） */
-.toolbar-btn#btnCompare.active {
-    background: var(--color-brand-accent);
-    color: var(--color-on-primary);
-}
-
-.toolbar-btn#btnCompare.active svg {
-    color: var(--color-on-primary);
 }
 
 /* ---- 侧边栏图片拖拽 → 窗格（Pointer Events 自绘拖拽，见 compare-drag.js） ---- */

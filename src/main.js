@@ -5201,11 +5201,17 @@ function main_compare_revoke_blob_urls() {
 
 /** 對照退出公共封裝：manager.exit() → 成功退出時收回會話 blob URL（工具欄按鈕/退出控件共用） */
 async function main_compare_exit_with_revoke() {
-    const result = await compareManager.exit();
-    if (result && result.exited) {
-        main_compare_revoke_blob_urls();
+    try {
+        const result = await compareManager.exit();
+        if (result && result.exited) {
+            main_compare_revoke_blob_urls();
+        }
+        return result;
+    } finally {
+        // 退出成功或中途失败都要刷新按钮高亮（manager.exit 置 active=false 但不回调
+        // onActiveChange，不刷新会让 btnCompare 停留在高亮态无法恢复）
+        main_compare_update_button_state();
     }
-    return result;
 }
 
 /** 下載窗格照片（與主路徑拍照導出一致的 a[download] 形態） */

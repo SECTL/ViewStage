@@ -62,10 +62,16 @@ describe('index.html：对照入口与视图 DOM', () => {
         const cssBlock = CSS.slice(cssAt, CSS.indexOf('}', cssAt));
         assert.ok(cssBlock.includes('width: 18px') && cssBlock.includes('height: 18px'), '锁定 18×18');
         assert.ok(cssBlock.includes('color: var(--color-ink)'), 'ink 色对齐兄弟图标（浅色近黑/深色纯白）');
-        const activeAt = CSS.indexOf('.toolbar-btn#btnCompare.active svg');
-        assert.ok(activeAt >= 0, '激活态图标样式存在');
-        const activeBlock = CSS.slice(activeAt, CSS.indexOf('}', activeAt));
-        assert.ok(activeBlock.includes('color: var(--color-on-primary)'), '激活态（品牌色底）用 on-primary');
+        // 高亮态跟随通用规则（与批注/移动/橡皮的 .primary-btn 同值）：不自绘实心品牌色底，
+        // 图标不随文字变强调色（与 <img> 兄弟图标同态）
+        assert.ok(!CSS.includes('.toolbar-btn#btnCompare.active'), '不自绘激活态，复用通用 .toolbar-btn.active');
+        const themeCss = read('src/themes/theme.css');
+        const activeAt = themeCss.indexOf('.toolbar-btn.active {');
+        const activeBlock = themeCss.slice(activeAt, themeCss.indexOf('}', activeAt));
+        const primaryAt = themeCss.indexOf('.toolbar-btn.primary-btn {');
+        const primaryBlock = themeCss.slice(primaryAt, themeCss.indexOf('}', primaryAt));
+        assert.ok(/background: rgb\(var\(--color-brand-accent-rgb\) \/ var\(--tint-accent-bg\)\)/.test(activeBlock), '高亮为品牌色淡底');
+        assert.ok(activeBlock.replace('.toolbar-btn.active', '') === primaryBlock.replace('.toolbar-btn.primary-btn', ''), '高亮态与批注 .primary-btn 完全一致');
     });
 
     test('对照视图骨架齐备：两窗格（wrapper+image+hint）+ 分隔线 + 退出控件', () => {
@@ -160,6 +166,20 @@ describe('main.js：对照接线且手势区零影响', () => {
     test('窗口导出：对照切换/状态查询挂到 window', () => {
         assert.ok(MAIN.includes('window.main_toggle_compare = main_toggle_compare;'));
         assert.ok(MAIN.includes('window.main_compare_active = main_compare_active;'));
+    });
+
+    test('退出对照后收回 btnCompare 高亮（退出封装 finally 刷新状态）', () => {
+        const at = MAIN.indexOf('async function main_compare_exit_with_revoke()');
+        assert.ok(at >= 0, '退出公共封装存在');
+        const body = MAIN.slice(at, MAIN.indexOf('\n}', at));
+        // manager.exit 置 active=false 但不回调 onActiveChange，若不显式刷新按钮
+        // 状态，btnCompare 的 .active 高亮会在退出后一直停留
+        assert.ok(body.includes('} finally {'), '退出封装带 finally');
+        assert.ok(body.includes('main_compare_update_button_state();'), 'finally 刷新按钮状态');
+        const stateAt = MAIN.indexOf('function main_compare_update_button_state()');
+        const stateBody = MAIN.slice(stateAt, MAIN.indexOf('\n}', stateAt));
+        assert.ok(/btn\.classList\.toggle\('active', inCompare\)/.test(stateBody),
+            '高亮随进出对照切换');
     });
 });
 
