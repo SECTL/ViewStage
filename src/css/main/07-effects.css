@@ -1,20 +1,21 @@
 /* ViewStage · 主窗口 — 毛玻璃模糊效果与展台灯按钮显隐 */
 
 /* ===== 毛玻璃模糊效果 ===== */
-body.blur-enabled .toolbar-left,
-body.blur-enabled .toolbar-center,
-body.blur-enabled .toolbar-right,
-body.blur-enabled .bb-mode-group,
-body.blur-enabled .pen-control-panel,
-body.blur-enabled .settings-panel,
-body.blur-enabled .menu-popup {
+/* 选择器需高于后置的 html[data-window="main"] .xxx 背景覆盖，否则不透明背景会遮盖 backdrop-filter */
+html[data-window="main"] body.blur-enabled .toolbar-left,
+html[data-window="main"] body.blur-enabled .toolbar-center,
+html[data-window="main"] body.blur-enabled .toolbar-right,
+html[data-window="main"] body.blur-enabled .bb-mode-group,
+html[data-window="main"] body.blur-enabled .pen-control-panel,
+html[data-window="main"] body.blur-enabled .settings-panel,
+html[data-window="main"] body.blur-enabled .menu-popup {
     background: var(--blur-bg, rgba(26, 26, 26, 0.7));
     backdrop-filter: blur(6px);
     -webkit-backdrop-filter: blur(6px);
     will-change: transform;
 }
 
-body.blur-enabled .sidebar {
+html[data-window="main"] body.blur-enabled .sidebar {
     background: var(--blur-bg, rgba(26, 26, 26, 0.7));
     backdrop-filter: blur(6px);
     -webkit-backdrop-filter: blur(6px);
