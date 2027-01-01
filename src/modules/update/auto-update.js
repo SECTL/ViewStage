@@ -47,6 +47,8 @@ async function default_fetch_platform() {
 
 export function create_auto_update_controller(deps = {}) {
     let enabled = false;
+    let downloadEnabled = true;
+    let channel = 'stable';
     let phase = 'idle';
     let result = null;
     let progress = 0;
@@ -84,6 +86,7 @@ export function create_auto_update_controller(deps = {}) {
     function get_state() {
         return {
             enabled,
+            downloadEnabled,
             phase,
             progress,
             error,
@@ -158,12 +161,17 @@ export function create_auto_update_controller(deps = {}) {
         error = '';
         emit();
         try {
-            // update.js 的 checkForUpdate 返回 { currentVersion, result }
-            const checked = await run_check();
+            const checked = await run_check(channel);
             result = checked?.result || null;
             checkedOnce = true;
             if (result?.has_update) {
-                await download();
+                if (downloadEnabled) {
+                    await download();
+                    return;
+                }
+                phase = 'available';
+                progress = 0;
+                emit();
                 return;
             }
             phase = 'idle';
@@ -250,6 +258,8 @@ export function create_auto_update_controller(deps = {}) {
         start(settings) {
             const prevEnabled = enabled;
             enabled = settings?.autoCheckUpdate !== false;
+            downloadEnabled = settings?.autoDownloadUpdate !== false;
+            if (settings?.updateChannel === 'prerelease' || settings?.updateChannel === 'stable') channel = settings.updateChannel;
             if (!enabled) {
                 reset();
                 emit();
@@ -264,9 +274,11 @@ export function create_auto_update_controller(deps = {}) {
 
         /** 设置变化：只关心 autoCheckUpdate，手动更新 UI 不受影响。 */
         on_settings_changed(settings) {
-            if (typeof settings?.autoCheckUpdate !== 'boolean') return;
+            if (typeof settings?.autoCheckUpdate !== 'boolean' && typeof settings?.autoDownloadUpdate !== 'boolean' && typeof settings?.updateChannel !== 'string') return;
             const prevEnabled = enabled;
-            enabled = settings.autoCheckUpdate !== false;
+            if (typeof settings?.autoCheckUpdate === 'boolean') enabled = settings.autoCheckUpdate !== false;
+            if (typeof settings?.autoDownloadUpdate === 'boolean') downloadEnabled = settings.autoDownloadUpdate !== false;
+            if (settings?.updateChannel === 'prerelease' || settings?.updateChannel === 'stable') channel = settings.updateChannel;
             if (!enabled) {
                 reset();
                 emit();
@@ -275,6 +287,11 @@ export function create_auto_update_controller(deps = {}) {
             if (!prevEnabled) {
                 emit();
                 schedule_from_last_check();
+                return;
+            }
+            // 已检查到更新但之前未自动下载：开启自动下载后补一次下载。
+            if (downloadEnabled && result?.has_update && phase === 'available') {
+                download();
             }
         },
 

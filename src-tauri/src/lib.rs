@@ -692,7 +692,7 @@ fn url_validate_github(url: &str) -> Result<(), String> {
 /// 通过 SECTL API 获取最新 Tag 并与当前编译版本比较，
 /// 有更新时再从 GitHub 拉取具体 Release 数据（已确认版本，非匿名探测）
 #[tauri::command]
-async fn update_fetch_check() -> Result<UpdateCheckResult, String> {
+async fn update_fetch_check(channel: Option<String>) -> Result<UpdateCheckResult, String> {
     let current_version = env!("CARGO_PKG_VERSION");
     
     let client = reqwest::Client::builder()
@@ -703,8 +703,16 @@ async fn update_fetch_check() -> Result<UpdateCheckResult, String> {
         .map_err(|e| e.to_string())?;
     
     // 1. 通过 SECTL 获取最新 Tag
+    let api_url = {
+        let ch = channel.as_deref().unwrap_or("stable");
+        if ch == "prerelease" {
+            "https://appwrite.sectl.cn/api/software/latest-tag?projectSlug=ViewStage&channel=prerelease".to_string()
+        } else {
+            "https://appwrite.sectl.cn/api/software/latest-tag?projectSlug=ViewStage".to_string()
+        }
+    };
     let response = client
-        .get("https://appwrite.sectl.cn/api/software/latest-tag?projectSlug=ViewStage")
+        .get(api_url)
         .send()
         .await
         .map_err(|e| format!("Network error: {}", e))?;

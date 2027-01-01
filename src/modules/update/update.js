@@ -22,10 +22,10 @@ export function findAsset(release, platform) {
   return release.assets.find(a => pattern.test(a.name)) || release.assets[0];
 }
 
-export async function checkForUpdate() {
+export async function checkForUpdate(channel = 'stable') {
   const { invoke } = window.__TAURI__.core;
   const currentVersion = await invoke('app_fetch_version');
-  const result = await invoke('update_fetch_check');
+  const result = await invoke('update_fetch_check', { channel });
   return { currentVersion, result };
 }
 
