@@ -164,7 +164,6 @@ function baseConfig(extra = {}) {
         dprMax: 4,
         wgpuDprMax: 4,
         dprStep: 0.25,
-        dynamicDprEnabled: true,
         penColor: '#3498db',
         penWidth: 5,
         eraserSize: 20,

@@ -3,7 +3,7 @@
  *
  * 覆盖：
  *  - split_stroke_runs：draw/erase 交错按「连续同类型」切分为 run 且顺序保持；
- *  - calc_annotation_dpr：动态 DPR 公式（step 上取整 / 钳制 / 关闭回退 / 非有限值）；
+ *  - calc_annotation_dpr：动态 DPR 公式（step 上取整 / 钳制 / 固定范围 / 非有限值）；
  *  - create_wgpu_integration：开关关闭时 enabled=false 且零 DOM 副作用、
  *    navigator.gpu 缺失时回退不抛错、交错列表按 run 保序提交（fake-gpu 记录提交顺序）、
  *    render_all 参数透传（uniform / 画布物理尺寸）、空历史销毁表面、
@@ -206,9 +206,9 @@ describe('split_stroke_runs — 保序切分', () => {
 // ==================== calc_annotation_dpr ====================
 
 describe('calc_annotation_dpr — 动态分辨率', () => {
-    test('dynamicDprEnabled=false → 直接取 cfg.dpr', () => {
-        assert.equal(calc_annotation_dpr(3, { dynamicDprEnabled: false, dpr: 2 }), 2);
-        assert.equal(calc_annotation_dpr(3, { dynamicDprEnabled: false }), 1);
+    test('dprMin=dprMax → 固定返回该 DPR', () => {
+        assert.equal(calc_annotation_dpr(3, { dprMin: 2, dprMax: 2 }), 2);
+        assert.equal(calc_annotation_dpr(3, { dprMin: 1, dprMax: 1 }), 1);
     });
 
         test('scale × baseDpr → step 上取整', () => {

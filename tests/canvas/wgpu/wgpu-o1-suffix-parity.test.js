@@ -223,7 +223,7 @@ describe('O1 尾部包含 — 预览 stage 两笔生命周期对拍', () => {
         };
         globalThis.window.DRAW_CONFIG = {
             annotationBackend: 'webgpu', canvasW: CW, canvasH: CH,
-            baseDpr: 1, dprMin: 1, dprMax: 4, dprStep: 0.25, dynamicDprEnabled: false, dpr: 1,
+            baseDpr: 1, dprMin: 1, dprMax: 1, dprStep: 0.25,
             penColor: '#3498db', penWidth: 5, eraserSize: 20, penEffectMode: 'off',
         };
         globalThis.window.state = { scale: 1, canvasX: 0, canvasY: 0 };

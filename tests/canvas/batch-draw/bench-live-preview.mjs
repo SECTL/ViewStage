@@ -57,7 +57,7 @@ function baseConfig(extra = {}) {
     globalThis.window.DRAW_CONFIG = {
         annotationBackend: 'webgpu',
         canvasW: 1920, canvasH: 1080,
-        baseDpr: 2, dprMin: 1, dprMax: 4, dprStep: 0.25, dynamicDprEnabled: true,
+        baseDpr: 2, dprMin: 1, dprMax: 4, dprStep: 0.25,
         penColor: '#3498db', penWidth: 5, eraserSize: 20, eraserShape: 'square',
         penEffectMode: 'off', penMinWidthRatio: 0.4,
         ellipseStrokeEnabled: false,

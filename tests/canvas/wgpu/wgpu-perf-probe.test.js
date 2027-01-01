@@ -850,7 +850,7 @@ describe('preview stage 接線採样（P1/P8，fake GPU）', () => {
         globalThis.window.DRAW_CONFIG = {
             annotationBackend: 'webgpu',
             canvasW, canvasH: 100,
-            baseDpr: 1, dprMin: 1, dprMax: 4, dprStep: 0.25, dynamicDprEnabled: false,
+            baseDpr: 1, dprMin: 1, dprMax: 1, dprStep: 0.25,
             penColor: '#3498db', penWidth: 5, eraserSize: 20, penEffectMode: 'off',
         };
         globalThis.window.state = { scale: 1, canvasX: 0, canvasY: 0 };

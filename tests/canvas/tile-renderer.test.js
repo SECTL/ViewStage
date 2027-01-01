@@ -17,7 +17,6 @@ const TileRenderer = globalThis.window.TileRenderer;
 const CFG = {
     canvasW: 1920, canvasH: 1080,
     dpr: 2, baseDpr: 2, dprMin: 1, dprMax: 4, dprStep: 0.5,
-    dynamicDprEnabled: true,
 };
 
 function setConfig(overrides = {}) {
@@ -222,8 +221,8 @@ describe('DPR 计算', () => {
         assert.equal(tr._calc_target_dpr(10), 4);
     });
 
-    test('dynamicDprEnabled=false → 固定返回 cfg.dpr', () => {
-        setConfig({ dynamicDprEnabled: false, dpr: 2 });
+    test('dprMin=dprMax → 固定返回该 DPR', () => {
+        setConfig({ dprMin: 2, dprMax: 2 });
         const tr = makeRenderer();
         assert.equal(tr._calc_target_dpr(5), 2);
         assert.equal(tr._calc_target_dpr(0.2), 2);

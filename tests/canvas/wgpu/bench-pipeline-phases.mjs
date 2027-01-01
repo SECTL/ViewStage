@@ -242,7 +242,7 @@ function renderOpts() {
 function drawConfig() {
     return {
         annotationBackend: 'webgpu', canvasW: CW, canvasH: CH,
-        baseDpr: 1, dprMin: 1, dprMax: 4, dprStep: 0.25, dynamicDprEnabled: true,
+        baseDpr: 1, dprMin: 1, dprMax: 4, dprStep: 0.25,
         penColor: '#3498db', penWidth: 5, eraserSize: 20,
         penEffectMode: 'off', penMinWidthRatio: 0.4,
     };

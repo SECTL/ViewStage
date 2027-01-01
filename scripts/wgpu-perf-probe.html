@@ -101,7 +101,7 @@
       // Cold: fresh integration
       clearContainer();
       const strokesRef = { list: strokes.slice() };
-      const cfg = { annotationBackend: 'webgpu', canvasW: W, canvasH: H, dynamicDprEnabled: false, dpr };
+      const cfg = { annotationBackend: 'webgpu', canvasW: W, canvasH: H, baseDpr: 1, dprMin: dpr, dprMax: dpr };
       const state = { scale: 1, canvasX: 0, canvasY: 0 };
       const integration = create_wgpu_integration({
         container,
@@ -145,7 +145,7 @@
       const base = strokes.slice(0, 800);
       const extra = strokes.slice(800, 820);
       const strokesRef = { list: base.slice() };
-      const cfg = { annotationBackend: 'webgpu', canvasW: W, canvasH: H, dynamicDprEnabled: false, dpr: 1 };
+      const cfg = { annotationBackend: 'webgpu', canvasW: W, canvasH: H, baseDpr: 1, dprMin: 1, dprMax: 1 };
       const state = { scale: 1, canvasX: 0, canvasY: 0 };
       const integration = create_wgpu_integration({
         container,
@@ -184,7 +184,7 @@
     async function scenarioBoundsRerender(strokes, W, H) {
       clearContainer();
       const strokesRef = { list: strokes.slice(0, 800) };
-      const cfg = { annotationBackend: 'webgpu', canvasW: W, canvasH: H, dynamicDprEnabled: false, dpr: 2 };
+      const cfg = { annotationBackend: 'webgpu', canvasW: W, canvasH: H, baseDpr: 1, dprMin: 2, dprMax: 2 };
       const state = { scale: 1, canvasX: 0, canvasY: 0 };
       const integration = create_wgpu_integration({
         container,
@@ -219,7 +219,7 @@
 
     async function scenarioPreviewSegments(W, H) {
       clearContainer();
-      const cfg = { annotationBackend: 'webgpu', canvasW: W, canvasH: H, dynamicDprEnabled: false, dpr: 1, wgpuPreviewDpr: 1 };
+      const cfg = { annotationBackend: 'webgpu', canvasW: W, canvasH: H, baseDpr: 1, dprMin: 1, dprMax: 1, wgpuPreviewDpr: 1 };
       const state = { scale: 1, canvasX: 0, canvasY: 0 };
       const strokesRef = { list: [] };
 

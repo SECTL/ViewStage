@@ -253,7 +253,6 @@ beforeEach(() => {
         annotationBackend: 'canvas2d',
         canvasW: 1000,
         canvasH: 600,
-        dynamicDprEnabled: true,
         baseDpr: 1,
         dprMin: 1,
         dprMax: 4,
