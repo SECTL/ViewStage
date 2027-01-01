@@ -227,7 +227,9 @@
         "channelStable": "正式版",
         "channelPrerelease": "預發佈版",
         "retry": "重試",
-        "updateCheckFailed": "檢查更新失敗"
+        "updateCheckFailed": "檢查更新失敗",
+        "checkingUpdate": "正在檢查更新...",
+        "newVersionFound": "發現新版本"
     },
     "oobe": {
         "welcome": "歡迎使用 ViewStage",

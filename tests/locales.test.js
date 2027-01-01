@@ -76,55 +76,41 @@ describe('顶层命名空间', () => {
 const KNOWN_GAPS = {
     'de-DE': [
         'developer.ellipseStroke', 'developer.experimental',
-        'settings.autoCheckUpdate', 'settings.autoCheckUpdateHint',
         'settings.blur', 'settings.blurHint',
         'settings.cameraLight', 'settings.cameraLightHint',
-        'settings.updateDownloadedHint', 'settings.updateReadyPrompt', 'settings.updateReadyTitle',
         'toolbar.light',
     ],
     'es-ES': [
         'developer.ellipseStroke', 'developer.experimental',
-        'settings.autoCheckUpdate', 'settings.autoCheckUpdateHint',
         'settings.blur', 'settings.blurHint',
         'settings.cameraLight', 'settings.cameraLightHint',
-        'settings.updateDownloadedHint', 'settings.updateReadyPrompt', 'settings.updateReadyTitle',
         'toolbar.light',
     ],
     'fr-FR': [
         'developer.ellipseStroke', 'developer.experimental',
-        'settings.autoCheckUpdate', 'settings.autoCheckUpdateHint',
         'settings.blur', 'settings.blurHint',
         'settings.cameraLight', 'settings.cameraLightHint',
-        'settings.updateDownloadedHint', 'settings.updateReadyPrompt', 'settings.updateReadyTitle',
         'toolbar.light',
     ],
     'ja-JP': [
         'developer.ellipseStroke', 'developer.experimental',
-        'settings.autoCheckUpdate', 'settings.autoCheckUpdateHint',
         'settings.blur', 'settings.blurHint',
         'settings.cameraLight', 'settings.cameraLightHint',
-        'settings.updateDownloadedHint', 'settings.updateReadyPrompt', 'settings.updateReadyTitle',
         'toolbar.light',
     ],
     'ko-KR': [
         'developer.ellipseStroke', 'developer.experimental',
-        'settings.autoCheckUpdate', 'settings.autoCheckUpdateHint',
         'settings.blur', 'settings.blurHint',
         'settings.cameraLight', 'settings.cameraLightHint',
-        'settings.updateDownloadedHint', 'settings.updateReadyPrompt', 'settings.updateReadyTitle',
         'toolbar.light',
     ],
     'ru-RU': [
         'developer.ellipseStroke', 'developer.experimental',
-        'settings.autoCheckUpdate', 'settings.autoCheckUpdateHint',
         'settings.blur', 'settings.blurHint',
         'settings.cameraLight', 'settings.cameraLightHint',
-        'settings.updateDownloadedHint', 'settings.updateReadyPrompt', 'settings.updateReadyTitle',
         'toolbar.light',
     ],
-    'zh-TW': [
-        'settings.checkingUpdate', 'settings.newVersionFound', 'settings.updateCheckFailed',
-    ],
+    'zh-TW': [],
 };
 
 describe('键结构对齐（以 zh-CN 为基准）', () => {
@@ -151,10 +137,10 @@ describe('键结构对齐（以 zh-CN 为基准）', () => {
         }
     });
 
-    test('zh-TW（繁体）覆盖最完整，仅 3 个已知缺口', () => {
+    test('zh-TW（繁体）覆盖最完整，无已知缺口', () => {
         const keys = collectKeys(data['zh-TW']);
         const missing = collectKeys(data['zh-CN']).filter(k => !keys.includes(k));
-        assert.equal(missing.length, 3);
+        assert.equal(missing.length, 0);
     });
 
     test('缺键在运行时会回退显示 key 原文（i18n 行为记录）', () => {
