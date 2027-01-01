@@ -1,0 +1,145 @@
+/* ViewStage · 设置窗口 — 折叠组 */
+
+/* ===== 折叠组 ===== */
+.setting-group {
+    margin: var(--spacing-xs, 8px) 0;
+    border-radius: var(--rounded-md, 8px);
+    background: var(--color-surface-soft, rgba(255, 255, 255, 0.03));
+    overflow: hidden;
+}
+
+.setting-group-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: var(--spacing-sm, 12px) var(--spacing-md, 16px);
+    cursor: pointer;
+    transition: background 0.15s ease;
+}
+
+.setting-group-header:hover {
+    background: var(--color-surface-card, rgba(255, 255, 255, 0.05));
+}
+
+.group-arrow {
+    font-size: 10px;
+    color: var(--color-muted, #888);
+    transition: transform 0.3s ease;
+}
+
+.setting-group.collapsed .group-arrow {
+    transform: rotate(-90deg);
+}
+
+.setting-group-content {
+    max-height: 500px;
+    overflow: hidden;
+    transition: max-height 0.3s ease;
+    padding: 0 var(--spacing-md, 16px);
+}
+
+.setting-group.collapsed .setting-group-content {
+    max-height: 0;
+    padding: 0 var(--spacing-md, 16px);
+}
+
+.switch {
+    --secondary-container: #3a4b39;
+    --primary: #84da89;
+    font-size: 14px;
+    position: relative;
+    display: inline-block;
+    width: 3.2em;
+    height: 1.6em;
+}
+
+.switch input {
+    display: none;
+    opacity: 0;
+    width: 0;
+    height: 0;
+}
+
+.switch .slider {
+    position: absolute;
+    cursor: pointer;
+    top: 0;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    background-color: #313033;
+    transition: 0.2s;
+    border-radius: 30px;
+    width: auto;
+    height: auto;
+    -webkit-appearance: none;
+    appearance: none;
+}
+
+.switch .slider:before {
+    position: absolute;
+    content: "";
+    height: 1.2em;
+    width: 1.2em;
+    border-radius: 20px;
+    left: 0.2em;
+    bottom: 0.2em;
+    background-color: #aeaaae;
+    transition: 0.4s;
+}
+
+.switch input:checked + .slider::before {
+    background-color: var(--primary);
+}
+
+.switch input:checked + .slider {
+    background-color: var(--secondary-container);
+}
+
+.switch input:focus + .slider {
+    box-shadow: 0 0 1px var(--secondary-container);
+}
+
+.switch input:checked + .slider:before {
+    transform: translateX(1.6em);
+}
+
+.setting-item.disabled {
+    opacity: 0.5;
+    pointer-events: none;
+}
+
+.setting-item.disabled .setting-label {
+    color: var(--color-muted-soft, #666);
+}
+
+.setting-item.disabled .custom-select,
+.setting-item.disabled .select-selected,
+.setting-item.disabled .select-options {
+    opacity: 0.5;
+    cursor: not-allowed;
+}
+
+.setting-item.disabled .slider {
+    cursor: not-allowed;
+}
+
+.setting-item.disabled input[type="range"] {
+    cursor: not-allowed;
+    opacity: 0.5;
+}
+
+.setting-item.disabled .toggle-switch,
+.setting-item.disabled .switch {
+    pointer-events: none;
+    opacity: 0.5;
+}
+
+.camera-unavailable-hint {
+    font-size: 11px;
+    color: var(--color-error, #e74c3c);
+    margin-top: 4px;
+    padding: 4px var(--spacing-xs, 8px);
+    background: rgba(231, 76, 60, 0.1);
+    border-radius: var(--rounded-xs, 4px);
+}

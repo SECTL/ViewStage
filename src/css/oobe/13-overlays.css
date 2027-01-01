@@ -1,0 +1,81 @@
+/* ViewStage · OOBE — 保存遮罩 / 完成步骤 / 文件输入 / 禁用态 / 滚动条 */
+
+/* ===== Saving Overlay ===== */
+.saving-overlay {
+  position: fixed;
+  inset: 0;
+  background: rgba(0,0,0,0.4);
+  backdrop-filter: blur(6px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 9999;
+  opacity: 0;
+  transition: opacity 0.3s ease;
+  pointer-events: none;
+}
+
+.saving-overlay.active {
+  opacity: 1;
+  pointer-events: all;
+}
+
+.spinner {
+  width: 36px;
+  height: 36px;
+  border: 3px solid var(--color-border);
+  border-top-color: var(--color-primary);
+  border-radius: 50%;
+  animation: spin 0.7s linear infinite;
+}
+
+@keyframes spin {
+  to { transform: rotate(360deg); }
+}
+
+/* ===== Complete Step ===== */
+.checkmark {
+  width: 64px;
+  height: 64px;
+  border-radius: 50%;
+  background: var(--color-primary-light);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin-bottom: 4px;
+}
+
+.checkmark::after {
+  content: '';
+  width: 20px;
+  height: 10px;
+  border: 3px solid var(--color-primary);
+  border-top: none;
+  border-right: none;
+  transform: rotate(-45deg) translate(-1px, -1px);
+}
+
+/* ===== File Input (hidden) ===== */
+.file-input-hidden {
+  display: none;
+}
+
+/* ===== Disabled ===== */
+.disabled {
+  opacity: 0.4;
+  pointer-events: none;
+}
+
+/* ===== Scrollbar ===== */
+::-webkit-scrollbar {
+  width: 4px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--color-border);
+  border-radius: 2px;
+}

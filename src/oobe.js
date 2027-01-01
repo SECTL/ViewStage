@@ -3,7 +3,7 @@
  * 纯原生 JS，滑动向导
  */
 import { checkForUpdate, startDownload, onProgress, offProgress } from './modules/update/update.js';
-import ThemeManager, { ACCENT_PRESETS } from './themes/theme.js';
+import ThemeManager, { ACCENT_PRESETS } from './modules/theme.js';
 
 const invoke = window.__TAURI__?.core?.invoke;
 const _t = (key) => window.i18n?.format_translate(key) ?? key;
@@ -507,8 +507,8 @@ function setupLanguage() {
 
 /**
  * 外观步：深浅色卡组 + 强调色色块，点击立即预览。
- * OOBE 与主窗口共用同一份 themes/theme.css，data-mode / data-accent 一改就变，
- * 不必等「重启后生效」。
+ * OOBE 与主窗口共用同一套主题令牌（css/tokens.css，两窗口均引入），
+ * data-mode / data-accent 一改就变，不必等「重启后生效」。
  */
 function setupAppearance() {
   const panel = document.querySelector('[data-step="1"]');

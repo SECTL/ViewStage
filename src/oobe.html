@@ -25,9 +25,26 @@
     })();
   </script>
   <title data-i18n="oobe.welcome">欢迎使用 ViewStage</title>
-  <link rel="stylesheet" href="oobe.css">
-  <!-- 与主窗口同一份主题样式表：外观步骤的深浅色/强调色预览必须与主窗口一致。 -->
-  <link rel="stylesheet" href="themes/theme.css">
+  <!-- 样式按模块拆分在 css/ 下，按加载顺序引入：令牌 → OOBE 各步骤 → 共享主题覆盖 -->
+  <link rel="stylesheet" href="css/tokens.css">
+  <link rel="stylesheet" href="css/oobe/01-base.css">
+  <link rel="stylesheet" href="css/oobe/02-progress.css">
+  <link rel="stylesheet" href="css/oobe/03-steps.css">
+  <link rel="stylesheet" href="css/oobe/04-cards.css">
+  <link rel="stylesheet" href="css/oobe/05-language.css">
+  <link rel="stylesheet" href="css/oobe/06-appearance.css">
+  <link rel="stylesheet" href="css/oobe/07-update.css">
+  <link rel="stylesheet" href="css/oobe/08-camera.css">
+  <link rel="stylesheet" href="css/oobe/09-select.css">
+  <link rel="stylesheet" href="css/oobe/10-toggle.css">
+  <link rel="stylesheet" href="css/oobe/11-settings.css">
+  <link rel="stylesheet" href="css/oobe/12-navigation.css">
+  <link rel="stylesheet" href="css/oobe/13-overlays.css">
+  <link rel="stylesheet" href="css/shared/01-buttons.css">
+  <link rel="stylesheet" href="css/shared/02-sidebar.css">
+  <link rel="stylesheet" href="css/shared/03-pen.css">
+  <link rel="stylesheet" href="css/shared/04-controls.css">
+  <link rel="stylesheet" href="css/shared/05-menus-overlays.css">
   <script src="modules/i18n.js"></script>
   <script src="modules/renderMarkdown.js"></script>
   <script>document.addEventListener('contextmenu', e => e.preventDefault());</script>

@@ -1,0 +1,19 @@
+/* ViewStage · 设置窗口 — 分区容器 */
+
+/* ===== 分区容器 ===== */
+.setting-section {
+    margin-bottom: 30px;
+    background: var(--color-surface-soft, rgba(255, 255, 255, 0.03));
+    border-radius: var(--rounded-lg, 12px);
+    padding: 20px;
+    border: 1px solid var(--color-hairline-soft, rgba(255, 255, 255, 0.05));
+}
+
+.section-title {
+    font-size: 14px;
+    font-weight: 600;
+    color: var(--color-ink, #ffffff);
+    margin-bottom: var(--spacing-md, 16px);
+    padding-bottom: var(--spacing-xs, 8px);
+    border-bottom: 1px solid var(--color-hairline, rgba(255, 255, 255, 0.1));
+}

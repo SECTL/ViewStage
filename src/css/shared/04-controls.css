@@ -1,0 +1,295 @@
+/* ViewStage · 共享主题覆盖 — 设置行 / 滑块 / 按钮组 / 选项组 */
+
+html:not([data-window="settings"]) .settings-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+html:not([data-window="settings"]) .settings-slider-row {
+    gap: 12px;
+    padding: 10px 0;
+    border-top: 1px solid var(--color-hairline-soft);
+    margin-top: 4px;
+}
+
+html:not([data-window="settings"]) .settings-slider-row:last-child {
+    padding-bottom: 0;
+}
+
+html:not([data-window="settings"]) .settings-slider-row .slider-wrapper {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex: 1;
+    position: relative;
+}
+
+html:not([data-window="settings"]) .settings-slider-row .slider-labels {
+    position: absolute;
+    top: -16px;
+    left: 0;
+    right: 0;
+    display: flex;
+    justify-content: space-between;
+    pointer-events: none;
+}
+
+html:not([data-window="settings"]) .settings-slider-row .slider-label {
+    font-size: 10px;
+    color: var(--color-muted);
+    opacity: 0.7;
+}
+
+html:not([data-window="settings"]) .settings-slider-row .slider-icons {
+    display: flex;
+    align-items: center;
+    opacity: 0.5;
+}
+
+html:not([data-window="settings"]) .settings-slider-row .slider-icon {
+    width: 16px;
+    height: 16px;
+    color: var(--color-body);
+}
+
+html:not([data-window="settings"]) .settings-slider-row .slider-icon-min {
+    opacity: 0.6;
+}
+
+html:not([data-window="settings"]) .settings-slider-row .slider-icon-max {
+    opacity: 1;
+}
+
+html:not([data-window="settings"]) .settings-slider-val {
+    font-size: 11px;
+    font-weight: 700;
+    color: var(--color-ink);
+    width: 36px;
+    text-align: center;
+    font-variant-numeric: tabular-nums;
+    background: rgb(var(--color-brand-accent-rgb) / var(--tint-accent-soft));
+    padding: 2px 6px;
+    border-radius: var(--rounded-sm);
+    line-height: 1;
+}
+
+html:not([data-window="settings"]) .settings-slider-row input[type="range"] {
+    -webkit-appearance: none;
+    appearance: none;
+    flex: 1;
+    width: 100%;
+    height: 10px;
+    background: transparent;
+    border-radius: var(--rounded-pill);
+    outline: none;
+    cursor: pointer;
+    position: relative;
+    transition: background 0.15s ease;
+    margin: 6px 0;
+}
+
+html:not([data-window="settings"]) .settings-slider-row input[type="range"]:focus {
+    background: var(--slider-hover-overlay);
+}
+
+html:not([data-window="settings"]) .settings-slider-row input[type="range"]::-webkit-slider-runnable-track {
+    height: 8px;
+    border-radius: var(--rounded-pill);
+    background: var(--color-surface-strong);
+    position: relative;
+}
+
+html:not([data-window="settings"]) .settings-slider-row input[type="range"]::-webkit-slider-thumb {
+    -webkit-appearance: none;
+    appearance: none;
+    width: 28px;
+    height: 20px;
+    border-radius: 10px;
+    background: var(--slider-thumb-bg);
+    border: 2px solid var(--color-brand-accent);
+    box-shadow: var(--shadow-slider-thumb);
+    cursor: pointer;
+    margin-top: -6px;
+    transition: transform 0.15s ease, box-shadow 0.15s ease;
+}
+
+html:not([data-window="settings"]) .settings-slider-row input[type="range"]::-webkit-slider-thumb:hover {
+    box-shadow: var(--shadow-slider-thumb-hover);
+}
+
+html:not([data-window="settings"]) .settings-slider-row input[type="range"]::-webkit-slider-thumb:active {
+    transform: scale(1.1);
+    box-shadow: var(--shadow-slider-thumb-active);
+}
+
+html:not([data-window="settings"]) .settings-slider-row input[type="range"]::-moz-range-track {
+    height: 8px;
+    border-radius: var(--rounded-pill);
+    background: var(--color-surface-strong);
+}
+
+html:not([data-window="settings"]) .settings-slider-row input[type="range"]::-moz-range-thumb {
+    width: 28px;
+    height: 20px;
+    border-radius: 10px;
+    background: var(--slider-thumb-bg);
+    border: 2px solid var(--color-brand-accent);
+    box-shadow: var(--shadow-slider-thumb);
+    cursor: pointer;
+    transition: transform 0.15s ease, box-shadow 0.15s ease;
+}
+
+html:not([data-window="settings"]) .settings-slider-row input[type="range"]::-moz-range-thumb:hover {
+    box-shadow: var(--shadow-slider-thumb-hover);
+}
+
+html:not([data-window="settings"]) .settings-slider-row input[type="range"]::-moz-range-thumb:active {
+    transform: scale(1.1);
+}
+
+html:not([data-window="settings"]) .settings-row:not(.settings-slider-row) input[type="range"] {
+    -webkit-appearance: auto;
+    appearance: auto;
+}
+
+html:not([data-window="settings"]) .settings-slider-row .settings-label {
+    width: 52px;
+    flex: none;
+}
+
+html:not([data-window="settings"]) .settings-label {
+    color: var(--color-body);
+    font-size: 13px;
+    line-height: 1;
+}
+
+html:not([data-window="settings"]) .settings-btn-group {
+    display: flex;
+    justify-content: center;
+    gap: 8px;
+    flex: 1;
+}
+
+html:not([data-window="settings"]) .settings-btn {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 36px;
+    height: 36px;
+    background: var(--color-surface-soft);
+    border: 1px solid var(--color-hairline);
+    border-radius: var(--rounded-md);
+    color: var(--color-body);
+    font-size: 16px;
+    cursor: pointer;
+    transition: all 0.15s ease;
+}
+
+html:not([data-window="settings"]) .settings-btn:hover {
+    background: var(--color-surface-card);
+    color: var(--color-ink);
+    border-color: var(--color-hairline);
+    box-shadow: var(--shadow-card);
+}
+
+html:not([data-window="settings"]) .settings-btn:active {
+    background: var(--color-surface-strong);
+    transform: scale(0.95);
+}
+
+html:not([data-window="settings"]) .option-group {
+    position: relative;
+    display: inline-grid;
+    grid-template-columns: repeat(2, 1fr);
+    background: var(--color-surface-strong);
+    border-radius: 6px;
+    padding: 3px;
+    flex: 1;
+}
+
+html:not([data-window="settings"]) .option-group::before {
+    content: '';
+    position: absolute;
+    top: 3px;
+    bottom: 3px;
+    left: 3px;
+    width: calc((100% - 6px) / 2);
+    background: var(--option-indicator-bg);
+    border-radius: 4px;
+    transition: transform 0.2s ease;
+    z-index: 0;
+}
+
+html:not([data-window="settings"]) .option-group[data-active="off"]::before {
+    transform: translateX(0);
+}
+
+html:not([data-window="settings"]) .option-group[data-active="on"]::before {
+    transform: translateX(100%);
+}
+
+html:not([data-window="settings"]) .option-btn {
+    position: relative;
+    z-index: 1;
+    padding: 4px 12px;
+    border: none;
+    border-radius: 4px;
+    background: transparent;
+    color: var(--color-body);
+    font-size: 12px;
+    font-weight: 500;
+    cursor: pointer;
+    transition: color 0.2s ease;
+    white-space: nowrap;
+    opacity: 0.6;
+}
+
+html:not([data-window="settings"]) .option-btn:hover {
+    opacity: 0.8;
+}
+
+html:not([data-window="settings"]) .option-btn.active {
+    color: var(--option-label-active);
+    opacity: 1;
+}
+
+html:not([data-window="settings"]) .settings-controls-disabled {
+    opacity: 0.35;
+    pointer-events: none;
+}
+
+html:not([data-window="settings"]) .settings-controls-disabled .settings-label {
+    color: var(--color-body);
+}
+
+html:not([data-window="settings"]) .settings-reset-row {
+    padding: 6px 0 0;
+    border-top: 1px solid var(--color-hairline);
+    margin: 4px 0 0;
+}
+
+html:not([data-window="settings"]) .settings-reset-btn {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    padding: 4px 14px;
+    border: 1px solid var(--color-hairline);
+    border-radius: 6px;
+    background: var(--color-surface-strong);
+    color: var(--control-label-on-container);
+    font-size: 11px;
+    cursor: pointer;
+    transition: background 0.15s, border-color 0.15s;
+}
+
+html:not([data-window="settings"]) .settings-reset-btn:hover {
+    background: var(--color-surface-elevated);
+    border-color: var(--color-hairline);
+}
+
+html:not([data-window="settings"]) .settings-reset-btn:active {
+    transform: scale(0.96);
+}

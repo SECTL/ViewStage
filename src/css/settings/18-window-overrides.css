@@ -1,0 +1,509 @@
+/* ViewStage · 设置窗口 — 设置窗口主题覆盖（html[data-window="settings"] 专属） */
+
+html[data-window="settings"] body {
+    background-color: var(--color-canvas);
+    background-image: none;
+}
+
+html[data-window="settings"] .btn-icon img {
+    filter: var(--icon-filter) !important;
+}
+
+html[data-window="settings"] .sidebar-btn .btn-icon img {
+    filter: var(--icon-filter) !important;
+}
+
+html[data-window="settings"] .topbar {
+    background: var(--color-canvas);
+    border-bottom: 1px solid var(--color-hairline-soft);
+}
+
+html[data-window="settings"] .setting-title {
+    color: var(--color-ink);
+}
+
+html[data-window="settings"] .page-title {
+    color: var(--color-ink);
+    border-bottom-color: var(--color-hairline);
+}
+
+html[data-window="settings"] .section-title {
+    color: var(--color-ink);
+    border-bottom-color: var(--color-hairline);
+}
+
+html[data-window="settings"] .setting-label {
+    color: var(--color-body);
+}
+
+html[data-window="settings"] .setting-hint {
+    color: var(--color-muted);
+}
+
+html[data-window="settings"] .select-selected {
+    background: var(--color-surface-card);
+    border-color: var(--color-hairline);
+    color: var(--color-ink);
+}
+
+html[data-window="settings"] .select-selected:hover {
+    background: var(--color-surface-strong);
+    border-color: var(--color-brand-accent);
+}
+
+html[data-window="settings"] .select-selected::after {
+    border-color: var(--color-muted);
+}
+
+html[data-window="settings"] .toggle-slider {
+    background-color: var(--color-surface-strong);
+}
+
+html[data-window="settings"] .toggle-slider:before {
+    background-color: var(--color-ink);
+}
+
+html[data-window="settings"] .toggle-switch input:checked + .toggle-slider {
+    background-color: var(--color-brand-accent);
+}
+
+html[data-window="settings"] .switch .slider {
+    background-color: var(--color-surface-strong);
+}
+
+html[data-window="settings"] .switch .slider:before {
+    background-color: var(--color-ink);
+}
+
+html[data-window="settings"] .switch input:checked + .slider {
+    background-color: var(--color-brand-accent);
+}
+
+html[data-window="settings"] .switch input:checked + .slider::before {
+    background-color: var(--color-on-primary);
+}
+
+html[data-window="settings"] .slider {
+    background: var(--color-surface-strong);
+}
+
+html[data-window="settings"] .slider::-webkit-slider-thumb {
+    background: var(--color-brand-accent);
+}
+
+html[data-window="settings"] .slider::-moz-range-thumb {
+    background: var(--color-brand-accent);
+}
+
+html[data-window="settings"] .slider-value {
+    color: var(--color-brand-accent);
+}
+
+html[data-window="settings"] .version-label {
+    color: var(--color-muted);
+}
+
+html[data-window="settings"] .version-number {
+    color: var(--color-brand-accent);
+}
+
+html[data-window="settings"] .about-info p {
+    color: var(--color-muted);
+}
+
+html[data-window="settings"] .about-copyright {
+    color: var(--color-muted);
+}
+
+html[data-window="settings"] .model-name {
+    color: var(--color-ink);
+}
+
+html[data-window="settings"] .model-status {
+    background: var(--color-surface-card);
+    color: var(--color-muted);
+}
+
+html[data-window="settings"] .model-description {
+    color: var(--color-muted);
+}
+
+html[data-window="settings"] .model-description code {
+    background: var(--color-surface-card);
+    color: var(--color-brand-accent);
+}
+
+html[data-window="settings"] .progress-bar {
+    background: var(--color-surface-strong);
+}
+
+html[data-window="settings"] .progress-fill {
+    background: var(--color-brand-accent);
+}
+
+html[data-window="settings"] .progress-text {
+    color: var(--color-muted);
+}
+
+html[data-window="settings"] .update-app-info {
+    background: var(--color-surface-card);
+}
+
+html[data-window="settings"] .release-notes-content {
+    background: var(--color-surface-card);
+    color: var(--color-muted);
+}
+
+html[data-window="settings"] .release-notes-content h3 {
+    color: var(--color-ink);
+}
+
+html[data-window="settings"] .release-notes-content h4 {
+    color: var(--color-ink);
+}
+
+html[data-window="settings"] .release-notes-content h5 {
+    color: var(--color-ink);
+}
+
+html[data-window="settings"] .release-notes-content code {
+    background: var(--color-surface-strong);
+    color: var(--color-brand-accent);
+}
+
+html[data-window="settings"] .status-latest {
+    color: var(--color-success);
+}
+
+html[data-window="settings"] .status-available {
+    color: var(--color-brand-accent);
+}
+
+html[data-window="settings"] .status-success {
+    color: var(--color-success);
+}
+
+html[data-window="settings"] .status-error {
+    color: var(--color-error);
+}
+
+html[data-window="settings"] .camera-unavailable-hint {
+    color: var(--color-error);
+    background: rgb(var(--color-error-rgb) / var(--tint-error-bg));
+}
+
+html[data-window="settings"] .settings-dialog-title {
+    color: var(--color-ink);
+}
+
+html[data-window="settings"] .settings-dialog-message {
+    color: var(--color-muted);
+}
+
+html[data-window="settings"] .settings-dialog-btn {
+    background: var(--color-surface-card);
+    border-color: var(--color-hairline);
+    color: var(--color-ink);
+}
+
+html[data-window="settings"] .settings-dialog-btn:hover {
+    background: var(--color-surface-strong);
+}
+
+html[data-window="settings"] .modal-title {
+    color: var(--color-ink);
+}
+
+html[data-window="settings"] .modal-message {
+    color: var(--color-muted);
+}
+
+html[data-window="settings"] .setting-group {
+    background: var(--color-surface-soft);
+}
+
+html[data-window="settings"] .setting-group-header:hover {
+    background: var(--color-surface-card);
+}
+
+html[data-window="settings"] .group-arrow {
+    color: var(--color-muted);
+}
+
+html[data-window="settings"] .checkbox-label {
+    color: var(--color-ink);
+}
+
+html[data-window="settings"] .color-picker-preset:hover {
+    border-color: var(--color-muted);
+}
+
+html[data-window="settings"] .color-picker-btns {
+    gap: 6px;
+}
+
+html[data-window="settings"] .btn-back {
+    background: var(--color-surface-card);
+    border-color: var(--color-hairline);
+    color: var(--color-muted);
+}
+
+html[data-window="settings"] .btn-back:hover {
+    background: var(--color-surface-strong);
+    border-color: var(--color-brand-accent);
+    color: var(--color-ink);
+}
+
+html[data-window="settings"] .btn-action {
+    background: rgb(var(--color-brand-accent-rgb) / var(--tint-accent-bg));
+    border-color: rgb(var(--color-brand-accent-rgb) / var(--tint-accent-border));
+    color: var(--color-brand-accent);
+}
+
+html[data-window="settings"] .btn-action:hover {
+    background: rgb(var(--color-brand-accent-rgb) / var(--tint-accent-bg-hover-soft));
+    border-color: rgb(var(--color-brand-accent-rgb) / var(--tint-accent-border-hover-soft));
+}
+
+html[data-window="settings"] .btn-action.delete {
+    background: rgb(var(--color-error-rgb) / var(--tint-error-bg));
+    border-color: rgb(var(--color-error-rgb) / var(--tint-error-border));
+    color: var(--color-error);
+}
+
+html[data-window="settings"] .btn-action.delete:hover {
+    background: rgb(var(--color-error-rgb) / var(--tint-error-bg-hover-soft));
+    border-color: rgb(var(--color-error-rgb) / var(--tint-error-border-hover-soft));
+}
+
+html[data-window="settings"] .btn-reset {
+    background: rgb(var(--color-error-rgb) / var(--tint-error-bg));
+    border-color: rgb(var(--color-error-rgb) / var(--tint-error-border));
+    color: var(--color-error);
+}
+
+html[data-window="settings"] .btn-reset:hover {
+    background: rgb(var(--color-error-rgb) / var(--tint-error-bg-hover));
+    border-color: rgb(var(--color-error-rgb) / var(--tint-error-border-hover));
+}
+
+html[data-window="settings"] .btn-clear-cache {
+    background: var(--color-surface-card);
+    border-color: var(--color-hairline);
+    color: var(--color-ink);
+}
+
+html[data-window="settings"] .btn-clear-cache:hover {
+    background: rgb(var(--color-error-rgb) / var(--tint-error-bg));
+    border-color: rgb(var(--color-error-rgb) / var(--tint-error-border));
+    color: var(--color-error);
+}
+
+html[data-window="settings"] .link-item {
+    background: var(--color-surface-card);
+    border-color: var(--color-hairline-soft);
+    color: var(--color-body);
+}
+
+html[data-window="settings"] .link-item:hover {
+    background: var(--color-surface-strong);
+    border-color: var(--color-brand-accent);
+    color: var(--color-ink);
+}
+
+html[data-window="settings"] .modal-btn-cancel {
+    background: var(--color-surface-card);
+    border-color: var(--color-hairline);
+    color: var(--color-body);
+}
+
+html[data-window="settings"] .modal-btn-cancel:hover {
+    background: var(--color-surface-strong);
+}
+
+html[data-window="settings"] .modal-btn-confirm {
+    background: rgb(var(--color-error-rgb) / var(--tint-error-confirm-bg));
+    border-color: rgb(var(--color-error-rgb) / var(--tint-error-confirm-border));
+    color: var(--color-error);
+}
+
+html[data-window="settings"] .modal-btn-confirm:hover {
+    background: rgb(var(--color-error-rgb) / var(--tint-error-confirm-bg-hover));
+    border-color: rgb(var(--color-error-rgb) / var(--tint-error-confirm-border-hover));
+}
+
+html[data-window="settings"] .color-picker-btn {
+    background: var(--color-primary);
+    color: var(--color-on-primary);
+}
+
+html[data-window="settings"] .color-picker-btn:hover {
+    background: var(--color-primary-active);
+}
+
+html[data-window="settings"] .color-picker-btn-cancel {
+    background: var(--color-surface-card);
+    color: var(--color-ink);
+}
+
+html[data-window="settings"] .color-picker-btn-cancel:hover {
+    background: var(--color-surface-strong);
+}
+
+html[data-window="settings"] .model-progress .progress-bar {
+    background: var(--color-surface-strong);
+}
+
+html[data-window="settings"] .model-progress .progress-fill {
+    background: linear-gradient(90deg, var(--color-brand-accent), var(--color-brand-accent-light));
+}
+
+html[data-window="settings"] .model-progress .progress-text {
+    color: var(--color-muted);
+}
+
+html[data-window="settings"] .sidebar {
+    background: var(--color-canvas);
+}
+
+html[data-window="settings"] .sidebar-btn:hover {
+    background: var(--color-surface-card);
+}
+
+html[data-window="settings"] .sidebar-btn.active {
+    background: rgb(var(--color-brand-accent-rgb) / var(--tint-accent-bg));
+    border-color: rgb(var(--color-brand-accent-rgb) / var(--tint-accent-border));
+}
+
+html[data-window="settings"] .select-options {
+    background: var(--color-canvas);
+    border-color: var(--color-hairline);
+}
+
+html[data-window="settings"] .select-option:hover {
+    background: var(--color-surface-card);
+}
+
+html[data-window="settings"] .select-option.selected {
+    background: rgb(var(--color-brand-accent-rgb) / var(--tint-accent-bg));
+}
+
+html[data-window="settings"] .modal-dialog {
+    background: var(--color-canvas);
+    border-color: var(--color-hairline);
+}
+
+html[data-window="settings"] .settings-dialog {
+    background: var(--color-canvas);
+    border-color: var(--color-hairline);
+}
+
+html[data-window="settings"] .model-card {
+    background: var(--color-surface-card);
+    border-color: var(--color-hairline-soft);
+}
+
+html[data-window="settings"] .model-card:hover {
+    background: var(--color-surface-strong);
+    border-color: var(--color-hairline);
+}
+
+html[data-window="settings"] .setting-section {
+    background: var(--color-surface-card);
+    border-color: var(--color-hairline-soft);
+}
+
+html[data-window="settings"] .checkbox-item {
+    background: var(--color-surface-card);
+    border-color: var(--color-hairline);
+}
+
+html[data-window="settings"] .checkbox-item:hover {
+    background: var(--color-surface-strong);
+}
+
+html[data-window="settings"] .color-edit-btn {
+    border-color: var(--color-hairline);
+}
+
+html[data-window="settings"] .color-edit-btn:hover {
+    border-color: var(--color-primary);
+}
+
+html[data-window="settings"] .color-picker-popup {
+    background: var(--color-canvas);
+    border-color: var(--color-hairline);
+}
+
+html[data-window="settings"] .color-picker-input {
+    background: var(--color-surface-card);
+    border-color: var(--color-hairline);
+    color: var(--color-ink);
+}
+
+html[data-window="settings"] .color-picker-input:focus {
+    border-color: var(--color-brand-accent);
+}
+
+html[data-window="settings"] .color-picker-preview {
+    border-color: var(--color-hairline);
+}
+
+html[data-window="settings"] .aurora-bg {
+    position: fixed;
+    top: 0;
+    left: 0;
+    width: 100vw;
+    height: 100vh;
+    pointer-events: none;
+    z-index: 0;
+    opacity: 0;
+    transition: opacity 0.5s ease;
+    overflow: hidden;
+}
+
+html[data-window="settings"] .aurora-bg.active {
+    opacity: 1;
+}
+
+html[data-window="settings"] .aurora-blob {
+    position: absolute;
+    border-radius: 50%;
+    filter: blur(100px);
+    opacity: var(--aurora-blob-opacity);
+    will-change: transform;
+    transform: translateZ(0);
+}
+
+@keyframes vs-sidebar-expand {
+    0% {
+        opacity: 0;
+        transform: translateX(20px) scale(0.95);
+    }
+    100% {
+        opacity: 1;
+        transform: translateX(0) scale(1);
+    }
+}
+
+@keyframes vs-sidebar-collapse {
+    0% {
+        opacity: 1;
+        transform: translateX(0) scale(1);
+    }
+    100% {
+        opacity: 0;
+        transform: translateX(20px) scale(0.95);
+    }
+}
+
+@keyframes menuSlideUp {
+    from {
+        opacity: 0;
+        transform: translateY(10px);
+    }
+    to {
+        opacity: 1;
+        transform: translateY(0);
+    }
+}

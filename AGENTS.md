@@ -26,7 +26,7 @@ Frontend lives in `src/` and is served directly (no bundler). No `package.json`.
 
 ## Frontend (`src/`)
 
-- **Entrypoint**: `src/index.html` loads `modules/settings_cache.js`, `i18n.js`, then module scripts `themes/theme.js`, `main.js`, `init.js`.
+- **Entrypoint**: `src/index.html` loads `modules/settings_cache.js`, `i18n.js`, then module scripts `modules/theme.js`, `main.js`, `init.js`.
 - **No bundler** — ES modules loaded directly; use `type="module"` for imports.
 - Init flow: `init.js` DOMContentLoaded → init i18n → initDOM → initCanvas → bindAllEvents → load settings → openCamera → close splashscreen.
 - Architecture: image layer (`<img>`) + annotation layer (`<canvas>`) in a `canvas-wrapper`.
@@ -34,6 +34,7 @@ Frontend lives in `src/` and is served directly (no bundler). No `package.json`.
 - State management: global `state` object + global `dom` cache on `window`.
 - Tauri v2 IPC: `window.__TAURI__.core.invoke(...)`.
 - CSP currently allows `'unsafe-inline'` and `'unsafe-eval'`.
+- **Styles**: split into `src/css/` modules, linked in order by each window HTML — `tokens.css` (shared tokens) → `main/*` / `settings/*` / `oobe/*` (window modules) → `shared/*` (main + oobe shared theme overrides). No CSS bundler; keep `<link>` order stable (cascade depends on it).
 
 ## Windows
 

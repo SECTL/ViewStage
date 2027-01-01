@@ -13,7 +13,7 @@ import { makeDocument, makeElement } from './helpers.js';
 
 describe('程序化创建对照骨架', () => {
     test('分屏提示适配窄窗格，键盘焦点可见', () => {
-        const css = readFileSync(new URL('../../src/styles.css', import.meta.url), 'utf8');
+        const css = readFileSync(new URL('../../src/css/main/06-compare.css', import.meta.url), 'utf8');
         assert.match(css, /\.compare-pane-hint\s*\{[^}]*max-width:\s*calc\(100% - 32px\)[^}]*overflow-wrap:\s*anywhere/);
         assert.match(css, /\.compare-divider:focus-visible\s*\{[^}]*outline:\s*2px solid var\(--color-brand-accent\)/);
         assert.ok(!css.includes('.compare-exit-btn'), '退出按钮样式已移除');

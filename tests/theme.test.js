@@ -11,12 +11,14 @@ import { readFileSync, readdirSync, existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import './helpers/browser-prelude.js'; // 必须在主题模块之前安装 window/document 全局
-import ThemeManager, { THEME_MODES, ACCENT_PRESETS, ICON_ALIASES } from '../src/themes/theme.js';
+import ThemeManager, { THEME_MODES, ACCENT_PRESETS, ICON_ALIASES } from '../src/modules/theme.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
-const themesDir = join(here, '..', 'src', 'themes');
-const iconsDir = join(themesDir, 'icons');
 const srcDir = join(here, '..', 'src');
+const iconsDir = join(srcDir, 'assets', 'icons');
+const CSS_DIR = join(srcDir, 'css');
+const TOKENS_CSS = join(CSS_DIR, 'tokens.css');
+const MAIN_TOOLBAR_CSS = join(CSS_DIR, 'main', '08-toolbar.css');
 
 // ==================== 测试环境辅助 ====================
 
@@ -84,8 +86,13 @@ describe('常量', () => {
         assert.deepEqual(THEME_MODES, ['light', 'dark', 'system']);
     });
 
-    test('ACCENT_PRESETS 8 键，且与 theme.css 的 [data-accent] 一一对应', () => {
-        const css = readFileSync(join(themesDir, 'theme.css'), 'utf8');
+    test('src/themes 目录已彻底移除（样式并入窗口 CSS、模块迁入 modules、图标迁入 assets）', () => {
+        assert.equal(existsSync(join(srcDir, 'themes')), false, 'src/themes 不应再存在');
+    });
+
+    test('ACCENT_PRESETS 8 键，且与 css/tokens.css 的 [data-accent] 一一对应', () => {
+        // 三个窗口共用同一份令牌（src/css/tokens.css），强调色只维护这一处
+        const css = readFileSync(TOKENS_CSS, 'utf8');
         const cssPresets = {};
         for (const m of css.matchAll(/:root\[data-accent="([^"]+)"\]\s*\{([^}]*)\}/g)) {
             const [, key, body] = m;
@@ -102,15 +109,26 @@ describe('常量', () => {
         assert.deepEqual(
             Object.keys(cssPresets).sort(),
             Object.keys(ACCENT_PRESETS).sort(),
-            'CSS 与 JS 的 accent key 集合必须一致',
+            'tokens.css 与 JS 的 accent key 集合必须一致',
         );
         for (const [key, preset] of Object.entries(ACCENT_PRESETS)) {
-            assert.deepEqual(cssPresets[key], preset, `${key} 的三件套必须与 CSS 一致`);
+            assert.deepEqual(cssPresets[key], preset, `tokens.css 中 ${key} 的三件套必须与 JS 一致`);
+        }
+    });
+
+    test('旧顶层 CSS 已拆分为 src/css/ 模块且原文件不再保留', () => {
+        for (const legacy of ['styles.css', 'settings.css', 'oobe.css', 'blackboard.css']) {
+            assert.equal(existsSync(join(srcDir, legacy)), false, `src/${legacy} 应已移除`);
+        }
+        assert.equal(existsSync(CSS_DIR), true, 'src/css 模块目录存在');
+        const dirs = readdirSync(CSS_DIR, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name);
+        for (const sub of ['main', 'settings', 'oobe', 'shared']) {
+            assert.ok(dirs.includes(sub), `src/css/${sub} 存在`);
         }
     });
 
     test('主界面工具栏表面和状态使用主题令牌', () => {
-        const css = readFileSync(join(themesDir, 'theme.css'), 'utf8');
+        const css = readFileSync(MAIN_TOOLBAR_CSS, 'utf8');
         assert.match(css, /html\[data-window="main"\] \.toolbar-left[\s\S]*?background:\s*var\(--color-surface-elevated\)/);
         assert.match(css, /html\[data-window="main"\] \.toolbar-btn\.active\s*\{[^}]*--color-brand-accent-rgb/);
         assert.match(css, /html\[data-window="main"\] \.toolbar-btn\.primary-btn\s*\{[^}]*--color-brand-accent-rgb/);
@@ -296,15 +314,15 @@ describe('工具栏文字', () => {
 
 describe('图标', () => {
     test('别名解析与未登记名透传', () => {
-        assert.equal(ThemeManager.theme_fetch_icon_path('undo'), 'themes/icons/reply.svg');
-        assert.equal(ThemeManager.theme_fetch_icon_path('settings'), 'themes/icons/gear.svg');
-        assert.equal(ThemeManager.theme_fetch_icon_path('unknown-icon'), 'themes/icons/unknown-icon.svg');
+        assert.equal(ThemeManager.theme_fetch_icon_path('undo'), 'assets/icons/reply.svg');
+        assert.equal(ThemeManager.theme_fetch_icon_path('settings'), 'assets/icons/gear.svg');
+        assert.equal(ThemeManager.theme_fetch_icon_path('unknown-icon'), 'assets/icons/unknown-icon.svg');
     });
 
     test('theme_fetch_icon 生成 img 标签（默认 16×16）', () => {
         assert.equal(
             ThemeManager.theme_fetch_icon('pen'),
-            '<img src="themes/icons/pen.svg" width="16" height="16" alt="" style="">',
+            '<img src="assets/icons/pen.svg" width="16" height="16" alt="" style="">',
         );
         const custom = ThemeManager.theme_fetch_icon('pen', { width: 24, height: 24, alt: '笔', style: 'margin:2px' });
         assert.ok(custom.includes('width="24"'));
@@ -326,14 +344,14 @@ describe('图标', () => {
             set src(value) { writes++; this._src = value; },
         });
         const imgs = [
-            makeImg('undo', 'themes/icons/reply.svg'), // 已是最新：不写
+            makeImg('undo', 'assets/icons/reply.svg'), // 已是最新：不写
             makeImg('pen', ''),                          // 需要写
         ];
         globalThis.document.querySelectorAll = sel => (sel === '[data-icon]' ? imgs : []);
 
         ThemeManager.theme_load_icons();
         assert.equal(writes, 1);
-        assert.equal(imgs[1].src, 'themes/icons/pen.svg');
+        assert.equal(imgs[1].src, 'assets/icons/pen.svg');
 
         ThemeManager.theme_load_icons();
         assert.equal(writes, 1, '第二次全部相同，不应再写');
@@ -584,7 +602,7 @@ describe('旧 API 兼容 shim（Phase 9 删除）', () => {
 // ==================== 模块加载引导（防闪烁） ====================
 
 describe('模块加载引导（防闪烁）', () => {
-    const importFresh = () => import(`../src/themes/theme.js?bootstrap=${++importSeq}`);
+    const importFresh = () => import(`../src/modules/theme.js?bootstrap=${++importSeq}`);
 
     function withStorage(entries) {
         const store = new Map(Object.entries(entries));

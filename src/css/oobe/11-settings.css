@@ -1,0 +1,77 @@
+/* ViewStage · OOBE — 分隔线 / 设置行（选项组） */
+
+/* ===== Divider ===== */
+.divider {
+  width: 100%;
+  max-width: 520px;
+  height: 1px;
+  background: var(--color-border);
+  opacity: 0.5;
+}
+
+/* ===== Setting Row (Option Group) ===== */
+.setting-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  width: 100%;
+  max-width: 520px;
+  padding: 12px 20px;
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  transition: border-color 0.15s ease;
+}
+
+.setting-row:hover {
+  border-color: var(--color-border-hover);
+}
+
+.setting-row-label {
+  font-size: 14px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+#app .option-group {
+  display: inline-flex;
+  gap: 4px;
+  background: var(--color-primary-light);
+  border-radius: var(--radius-sm);
+  padding: 3px;
+  flex: none;
+  position: static;
+  grid-template-columns: none;
+}
+
+#app .option-group::before {
+  display: none;
+}
+
+#app .option-btn {
+  padding: 6px 14px;
+  font-size: 12px;
+  border: none;
+  border-radius: calc(var(--radius-sm) - 2px);
+  background: transparent;
+  color: var(--color-text-secondary);
+  cursor: pointer;
+  transition: all 0.15s ease;
+  position: static;
+  opacity: 1;
+  font-weight: 500;
+  white-space: nowrap;
+  z-index: auto;
+  line-height: 1;
+}
+
+#app .option-btn.active {
+  background: var(--color-primary);
+  color: var(--color-on-primary);
+  box-shadow: 0 1px 3px rgba(0,0,0,0.12);
+}
+
+#app .option-btn:hover:not(.active) {
+  color: var(--color-text);
+}

@@ -51,7 +51,7 @@ if (!pagePath) {
 const port = Number(args.port || process.env.CDP_PORT || DEFAULT_DEBUG_PORT + 1);
 const stepTimeoutMs = Number(args.timeout);
 
-// 前端按「项目根」组织相对路径（themes/、modules/…），所以把 src/ 本身作为站点根
+// 前端按「项目根」组织相对路径（assets/、modules/…），所以把 src/ 本身作为站点根
 const root = path.join(repo_root(), 'src');
 const server = await start_static_server({ root });
 let edge = null;

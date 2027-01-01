@@ -1,0 +1,147 @@
+/* ViewStage · OOBE — 检查更新 */
+
+/* ===== Check Update ===== */
+.update-banner {
+  width: 100%;
+  max-width: 520px;
+  padding: 12px 16px;
+  border-radius: var(--radius-md);
+  font-size: 14px;
+  font-weight: 500;
+  text-align: center;
+  line-height: 1.5;
+}
+
+.release-notes {
+  width: 100%;
+  max-width: 520px;
+  padding: 12px 16px;
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--color-text-secondary);
+  max-height: 180px;
+  overflow-y: auto;
+}
+
+.release-notes h3,
+.release-notes h4 {
+  color: var(--color-ink);
+  margin: 16px 0 8px;
+  font-weight: 600;
+}
+
+.release-notes h3 { font-size: 14px; }
+.release-notes h4 { font-size: 13px; }
+
+.release-notes h3:first-child,
+.release-notes h4:first-child {
+  margin-top: 0;
+}
+
+.release-notes ul,
+.release-notes ol {
+  padding-left: 20px;
+  margin: 6px 0;
+}
+
+.release-notes li {
+  margin-bottom: 4px;
+}
+
+.release-notes p {
+  margin: 8px 0;
+}
+
+.release-notes p:first-child {
+  margin-top: 0;
+}
+
+.release-notes code {
+  font-family: 'Courier New', monospace;
+  font-size: 12px;
+  padding: 2px 6px;
+  background: var(--color-surface-card);
+  border-radius: 4px;
+  color: var(--color-ink);
+}
+
+.update-banner.banner-available {
+  background: color-mix(in srgb, var(--color-primary) 10%, var(--color-surface));
+  color: var(--color-primary);
+  border: 1px solid color-mix(in srgb, var(--color-primary) 20%, var(--color-border));
+}
+
+.update-banner.banner-latest {
+  background: color-mix(in srgb, var(--color-primary) 8%, var(--color-surface));
+  color: var(--color-primary);
+  border: 1px solid color-mix(in srgb, var(--color-primary) 16%, var(--color-border));
+}
+
+.update-banner.banner-error {
+  background: color-mix(in srgb, var(--color-error, #ef4444) 8%, var(--color-surface));
+  color: var(--color-error, #ef4444);
+  border: 1px solid color-mix(in srgb, var(--color-error, #ef4444) 20%, var(--color-border));
+}
+
+.update-actions {
+  display: flex;
+  justify-content: center;
+  gap: 12px;
+  width: 100%;
+  max-width: 520px;
+}
+
+.update-progress {
+  width: 100%;
+  max-width: 520px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+}
+
+.update-progress .progress-bar {
+  width: 100%;
+  height: 6px;
+  background: var(--color-border);
+  border-radius: 3px;
+  overflow: hidden;
+}
+
+.update-progress .progress-fill {
+  height: 100%;
+  background: var(--color-primary);
+  border-radius: 3px;
+  transition: width 0.2s ease;
+}
+
+.progress-label {
+  font-size: 13px;
+  color: var(--color-text-secondary);
+  font-weight: 500;
+}
+
+#updateStatus {
+  width: 100%;
+  max-width: 520px;
+  min-height: 40px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+}
+
+#updateStatus .spinner {
+  width: 24px;
+  height: 24px;
+}
+
+.update-text {
+  font-size: 13px;
+  color: var(--color-text-secondary);
+  text-align: center;
+}

@@ -1,0 +1,46 @@
+/* ViewStage · OOBE — 外观步骤 — 强调色色块 */
+
+/* ===== Appearance Step：强调色色块 ===== */
+.oobe-accent-row {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  margin-top: 18px;
+}
+
+.oobe-accent-label {
+  font-size: 13px;
+  color: var(--color-text-secondary);
+}
+
+.oobe-accent-swatches {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.oobe-accent-swatch {
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 2px solid var(--color-border);
+  border-radius: 50%;
+  background: var(--swatch);
+  cursor: pointer;
+  transition: transform 0.15s ease, box-shadow 0.15s ease;
+}
+
+.oobe-accent-swatch:hover {
+  transform: scale(1.12);
+}
+
+/* 选中态用外圈：色块本身与边框色接近，只换边框在浅色下看不出来 */
+.oobe-accent-swatch.selected {
+  box-shadow: 0 0 0 2px var(--color-surface), 0 0 0 4px var(--swatch);
+}
+
+.oobe-accent-swatch:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 2px;
+}

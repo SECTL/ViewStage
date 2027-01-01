@@ -1,0 +1,108 @@
+/* ViewStage · OOBE — 摄像头加载 / 安装视图 / 摄像头 */
+
+/* ===== Camera Loading ===== */
+.camera-loading {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 16px;
+  padding: 80px 0;
+}
+
+.camera-loading-text {
+  font-size: 14px;
+  color: var(--color-text-secondary);
+  font-weight: 500;
+}
+
+/* ===== Installing View ===== */
+.installing-view {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 16px;
+  padding: 80px 0;
+}
+
+.installing-text {
+  font-size: 14px;
+  color: var(--color-text-secondary);
+  font-weight: 500;
+}
+
+/* ===== Camera ===== */
+.camera-section {
+  display: grid;
+  grid-template-columns: 1fr 220px;
+  gap: 20px;
+  width: 100%;
+  max-width: 660px;
+  text-align: left;
+}
+
+.camera-viewport {
+  position: relative;
+  aspect-ratio: 16 / 9;
+  background: var(--color-border);
+  border-radius: var(--radius-md);
+  overflow: hidden;
+  width: 100%;
+  min-height: 160px;
+}
+
+.camera-viewport video {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: none;
+}
+
+.camera-viewport video.active {
+  display: block;
+}
+
+.camera-placeholder {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  color: var(--color-text-muted);
+  font-size: 13px;
+}
+
+.camera-placeholder.hidden {
+  display: none;
+}
+
+.camera-placeholder .icon {
+  font-size: 32px;
+  opacity: 0.5;
+}
+
+.camera-selects {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding-top: 4px;
+}
+
+.camera-selects .select-row {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.camera-selects .select-row label {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--color-text-secondary);
+}
+
+.camera-selects .custom-select {
+  width: 100%;
+}

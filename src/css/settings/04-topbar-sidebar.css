@@ -1,0 +1,214 @@
+/* ViewStage · 设置窗口 — 顶栏与侧栏 */
+
+/* ===== 顶栏与侧栏 ===== */
+.topbar {
+    width: 100vw;
+    height: 7vh;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0 var(--spacing-xs, 8px);
+    -webkit-app-region: drag;
+    position: relative;
+    z-index: 100;
+}
+
+/* macOS 风格红绿灯窗口控制 */
+.traffic-lights {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding-left: 2px;
+    -webkit-app-region: no-drag;
+}
+
+.traffic-light {
+    width: 12px;
+    height: 12px;
+    border: none;
+    border-radius: 50%;
+    padding: 0;
+    margin: 0;
+    cursor: pointer;
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    /* 豁免全局 button 灰度滤镜，保留红黄绿原色 */
+    filter: none;
+    transition: filter 0.15s ease;
+    -webkit-app-region: no-drag;
+}
+
+/* 默认隐藏内部符号，鼠标移入整组时显示（macOS 行为） */
+.traffic-light::before {
+    content: "";
+    font-size: 9px;
+    line-height: 1;
+    font-weight: 700;
+    color: rgba(0, 0, 0, 0.55);
+    opacity: 0;
+    transition: opacity 0.12s ease;
+}
+
+.traffic-lights:hover .traffic-light::before {
+    opacity: 1;
+}
+
+.traffic-close {
+    background-color: #ff5f57;
+}
+.traffic-close::before {
+    content: "\00D7"; /* × */
+}
+
+.traffic-min {
+    background-color: #febc2e;
+}
+.traffic-min::before {
+    content: "\2212"; /* − */
+}
+
+.traffic-light:hover {
+    filter: brightness(0.92);
+}
+
+.setting-title {
+    font-size: 14px;
+    font-weight: 600;
+    color: var(--color-ink, #ffffff);
+}
+
+.topbar-placeholder {
+    width: 34px;
+}
+
+.main-container {
+    width: 100vw;
+    height: 95vh;
+    display: flex;
+    touch-action: pan-y;
+    overflow: hidden;
+}
+
+.sidebar {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: flex-start;
+    gap: 6px;
+    padding: 10px;
+    background: var(--color-surface-card, rgba(255, 255, 255, 0.08));
+    border-radius: var(--rounded-lg, 12px);
+    border: 1px solid var(--color-hairline, rgba(255, 255, 255, 0.15));
+    box-shadow: var(--shadow-md, 0 4px 12px rgba(0, 0, 0, 0.2));
+    flex: none;
+    transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+    width: 160px;
+    height: 91vh;
+    max-height: 91vh;
+    overflow-y: auto;
+    position: absolute;
+    left: 1vh;
+    top: 8vh;
+    z-index: 100;
+    opacity: 0;
+    animation: sidebarExpand 0.3s cubic-bezier(0.4, 0, 0.2, 1) forwards;
+}
+
+@keyframes sidebarExpand {
+    from {
+        opacity: 0;
+        transform: scale(0.95);
+    }
+    to {
+        opacity: 1;
+        transform: scale(1);
+    }
+}
+
+.content {
+    position: absolute;
+    left: 175px;
+    top: 8vh;
+    right: 0;
+    bottom: 0;
+    overflow-y: auto;
+    height: 92vh;
+}
+
+.sidebar-btn {
+    display: flex;
+    align-items: center;
+    width: 100%;
+    padding: 8px 10px;
+    border: 1px solid transparent;
+    background: var(--color-surface-soft, rgba(255, 255, 255, 0.05));
+    color: var(--color-ink, #ffffff);
+    font-size: 12px;
+    font-weight: 500;
+    cursor: pointer;
+    border-radius: var(--rounded-md, 8px);
+    gap: 6px;
+    transition: all 0.15s ease;
+    text-align: left;
+}
+
+.sidebar-btn:hover {
+    background: var(--color-surface-card, rgba(255, 255, 255, 0.08));
+    border-color: var(--color-hairline, rgba(255, 255, 255, 0.1));
+}
+
+.sidebar-btn.active {
+    background: rgb(var(--color-brand-accent-rgb) / var(--tint-accent-bg));
+    border-color: rgb(var(--color-brand-accent-rgb) / var(--tint-accent-border));
+    color: var(--color-brand-accent, #3b82f6);
+}
+
+.btn-icon {
+    font-size: 16px;
+    width: 20px;
+    text-align: center;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+}
+
+.btn-icon img {
+    width: 16px;
+    height: 16px;
+    filter: var(--icon-filter, invert(1));
+}
+
+.btn-text {
+    flex: 1;
+    text-align: left;
+}
+
+.btn-clear-cache {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    padding: var(--spacing-xs, 8px) var(--spacing-sm, 12px);
+    height: var(--btn-height-sm, 32px);
+    background: var(--color-surface-card, rgba(255, 255, 255, 0.08));
+    border: 1px solid var(--color-hairline, rgba(255, 255, 255, 0.15));
+    border-radius: var(--rounded-md, 8px);
+    color: var(--color-ink, #fff);
+    font-size: 13px;
+    font-weight: 500;
+    cursor: pointer;
+    transition: all 0.15s ease;
+}
+
+.btn-clear-cache:hover {
+    background: rgb(var(--color-error-rgb) / var(--tint-error-bg));
+    border-color: rgb(var(--color-error-rgb) / var(--tint-error-border));
+    color: var(--color-error, #ef4444);
+}
+
+.btn-clear-cache:active {
+    background: rgb(var(--color-error-rgb) / var(--tint-error-bg-hover));
+    transform: scale(0.98);
+}

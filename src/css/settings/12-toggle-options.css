@@ -1,0 +1,423 @@
+/* ViewStage · 设置窗口 — 开关 / 选项组 */
+
+/* ===== 开关/选项组 ===== */
+.toggle-switch {
+    position: relative;
+    display: inline-block;
+    width: 44px;
+    height: 24px;
+}
+
+.option-group {
+    position: relative;
+    display: inline-grid;
+    grid-template-columns: repeat(3, 1fr);
+    background: var(--color-surface-strong, rgba(255, 255, 255, 0.1));
+    border-radius: 6px;
+    padding: 3px;
+}
+
+.option-group::before {
+    content: '';
+    position: absolute;
+    top: 3px;
+    bottom: 3px;
+    left: 3px;
+    width: calc((100% - 6px) / 3);
+    background: var(--color-ink, #ffffff);
+    border-radius: 4px;
+    transition: transform 0.2s ease;
+    z-index: 0;
+}
+
+.option-group[data-active="low"]::before {
+    transform: translateX(0);
+}
+
+.option-group[data-active="adaptive"]::before {
+    transform: translateX(100%);
+}
+
+.option-group[data-active="high"]::before {
+    transform: translateX(200%);
+}
+
+.option-group#penEffectModeGroup[data-active="off"]::before {
+    transform: translateX(0);
+}
+
+.option-group#penEffectModeGroup[data-active="limited"]::before {
+    transform: translateX(100%);
+}
+
+.option-group#penEffectModeGroup[data-active="full"]::before {
+    transform: translateX(200%);
+}
+
+#docReaderZoomGroup {
+    grid-template-columns: repeat(2, 1fr);
+}
+
+#docReaderZoomGroup::before {
+    width: calc((100% - 6px) / 2);
+}
+
+#docReaderZoomGroup[data-active="fitWidth"]::before {
+    transform: translateX(0);
+}
+
+#docReaderZoomGroup[data-active="fitPage"]::before {
+    transform: translateX(100%);
+}
+
+#mirrorGroup[data-active=""]::before,
+#mirrorGroup[data-active="none"]::before {
+    transform: translateX(0);
+}
+
+#mirrorGroup[data-active="https://gh-proxy.com/"]::before {
+    transform: translateX(100%);
+}
+
+#mirrorGroup[data-active="https://ghproxy.sectl.cn/"]::before {
+    transform: translateX(200%);
+}
+
+.option-btn {
+    position: relative;
+    z-index: 1;
+    padding: 4px 12px;
+    border: none;
+    border-radius: 4px;
+    background: transparent;
+    color: var(--color-ink, #ffffff);
+    font-size: 12px;
+    font-weight: 500;
+    cursor: pointer;
+    transition: color 0.2s ease;
+    white-space: nowrap;
+    opacity: 0.6;
+}
+
+.option-btn:hover {
+    opacity: 0.8;
+}
+
+.option-btn.active {
+    color: var(--color-canvas, #2d2d2d);
+    opacity: 1;
+}
+
+.toggle-switch input {
+    opacity: 0;
+    width: 0;
+    height: 0;
+}
+
+.toggle-slider {
+    position: absolute;
+    cursor: pointer;
+    top: 0;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    background-color: var(--color-surface-strong, rgba(255, 255, 255, 0.2));
+    transition: 0.15s ease;
+    border-radius: var(--rounded-pill, 24px);
+}
+
+.toggle-slider:before {
+    position: absolute;
+    content: "";
+    height: 18px;
+    width: 18px;
+    left: 3px;
+    bottom: 3px;
+    background-color: var(--color-ink, white);
+    transition: 0.15s ease;
+    border-radius: 50%;
+    box-shadow: var(--shadow-sm, 0 1px 2px rgba(0, 0, 0, 0.1));
+}
+
+.toggle-switch input:checked + .toggle-slider {
+    background-color: var(--color-brand-accent, #4a9eff);
+}
+
+.toggle-switch input:checked + .toggle-slider:before {
+    transform: translateX(20px);
+}
+
+/* 下载进度 */
+.update-download-progress {
+    width: 100%;
+    animation: update_banner_fade_in 0.2s ease-out;
+}
+
+.progress-bar {
+    height: 4px;
+    background: var(--color-surface-strong);
+    border-radius: 9999px;
+    overflow: hidden;
+    margin-bottom: var(--spacing-xs, 8px);
+    box-shadow:
+        0px 0px 0px 1px rgba(255, 255, 255, 0.04);
+}
+
+.progress-fill {
+    height: 100%;
+    background: linear-gradient(90deg, var(--color-brand-accent), var(--color-success));
+    border-radius: 9999px;
+    transition: width 0.25s cubic-bezier(0.4, 0, 0.2, 1);
+    position: relative;
+    overflow: hidden;
+}
+
+/* 进度条流光动画 */
+.progress-fill::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(
+        90deg,
+        transparent 0%,
+        rgba(255, 255, 255, 0.15) 50%,
+        transparent 100%
+    );
+    animation: progress_shimmer 1.5s ease-in-out infinite;
+}
+
+@keyframes progress_shimmer {
+    0%   { transform: translateX(-100%); }
+    100% { transform: translateX(100%); }
+}
+
+.progress-text {
+    font-size: 12px;
+    color: var(--color-muted-soft);
+    text-align: center;
+    font-weight: 500;
+    font-variant-numeric: tabular-nums;
+}
+
+.progress-info {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 12px;
+}
+
+.btn-cancel-download {
+    font-size: 11px;
+    padding: 2px 10px;
+    height: 22px;
+    background: transparent;
+    border: none;
+    border-radius: 9999px;
+    color: var(--color-muted);
+    cursor: pointer;
+    font-weight: 500;
+    box-shadow: 0px 0px 0px 1px var(--color-hairline);
+    transition: all 0.15s ease;
+}
+
+.btn-cancel-download:hover {
+    color: var(--color-error, #ef4444);
+    box-shadow: 0px 0px 0px 1px color-mix(in srgb, var(--color-error, #ef4444) 40%, transparent);
+}
+
+/* 操作按钮区 */
+.update-actions {
+    display: flex;
+    gap: var(--spacing-sm, 12px);
+    width: 100%;
+}
+
+/* 主按钮（检查更新） — Vercel 风格暗色 CTA */
+.btn-update {
+    flex: 1;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: var(--spacing-xs, 8px);
+    padding: var(--spacing-xs, 8px) var(--spacing-lg, 24px);
+    height: var(--btn-height, 40px);
+    background: var(--color-ink);
+    border: none;
+    border-radius: 6px;
+    color: var(--color-canvas);
+    font-size: 14px;
+    font-weight: 500;
+    cursor: pointer;
+    transition: opacity 0.15s ease, transform 0.15s ease, box-shadow 0.15s ease;
+    white-space: nowrap;
+    letter-spacing: normal;
+}
+
+.btn-update:hover:not(:disabled) {
+    opacity: 0.85;
+    transform: translateY(-1px);
+    box-shadow:
+        0px 0px 0px 1px var(--color-hairline),
+        0px 4px 12px rgba(0, 0, 0, 0.3);
+}
+
+.btn-update:active:not(:disabled) {
+    opacity: 0.7;
+    transform: translateY(0);
+    box-shadow: none;
+}
+
+.btn-update:disabled {
+    opacity: 0.3;
+    cursor: not-allowed;
+    pointer-events: none;
+}
+
+.btn-update:focus-visible {
+    outline: 2px solid hsla(212, 100%, 48%, 1);
+    outline-offset: 2px;
+}
+
+/* 次要按钮（下载更新） — Vercel ghost 风格，shadow-as-border */
+.btn-update-download {
+    flex: 1;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: var(--spacing-xs, 8px);
+    padding: var(--spacing-xs, 8px) var(--spacing-lg, 24px);
+    height: var(--btn-height, 40px);
+    background: transparent;
+    border: none;
+    border-radius: 6px;
+    color: var(--color-ink);
+    font-size: 14px;
+    font-weight: 500;
+    cursor: pointer;
+    transition: background 0.15s ease, box-shadow 0.15s ease, transform 0.15s ease;
+    white-space: nowrap;
+    box-shadow:
+        0px 0px 0px 1px var(--color-hairline, rgba(255, 255, 255, 0.1));
+}
+
+.btn-update-download:hover:not(:disabled) {
+    background: var(--color-surface-strong);
+    box-shadow:
+        0px 0px 0px 1px var(--color-hairline, rgba(255, 255, 255, 0.15)),
+        0px 2px 4px rgba(0, 0, 0, 0.2);
+    transform: translateY(-1px);
+}
+
+.btn-update-download:active:not(:disabled) {
+    background: var(--color-surface-elevated);
+    transform: translateY(0);
+}
+
+.btn-update-download:disabled {
+    opacity: 0.3;
+    cursor: not-allowed;
+    pointer-events: none;
+}
+
+.btn-update-download:focus-visible {
+    outline: 2px solid hsla(212, 100%, 48%, 1);
+    outline-offset: 2px;
+}
+
+/* 强调按钮（立即安装） — Vercel 风格 success CTA */
+.btn-update-install {
+    flex: 1;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: var(--spacing-xs, 8px);
+    padding: var(--spacing-xs, 8px) var(--spacing-lg, 24px);
+    height: var(--btn-height, 40px);
+    background: var(--color-success);
+    border: none;
+    border-radius: 6px;
+    color: #fff;
+    font-size: 14px;
+    font-weight: 500;
+    cursor: pointer;
+    transition: opacity 0.15s ease, transform 0.15s ease, box-shadow 0.15s ease;
+    white-space: nowrap;
+}
+
+.btn-update-install:hover:not(:disabled) {
+    opacity: 0.85;
+    transform: translateY(-1px);
+    box-shadow:
+        0px 0px 0px 1px rgba(255, 255, 255, 0.1),
+        0px 4px 12px rgba(0, 0, 0, 0.3);
+}
+
+.btn-update-install:active:not(:disabled) {
+    opacity: 0.7;
+    transform: translateY(0);
+    box-shadow: none;
+}
+
+.btn-update-install:disabled {
+    opacity: 0.3;
+    cursor: not-allowed;
+    pointer-events: none;
+}
+
+.btn-update-install:focus-visible {
+    outline: 2px solid hsla(212, 100%, 48%, 1);
+    outline-offset: 2px;
+}
+
+/* 状态信息 */
+.update-status {
+    font-size: 13px;
+    color: var(--color-muted);
+    text-align: center;
+    min-height: 20px;
+    font-weight: 500;
+}
+
+.status-latest {
+    color: var(--color-success);
+}
+
+.status-available {
+    color: var(--color-brand-accent);
+}
+
+.status-success {
+    color: var(--color-success);
+}
+
+.status-error {
+    color: var(--color-error);
+}
+
+/* 返回按钮 */
+.btn-back {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 36px;
+    height: 36px;
+    padding: 0;
+    background: var(--color-canvas, #1a1a1a);
+    border: 1px solid var(--color-hairline, rgba(255, 255, 255, 0.1));
+    border-radius: var(--rounded-pill, 50%);
+    color: var(--color-muted, rgba(255, 255, 255, 0.6));
+    font-size: 18px;
+    cursor: pointer;
+    transition: all 0.15s ease;
+    line-height: 1;
+}
+
+.btn-back:hover {
+    background: var(--color-surface-card, #2a2a2a);
+    border-color: var(--color-hairline, rgba(255, 255, 255, 0.15));
+    color: var(--color-ink, #ffffff);
+}
+
+.btn-back:active {
+    background: var(--color-surface-strong, #3a3a3a);
+}

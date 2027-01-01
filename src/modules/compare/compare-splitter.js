@@ -7,7 +7,7 @@
  *   2) create_split_controller：把純函數綁到分隔線的 pointer / dblclick /
  *      keyboard 事件上（事件面經注入，測試用可編程替身驅動）；
  *   3) DOM（index.html 的 .compare-divider + .compare-divider-grip）與樣式
- *      （styles.css）由 index.html / styles.css 負責，本模塊不碰真實文檔。
+ *      （css/main/06-compare.css）由 index.html / 樣式模塊負責，本模塊不碰真實文檔。
  */
 
 /** 左窗格最小占比 */

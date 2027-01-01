@@ -1,0 +1,183 @@
+/* ViewStage · 设置窗口 — 按钮 */
+
+/* ===== 按钮 ===== */
+.btn-base {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    border: 1px solid transparent;
+    border-radius: var(--rounded-md, 8px);
+    font-family: var(--font-body, 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif);
+    font-size: 14px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: all 0.15s ease;
+    text-decoration: none;
+    white-space: nowrap;
+    line-height: 1;
+}
+
+.btn-base:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+    pointer-events: none;
+}
+
+.btn-sm {
+    padding: var(--spacing-xs, 8px) var(--spacing-sm, 12px);
+    height: var(--btn-height-sm, 32px);
+    font-size: 13px;
+    font-weight: 500;
+}
+
+.btn-md {
+    padding: var(--spacing-sm, 12px) 20px;
+    height: var(--btn-height, 40px);
+}
+
+.btn-lg {
+    padding: var(--spacing-sm, 12px) var(--spacing-lg, 24px);
+    height: var(--btn-height-lg, 48px);
+    font-size: 16px;
+}
+
+.btn-primary {
+    background: var(--color-primary, #ffffff);
+    color: var(--color-on-primary, #111111);
+    border-color: var(--color-primary, #ffffff);
+}
+
+.btn-primary:hover {
+    background: var(--color-primary-active, #e5e5e5);
+    border-color: var(--color-primary-active, #e5e5e5);
+}
+
+.btn-primary:active {
+    background: #d4d4d4;
+    border-color: #d4d4d4;
+}
+
+.btn-secondary {
+    background: var(--color-canvas, #1a1a1a);
+    color: var(--color-ink, #ffffff);
+    border-color: var(--color-hairline, rgba(255, 255, 255, 0.1));
+}
+
+.btn-secondary:hover {
+    background: var(--color-surface-card, #2a2a2a);
+    border-color: var(--color-hairline, rgba(255, 255, 255, 0.15));
+}
+
+.btn-secondary:active {
+    background: var(--color-surface-strong, #3a3a3a);
+}
+
+.btn-action {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    padding: var(--spacing-xs, 8px) var(--spacing-md, 16px);
+    height: var(--btn-height-sm, 32px);
+    background: rgb(var(--color-brand-accent-rgb) / var(--tint-accent-bg));
+    color: var(--color-brand-accent, #3b82f6);
+    border: 1px solid rgb(var(--color-brand-accent-rgb) / var(--tint-accent-border));
+    border-radius: var(--rounded-md, 8px);
+    font-size: 13px;
+    font-weight: 500;
+    cursor: pointer;
+    transition: all 0.15s ease;
+    text-decoration: none;
+    white-space: nowrap;
+}
+
+.btn-action:hover {
+    background: rgb(var(--color-brand-accent-rgb) / var(--tint-accent-bg-hover));
+    border-color: rgb(var(--color-brand-accent-rgb) / var(--tint-accent-border-hover));
+}
+
+.btn-action:active {
+    background: rgb(var(--color-brand-accent-rgb) / var(--tint-accent-bg-hover-soft));
+}
+
+.btn-action:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+    pointer-events: none;
+}
+
+.btn-action.delete {
+    background: rgb(var(--color-error-rgb) / var(--tint-error-bg));
+    border-color: rgb(var(--color-error-rgb) / var(--tint-error-border));
+    color: var(--color-error, #ef4444);
+}
+
+.btn-action.delete:hover {
+    background: rgb(var(--color-error-rgb) / var(--tint-error-bg-hover));
+    border-color: rgb(var(--color-error-rgb) / var(--tint-error-border-hover));
+}
+
+.btn-action.delete:active {
+    background: rgb(var(--color-error-rgb) / var(--tint-error-bg-hover-soft));
+}
+
+.btn-danger {
+    background: var(--color-error, #ef4444);
+    color: var(--color-on-primary, #ffffff);
+    border-color: var(--color-error, #ef4444);
+}
+
+.btn-danger:hover {
+    background: #dc2626;
+    border-color: #dc2626;
+}
+
+.btn-danger:active {
+    background: #b91c1c;
+    border-color: #b91c1c;
+}
+
+.btn-ghost {
+    background: transparent;
+    color: var(--color-muted, rgba(255, 255, 255, 0.6));
+    border-color: transparent;
+}
+
+.btn-ghost:hover {
+    background: var(--color-surface-card, #2a2a2a);
+    color: var(--color-ink, #ffffff);
+}
+
+.btn-ghost:active {
+    background: var(--color-surface-strong, #3a3a3a);
+}
+
+.btn-icon-only {
+    width: 36px;
+    height: 36px;
+    padding: 0;
+    border-radius: var(--rounded-pill, 50%);
+    background: var(--color-canvas, #1a1a1a);
+    border: 1px solid var(--color-hairline, rgba(255, 255, 255, 0.1));
+    color: var(--color-ink, #ffffff);
+}
+
+.btn-icon-only:hover {
+    background: var(--color-surface-card, #2a2a2a);
+    border-color: var(--color-hairline, rgba(255, 255, 255, 0.15));
+}
+
+.btn-icon-only.btn-sm {
+    width: 32px;
+    height: 32px;
+}
+
+.btn-icon-only.btn-lg {
+    width: 44px;
+    height: 44px;
+}
+
+.btn-full {
+    width: 100%;
+}

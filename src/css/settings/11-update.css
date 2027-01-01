@@ -1,0 +1,380 @@
+/* ViewStage · 设置窗口 — 更新页面 */
+
+/* ===== 更新页面 (OOBE 风格) ===== */
+#pageUpdate.active {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: var(--spacing-md, 16px);
+    padding: var(--spacing-lg, 24px);
+    min-height: 100%;
+    box-sizing: border-box;
+}
+
+#pageUpdate .update-app-info {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 8px;
+    background: none;
+    padding: 0;
+    border-radius: 0;
+    box-shadow: none;
+}
+
+#pageUpdate .update-app-info .update-logo {
+    width: 52px;
+    height: 52px;
+    border-radius: 12px;
+    object-fit: contain;
+}
+
+#pageUpdate .update-app-info .update-app-name {
+    font-size: 16px;
+    font-weight: 600;
+    color: var(--color-ink);
+    letter-spacing: -0.3px;
+}
+
+#pageUpdate .update-banner {
+    width: 100%;
+    max-width: 520px;
+}
+
+#pageUpdate .release-notes {
+    width: 100%;
+    max-width: 520px;
+    padding: 12px 16px;
+    background: var(--color-surface-card);
+    border-radius: 8px;
+    font-size: 13px;
+    line-height: 1.6;
+    color: var(--color-muted);
+    max-height: 180px;
+    overflow-y: auto;
+    box-shadow:
+        0px 0px 0px 1px var(--color-hairline, rgba(255, 255, 255, 0.1)),
+        0px 2px 4px rgba(0, 0, 0, 0.2);
+}
+
+#pageUpdate .release-notes h3,
+#pageUpdate .release-notes h4 {
+    color: var(--color-ink);
+    margin: 16px 0 8px;
+    font-weight: 600;
+}
+
+#pageUpdate .release-notes h3 { font-size: 14px; }
+#pageUpdate .release-notes h4 { font-size: 13px; }
+
+#pageUpdate .release-notes h3:first-child,
+#pageUpdate .release-notes h4:first-child {
+    margin-top: 0;
+}
+
+#pageUpdate .release-notes ul,
+#pageUpdate .release-notes ol {
+    padding-left: 20px;
+    margin: 6px 0;
+}
+
+#pageUpdate .release-notes li {
+    margin-bottom: 4px;
+}
+
+#pageUpdate .release-notes p {
+    margin: 8px 0;
+}
+
+#pageUpdate .release-notes p:first-child {
+    margin-top: 0;
+}
+
+#pageUpdate .release-notes code {
+    font-family: 'Courier New', monospace;
+    font-size: 12px;
+    padding: 2px 6px;
+    background: var(--color-surface-strong);
+    border-radius: 4px;
+    color: var(--color-brand-accent);
+}
+
+#pageUpdate .update-actions {
+    display: flex;
+    justify-content: center;
+    gap: 12px;
+    width: 100%;
+    max-width: 520px;
+}
+
+#pageUpdate .update-download-progress {
+    width: 100%;
+    max-width: 520px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 8px;
+}
+
+#pageUpdate .update-download-progress .progress-bar {
+    width: 100%;
+    height: 6px;
+}
+
+#pageUpdate .update-download-progress .progress-fill {
+    height: 100%;
+    border-radius: 3px;
+}
+
+#pageUpdate .update-download-progress .progress-fill::after {
+    display: none;
+}
+
+#pageUpdate .update-download-progress .progress-label {
+    font-size: 13px;
+    color: var(--color-muted-soft);
+    font-weight: 500;
+    font-variant-numeric: tabular-nums;
+}
+
+#updateStatus {
+    width: 100%;
+    max-width: 520px;
+    min-height: 40px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 12px;
+}
+
+#updateStatus .spinner {
+    width: 24px;
+    height: 24px;
+    border: 3px solid var(--color-surface-strong);
+    border-top-color: var(--color-brand-accent);
+    border-radius: 50%;
+    animation: settings_spin 0.6s linear infinite;
+}
+
+@keyframes settings_spin {
+    to { transform: rotate(360deg); }
+}
+
+.update-text {
+    font-size: 13px;
+    color: var(--color-muted-soft);
+    text-align: center;
+}
+
+#pageUpdate .btn-update-download {
+    flex: 1;
+}
+
+#pageUpdate .btn-ghost {
+    flex: 1;
+}
+
+/* Shadow-as-border: 所有卡片统一使用 box-shadow 代替 CSS border */
+@keyframes update_banner_fade_in {
+    from { opacity: 0; transform: translateY(-6px); }
+    to   { opacity: 1; transform: translateY(0); }
+}
+
+/* 应用信息区 */
+.update-app-info {
+    display: flex;
+    align-items: center;
+    gap: var(--spacing-md, 16px);
+    padding: var(--spacing-lg, 24px);
+    background: var(--color-surface-card);
+    border-radius: 8px;
+    box-shadow:
+        0px 0px 0px 1px var(--color-hairline, rgba(255, 255, 255, 0.1)),
+        0px 2px 4px rgba(0, 0, 0, 0.2);
+}
+
+.update-logo {
+    width: 52px;
+    height: 52px;
+    border-radius: 8px;
+    object-fit: contain;
+    box-shadow:
+        0px 0px 0px 1px var(--color-hairline, rgba(255, 255, 255, 0.08));
+}
+
+.update-app-meta {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+.update-app-name {
+    font-size: 18px;
+    font-weight: 600;
+    color: var(--color-ink);
+    line-height: 1.3;
+    letter-spacing: -0.3px;
+}
+
+.update-app-version {
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--color-muted);
+    font-family: var(--font-body, 'Courier New', monospace);
+    background: color-mix(in srgb, var(--color-brand-accent) 10%, var(--color-surface-card));
+    padding: 2px 10px;
+    border-radius: 9999px;
+    display: inline-block;
+    width: fit-content;
+    letter-spacing: 0.3px;
+}
+
+.update-app-status {
+    font-size: 11px;
+    font-weight: 500;
+    display: inline-block;
+    width: fit-content;
+    padding: 0 10px;
+    border-radius: 9999px;
+    line-height: 20px;
+}
+
+.update-app-status.status-latest {
+    background: color-mix(in srgb, var(--color-success) 10%, var(--color-surface-card));
+    color: var(--color-success);
+    box-shadow: 0px 0px 0px 1px color-mix(in srgb, var(--color-success) 20%, transparent);
+}
+
+/* 更新横幅 — 无 CSS border，使用 tinted 背景 */
+.update-banner {
+    padding: var(--spacing-sm, 12px) var(--spacing-md, 16px);
+    border-radius: 6px;
+    font-size: 14px;
+    font-weight: 500;
+    text-align: center;
+    line-height: 1.5;
+    animation: update_banner_fade_in 0.25s ease-out;
+    box-shadow:
+        0px 0px 0px 1px rgba(255, 255, 255, 0.06);
+}
+
+.update-banner.banner-available {
+    background: color-mix(in srgb, var(--color-brand-accent) 10%, var(--color-surface-card));
+    color: var(--color-brand-accent);
+}
+
+.update-banner.banner-latest {
+    background: color-mix(in srgb, var(--color-success) 8%, var(--color-surface-card));
+    color: var(--color-success);
+}
+
+.update-banner.banner-error {
+    background: color-mix(in srgb, var(--color-error) 8%, var(--color-surface-card));
+    color: var(--color-error);
+}
+
+.update-banner.banner-success {
+    background: color-mix(in srgb, var(--color-success) 8%, var(--color-surface-card));
+    color: var(--color-success);
+}
+
+/* 更新日志 */
+.update-release-notes {
+    width: 100%;
+    display: flex;
+    flex-direction: column;
+    gap: var(--spacing-xs, 8px);
+}
+
+.release-notes-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+}
+
+.release-notes-title {
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--color-ink);
+    letter-spacing: 0.3px;
+    text-transform: uppercase;
+}
+
+.release-notes-content {
+    background: var(--color-surface-card);
+    border-radius: 8px;
+    box-shadow:
+        0px 0px 0px 1px var(--color-hairline, rgba(255, 255, 255, 0.1)),
+        0px 2px 4px rgba(0, 0, 0, 0.2);
+    padding: var(--spacing-md, 16px);
+    max-height: 260px;
+    overflow-y: auto;
+    font-size: 13px;
+    color: var(--color-muted);
+    line-height: 1.7;
+    white-space: pre-wrap;
+}
+
+.release-notes-placeholder {
+    color: var(--color-muted-soft);
+    font-style: italic;
+}
+
+.release-notes-content h3,
+.release-notes-content h4,
+.release-notes-content h5 {
+    color: var(--color-ink);
+    margin: var(--spacing-sm, 12px) 0 var(--spacing-xs, 8px) 0;
+}
+
+.release-notes-content h3 { font-size: 14px; }
+.release-notes-content h4 { font-size: 13px; }
+.release-notes-content h5 { font-size: 12px; }
+
+.release-notes-content ul,
+.release-notes-content ol {
+    padding-left: 20px;
+    margin: var(--spacing-xs, 8px) 0;
+}
+
+.release-notes-content li {
+    margin-bottom: 4px;
+}
+
+.release-notes-content p {
+    margin: var(--spacing-xs, 8px) 0;
+}
+
+.release-notes-content code {
+    background: var(--color-surface-strong);
+    padding: 2px 6px;
+    border-radius: 3px;
+    font-family: 'Courier New', monospace;
+    font-size: 12px;
+    color: var(--color-brand-accent);
+}
+
+/* 选项区 */
+.update-options {
+    width: 100%;
+}
+
+.option-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: var(--spacing-sm, 12px) var(--spacing-md, 16px);
+    background: var(--color-surface-card);
+    border-radius: 8px;
+    box-shadow:
+        0px 0px 0px 1px var(--color-hairline, rgba(255, 255, 255, 0.1)),
+        0px 2px 4px rgba(0, 0, 0, 0.2);
+}
+
+.option-label {
+    font-size: 13px;
+    color: var(--color-muted);
+    font-weight: 500;
+}

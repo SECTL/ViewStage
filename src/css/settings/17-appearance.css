@@ -1,0 +1,117 @@
+/* ViewStage · 设置窗口 — 外观（显示模式 / 强调色） */
+
+/* ===== 外观（显示模式 / 强调色） ===== */
+#themeModeGroup[data-active="light"]::before {
+    transform: translateX(0);
+}
+
+#themeModeGroup[data-active="dark"]::before {
+    transform: translateX(100%);
+}
+
+#themeModeGroup[data-active="system"]::before {
+    transform: translateX(200%);
+}
+
+.accent-picker {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 8px;
+    flex: 1;
+}
+
+.accent-swatch {
+    width: 22px;
+    height: 22px;
+    padding: 0;
+    border: 2px solid transparent;
+    border-radius: 50%;
+    cursor: pointer;
+    background: var(--swatch-color, var(--color-surface-strong));
+    transition: transform 0.15s ease, box-shadow 0.15s ease, border-color 0.15s ease;
+    /* 豁免全局按钮灰度滤镜：色块必须显示真实颜色 */
+    filter: none;
+}
+
+.accent-swatch[data-accent="blue"] { --swatch-color: #3b82f6; }
+.accent-swatch[data-accent="green"] { --swatch-color: #10b981; }
+.accent-swatch[data-accent="orange"] { --swatch-color: #f59e0b; }
+.accent-swatch[data-accent="red"] { --swatch-color: #ef4444; }
+.accent-swatch[data-accent="violet"] { --swatch-color: #8b5cf6; }
+.accent-swatch[data-accent="cyan"] { --swatch-color: #06b6d4; }
+.accent-swatch[data-accent="pink"] { --swatch-color: #ec4899; }
+.accent-swatch[data-accent="slate"] { --swatch-color: #64748b; }
+
+.accent-swatch:hover {
+    transform: scale(1.12);
+}
+
+.accent-swatch.active {
+    border-color: var(--color-ink, #ffffff);
+    box-shadow: 0 0 0 2px rgb(var(--color-brand-accent-rgb) / var(--tint-accent-ring));
+}
+
+.accent-swatch-custom {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    background: conic-gradient(#ef4444, #f59e0b, #10b981, #06b6d4, #3b82f6, #8b5cf6, #ec4899, #ef4444);
+}
+
+.accent-swatch-custom-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--color-canvas, #ffffff);
+    box-shadow: 0 0 0 1px var(--color-hairline, rgba(0, 0, 0, 0.2));
+}
+
+.accent-custom-item[hidden] {
+    display: none;
+}
+
+.accent-custom-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+}
+
+.accent-color-input {
+    width: 40px;
+    height: 32px;
+    padding: 2px;
+    border: 1px solid var(--color-hairline);
+    border-radius: var(--rounded-md, 8px);
+    background: var(--color-surface-card);
+    cursor: pointer;
+}
+
+.accent-color-input::-webkit-color-swatch-wrapper {
+    padding: 0;
+}
+
+.accent-color-input::-webkit-color-swatch {
+    border: none;
+    border-radius: 4px;
+}
+
+.accent-hex-input {
+    width: 96px;
+    height: 32px;
+    padding: 0 10px;
+    border: 1px solid var(--color-hairline);
+    border-radius: var(--rounded-md, 8px);
+    background: var(--color-surface-card);
+    color: var(--color-ink);
+    font-size: 12px;
+    font-family: 'Courier New', monospace;
+    text-transform: lowercase;
+    outline: none;
+    transition: border-color 0.15s ease;
+}
+
+.accent-hex-input:focus {
+    border-color: var(--color-brand-accent);
+}

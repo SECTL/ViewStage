@@ -1,0 +1,158 @@
+/* ViewStage · 设置窗口 — 自定义选择器 */
+
+/* ===== 自定义选择器 ===== */
+.custom-select {
+    position: relative;
+    min-width: 120px;
+}
+
+.select-selected {
+    padding: var(--spacing-xs, 8px) var(--spacing-sm, 12px);
+    background: var(--color-surface-card, rgba(255, 255, 255, 0.08));
+    border: 1px solid var(--color-hairline, rgba(255, 255, 255, 0.15));
+    border-radius: var(--rounded-md, 6px);
+    color: var(--color-ink, #fff);
+    font-size: 12px;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    transition: all 0.15s ease;
+}
+
+.select-selected::after {
+    content: '';
+    border: solid var(--color-muted, rgba(255, 255, 255, 0.6));
+    border-width: 0 2px 2px 0;
+    padding: 3px;
+    transform: rotate(45deg);
+    transition: transform 0.2s ease;
+}
+
+.custom-select.open .select-selected::after {
+    transform: rotate(-135deg);
+}
+
+.select-selected:hover {
+    background: var(--color-surface-strong, rgba(255, 255, 255, 0.12));
+    border-color: var(--color-muted, rgba(255, 255, 255, 0.25));
+}
+
+.select-options {
+    position: absolute;
+    background: var(--color-surface-elevated, rgba(30, 30, 30, 0.95));
+    border: 1px solid var(--color-hairline, rgba(255, 255, 255, 0.15));
+    border-radius: var(--rounded-md, 6px);
+    overflow: hidden;
+    opacity: 0;
+    visibility: hidden;
+    transform: translateY(-8px);
+    transition: opacity 0.2s ease, visibility 0.2s ease, transform 0.2s ease;
+    z-index: 1000;
+}
+
+/* .custom-select.open .select-options 仅在未 portal 时生效 */
+.custom-select.open > .select-options {
+    opacity: 1;
+    visibility: visible;
+    transform: translateY(0);
+}
+
+.custom-select.up > .select-options {
+    top: auto;
+    bottom: calc(100% + 4px);
+    transform: translateY(4px);
+}
+
+.select-options.up {
+    transform: translateY(4px);
+}
+
+.select-option {
+    padding: 10px var(--spacing-sm, 12px);
+    font-size: 12px;
+    color: var(--color-body, #ccc);
+    cursor: pointer;
+    transition: all 0.15s ease;
+}
+
+.select-option:hover {
+    background: var(--color-surface-strong, rgba(255, 255, 255, 0.1));
+    color: var(--color-ink, #fff);
+}
+
+.select-option.selected {
+    background: rgb(var(--color-brand-accent-rgb) / var(--tint-accent-bg-hover-soft));
+    color: var(--color-brand-accent, #4a9eff);
+}
+
+.dev-number-input {
+    width: 80px;
+    padding: var(--spacing-xs, 8px) var(--spacing-sm, 12px);
+    background: var(--color-surface-card, rgba(255, 255, 255, 0.08));
+    border: 1px solid var(--color-hairline, rgba(255, 255, 255, 0.15));
+    border-radius: var(--rounded-md, 6px);
+    color: var(--color-ink, #fff);
+    font-size: 12px;
+    text-align: center;
+    outline: none;
+    transition: border-color 0.15s ease;
+}
+.dev-number-input:focus {
+    border-color: var(--color-brand-accent, #4a9eff);
+}
+.dev-number-input::-webkit-inner-spin-button,
+.dev-number-input::-webkit-outer-spin-button {
+    -webkit-appearance: none;
+    margin: 0;
+}
+.dev-number-input[type="number"] {
+    -moz-appearance: textfield;
+}
+
+.mini-select {
+    min-width: 70px;
+}
+
+.mini-select .select-selected {
+    font-size: 11px;
+    padding: 6px 10px;
+}
+
+.range-group {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+}
+
+.range-sep {
+    color: var(--color-muted, rgba(255, 255, 255, 0.4));
+    font-size: 13px;
+}
+
+.btn-reset {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    padding: var(--spacing-xs, 8px) var(--spacing-md, 16px);
+    height: var(--btn-height-sm, 32px);
+    width: 100%;
+    background: rgb(var(--color-error-rgb) / var(--tint-error-bg));
+    border: 1px solid rgb(var(--color-error-rgb) / var(--tint-error-border));
+    border-radius: var(--rounded-md, 8px);
+    color: var(--color-error, #ef4444);
+    font-size: 13px;
+    font-weight: 500;
+    cursor: pointer;
+    transition: all 0.15s ease;
+}
+
+.btn-reset:hover {
+    background: rgb(var(--color-error-rgb) / var(--tint-error-bg-hover));
+    border-color: rgb(var(--color-error-rgb) / var(--tint-error-border-hover));
+}
+
+.btn-reset:active {
+    background: rgb(var(--color-error-rgb) / var(--tint-error-bg-hover-soft));
+}

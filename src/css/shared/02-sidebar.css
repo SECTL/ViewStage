@@ -1,0 +1,255 @@
+/* ViewStage · 共享主题覆盖 — 侧栏（图片列表 / 操作按钮 / 文件夹 / 分页） */
+
+html:not([data-window="settings"]) .sidebar-header {
+    font-size: 14px;
+    font-weight: 600;
+    color: var(--color-ink);
+    padding: var(--spacing-xs) 0;
+    border-bottom: 1px solid var(--color-hairline);
+    margin-bottom: var(--spacing-xs);
+    display: flex;
+    align-items: flex-start;
+    letter-spacing: -0.01em;
+}
+
+html:not([data-window="settings"]) .sidebar-header-text {
+    flex: 1;
+    padding-left: 4px;
+}
+
+html:not([data-window="settings"]) .sidebar-header.has-back .sidebar-header-text {
+    padding-left: 0;
+}
+
+html:not([data-window="settings"]) .sidebar-content {
+    flex: 1;
+    /* 侧栏是 align-items:center 的列布局，本容器此前按内容收缩（约 160px），
+       图片卡片只能跟着图片固有宽度走；stretch 让它撑满侧栏可用宽度，
+       缩略图随容器等比变宽（侧栏外框宽高与缩略图规则均不变）。 */
+    align-self: stretch;
+    overflow-y: auto;
+    overflow-x: hidden;
+    display: flex;
+    flex-direction: column;
+    gap: var(--spacing-xs);
+    padding-right: 4px;
+}
+
+html:not([data-window="settings"]) .sidebar-empty {
+    color: var(--color-muted);
+    font-size: 13px;
+    text-align: center;
+    padding: 20px 0;
+}
+
+html:not([data-window="settings"]) .sidebar-image-item {
+    position: relative;
+    border-radius: var(--rounded-md);
+    overflow: hidden;
+    cursor: pointer;
+    border: 2px solid transparent;
+    transition: all 0.15s ease;
+    flex-shrink: 0;
+    width: 100%;
+    /* 卡片容器按 4:3 定高（此前高度由 16:9 缩略图撑开，约 145px）；
+       缩略图铺满容器、按 contain 居中显示，改比例只需改这里。 */
+    aspect-ratio: 4 / 3;
+    align-self: center;
+}
+
+html:not([data-window="settings"]) .sidebar-image-item:hover {
+    border-color: var(--color-brand-accent);
+}
+
+html:not([data-window="settings"]) .sidebar-image-item.active {
+    border-color: var(--color-brand-accent);
+    box-shadow: 0 0 0 2px rgb(var(--color-brand-accent-rgb) / var(--tint-accent-ring));
+}
+
+html:not([data-window="settings"]) .sidebar-thumbnail {
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+    display: block;
+    background: var(--color-surface-card);
+}
+
+html:not([data-window="settings"]) .sidebar-image-item {
+    touch-action: pan-y;
+    -webkit-user-select: none;
+    user-select: none;
+}
+
+html:not([data-window="settings"]) .sidebar-image-item-dragging {
+    opacity: 0.4;
+}
+
+html:not([data-window="settings"]) .sidebar-thumbnail {
+    -webkit-user-drag: none;
+}
+
+html:not([data-window="settings"]) .sidebar-image-actions {
+    position: absolute;
+    top: 4px;
+    right: 4px;
+    display: flex;
+    gap: 4px;
+    opacity: 0;
+    transition: opacity 0.15s ease;
+}
+
+html:not([data-window="settings"]) .sidebar-image-item:hover .sidebar-image-actions {
+    opacity: 1;
+}
+
+html:not([data-window="settings"]) .sidebar-btn-delete {
+    width: 24px;
+    height: 24px;
+    border-radius: var(--rounded-xs);
+    border: none;
+    cursor: pointer;
+    font-size: 12px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: var(--color-error);
+    color: var(--color-on-primary);
+}
+
+html:not([data-window="settings"]) .sidebar-btn-delete:hover {
+    opacity: 0.9;
+}
+
+html:not([data-window="settings"]) .sidebar-import-btn {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    padding: 10px;
+    margin-top: var(--spacing-xs);
+    background: var(--color-surface-card);
+    border: 1px solid var(--color-hairline);
+    border-radius: var(--rounded-md);
+    color: var(--color-ink);
+    font-size: 13px;
+    font-weight: 500;
+    cursor: pointer;
+    transition: all 0.15s ease;
+}
+
+html:not([data-window="settings"]) .sidebar-import-btn img {
+    filter: var(--icon-filter) !important;
+}
+
+html:not([data-window="settings"]) .sidebar-import-btn:hover {
+    background: var(--color-surface-strong);
+    border-color: var(--color-brand-accent);
+}
+
+html:not([data-window="settings"]) .sidebar-action-btn {
+    display: flex;
+    align-items: center;
+    gap: var(--spacing-xs);
+    width: 100%;
+    padding: var(--spacing-sm);
+    background: var(--color-surface-card);
+    border: 1px solid var(--color-hairline-soft);
+    border-radius: var(--rounded-md);
+    color: var(--color-ink);
+    font-size: 13px;
+    cursor: pointer;
+    transition: all 0.15s ease;
+}
+
+html:not([data-window="settings"]) .sidebar-action-btn:hover {
+    background: var(--color-surface-strong);
+    border-color: var(--color-brand-accent);
+}
+
+html:not([data-window="settings"]) .sidebar-folder-item {
+    display: flex;
+    align-items: center;
+    gap: var(--spacing-xs);
+    padding: var(--spacing-sm);
+    background: var(--color-surface-card);
+    border: 1px solid transparent;
+    border-radius: var(--rounded-md);
+    cursor: pointer;
+    transition: all 0.15s ease;
+    flex-shrink: 0;
+    width: 100%;
+    box-sizing: border-box;
+}
+
+html:not([data-window="settings"]) .sidebar-folder-item img {
+    flex-shrink: 0;
+    width: 16px;
+    height: 16px;
+    filter: var(--icon-filter) !important;
+}
+
+html:not([data-window="settings"]) .sidebar-folder-item:hover {
+    background: var(--color-surface-strong);
+    border-color: var(--color-brand-accent);
+}
+
+html:not([data-window="settings"]) .folder-name {
+    flex: 1;
+    color: var(--color-ink);
+    font-size: 13px;
+    word-wrap: break-word;
+    word-break: break-all;
+    white-space: normal;
+}
+
+html:not([data-window="settings"]) .folder-count {
+    color: var(--color-muted);
+    font-size: 12px;
+    flex-shrink: 0;
+    white-space: nowrap;
+}
+
+html:not([data-window="settings"]) .folder-back-btn {
+    background: none;
+    border: none;
+    color: var(--color-ink);
+    font-size: 16px;
+    cursor: pointer;
+    padding: 0 var(--spacing-xs) 0 0;
+}
+
+html:not([data-window="settings"]) .sidebar-page-label {
+    position: absolute;
+    bottom: 4px;
+    left: 50%;
+    transform: translateX(-50%);
+    background: var(--color-primary);
+    color: var(--color-on-primary);
+    font-size: 11px;
+    font-weight: 500;
+    padding: 2px 6px;
+    border-radius: var(--rounded-xs);
+    white-space: nowrap;
+}
+
+@keyframes vs-sidebar-expand {
+    0% {
+        opacity: 0;
+        transform: translateX(20px) scale(0.95);
+    }
+    100% {
+        opacity: 1;
+        transform: translateX(0) scale(1);
+    }
+}
+
+@keyframes vs-sidebar-collapse {
+    0% {
+        opacity: 1;
+        transform: translateX(0) scale(1);
+    }
+    100% {
+        opacity: 0;
+        transform: translateX(20px) scale(0.95);
+    }
+}

@@ -1,0 +1,10 @@
+/* ViewStage · OOBE — 卡片网格 */
+
+/* ===== Card Grid ===== */
+.card-grid {
+  display: flex;
+  gap: 12px;
+  flex-wrap: wrap;
+  justify-content: center;
+  max-width: 580px;
+}

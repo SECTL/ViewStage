@@ -1,0 +1,167 @@
+/* ViewStage · 主窗口 — 加载遮罩与错误弹窗 */
+
+/* ===== 加载遮罩 ===== */
+.loading-overlay {
+    position: fixed;
+    top: 0;
+    left: 0;
+    width: 100%;
+    height: 100%;
+    background: rgba(0, 0, 0, 0.75);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    z-index: 9999;
+    animation: fadeIn 0.3s ease;
+}
+
+@keyframes fadeIn {
+    from { opacity: 0; }
+    to { opacity: 1; }
+}
+
+.loading-content {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 20px;
+    padding: 30px 50px;
+    background: rgba(60, 60, 60, 0.9);
+    border-radius: var(--rounded-xl);
+    border: 1px solid var(--color-hairline);
+    box-shadow: var(--shadow-lg);
+}
+
+.loading-spinner {
+    width: 50px;
+    height: 50px;
+    border: 4px solid var(--color-hairline);
+    border-top-color: var(--color-brand-accent);
+    border-radius: 50%;
+    animation: spin 1s linear infinite;
+}
+
+@keyframes spin {
+    to { transform: rotate(360deg); }
+}
+
+.loading-message {
+    color: var(--color-ink);
+    font-size: 14px;
+    font-weight: 500;
+}
+
+/* ===== 错误弹窗 ===== */
+.error-dialog-overlay {
+    position: fixed;
+    top: 0;
+    left: 0;
+    width: 100vw;
+    height: 100vh;
+    background: rgba(0, 0, 0, 0.7);
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    z-index: 10000;
+    animation: fadeIn 0.2s ease;
+}
+
+.error-dialog {
+    background: var(--color-surface-elevated, rgba(40, 40, 40, 0.98));
+    border-radius: var(--rounded-xl);
+    border: 1px solid var(--color-hairline);
+    box-shadow: var(--shadow-lg);
+    padding: var(--spacing-lg);
+    min-width: 300px;
+    max-width: 450px;
+    text-align: center;
+    animation: slideUp 0.3s ease;
+}
+
+@keyframes slideUp {
+    from {
+        opacity: 0;
+        transform: translateY(20px);
+    }
+    to {
+        opacity: 1;
+        transform: translateY(0);
+    }
+}
+
+.error-icon {
+    font-size: 48px;
+    margin-bottom: var(--spacing-md);
+}
+
+.error-title {
+    color: var(--color-ink);
+    font-size: 18px;
+    font-weight: 600;
+    margin-bottom: var(--spacing-sm);
+}
+
+.error-message {
+    color: var(--color-muted);
+    font-size: 14px;
+    line-height: 1.6;
+    margin-bottom: 20px;
+    white-space: pre-wrap;
+    word-break: break-word;
+}
+
+.recovery-list {
+    text-align: left;
+    margin: 16px 0;
+    padding: 12px;
+    background: var(--color-surface-soft);
+    border-radius: 8px;
+    max-height: 200px;
+    overflow-y: auto;
+}
+
+.recovery-item {
+    padding: 6px 8px;
+    font-size: 14px;
+    color: var(--color-muted);
+    border-left: 3px solid var(--color-primary, #4a9eff);
+    margin-bottom: 4px;
+}
+
+.recovery-item:last-child {
+    margin-bottom: 0;
+}
+
+.error-buttons {
+    display: flex;
+    justify-content: center;
+    gap: var(--spacing-sm);
+}
+
+.error-btn {
+    padding: 10px var(--spacing-lg);
+    border: none;
+    border-radius: var(--rounded-md);
+    font-size: 14px;
+    font-weight: 500;
+    cursor: pointer;
+    transition: all 0.15s ease;
+}
+
+.error-btn-close {
+    background: var(--color-surface-strong);
+    color: var(--color-ink);
+}
+
+.error-btn-close:hover {
+    background: var(--color-surface-elevated);
+}
+
+.error-btn-retry {
+    background: var(--color-brand-accent);
+    color: var(--color-on-primary);
+}
+
+.error-btn-retry:hover {
+    opacity: 0.9;
+}

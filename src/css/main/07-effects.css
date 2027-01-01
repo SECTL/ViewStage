@@ -1,0 +1,28 @@
+/* ViewStage · 主窗口 — 毛玻璃模糊效果与展台灯按钮显隐 */
+
+/* ===== 毛玻璃模糊效果 ===== */
+body.blur-enabled .toolbar-left,
+body.blur-enabled .toolbar-center,
+body.blur-enabled .toolbar-right,
+body.blur-enabled .bb-mode-group,
+body.blur-enabled .pen-control-panel,
+body.blur-enabled .settings-panel,
+body.blur-enabled .menu-popup {
+    background: var(--blur-bg, rgba(26, 26, 26, 0.7));
+    backdrop-filter: blur(6px);
+    -webkit-backdrop-filter: blur(6px);
+    will-change: transform;
+}
+
+body.blur-enabled .sidebar {
+    background: var(--blur-bg, rgba(26, 26, 26, 0.7));
+    backdrop-filter: blur(6px);
+    -webkit-backdrop-filter: blur(6px);
+    will-change: transform;
+}
+
+
+/* 展台灯按钮 — 未检测到展台设备时隐藏 */
+.toolbar-btn.function-btn.no-seewo {
+    display: none;
+}

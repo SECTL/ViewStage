@@ -1,0 +1,129 @@
+/* ViewStage · OOBE — 步骤圆点 / 关闭按钮 / 滑动视口 / 步骤内容 */
+
+/* ===== Step Dots ===== */
+.step-dots {
+  position: fixed;
+  top: 16px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  gap: 6px;
+  z-index: 99;
+}
+
+.step-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--color-border);
+  transition: all var(--transition);
+}
+
+.step-dot.active {
+  background: var(--color-primary);
+  width: 20px;
+  border-radius: 3px;
+}
+
+.step-dot.done {
+  background: var(--color-primary);
+  opacity: 0.5;
+}
+
+/* ===== Close Button ===== */
+.close-btn {
+  position: fixed;
+  top: 12px;
+  left: 12px;
+  width: 32px;
+  height: 32px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 20px;
+  color: var(--color-text-muted);
+  cursor: pointer;
+  border-radius: 50%;
+  border: 1px solid var(--color-border);
+  background: var(--color-surface);
+  transition: all 0.15s ease;
+  z-index: 100;
+  line-height: 1;
+}
+
+.close-btn:hover {
+  background: var(--color-bg);
+  color: var(--color-text);
+  border-color: var(--color-border-hover);
+}
+
+/* ===== Slide Viewport ===== */
+.slide-viewport {
+  position: fixed;
+  top: 32px;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.slide-track {
+  display: flex;
+  flex: 1;
+  width: max-content;
+  min-height: 0;
+  transition: transform var(--transition);
+}
+
+.slide-panel {
+  width: 100vw;
+  height: 100%;
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 32px 40px;
+  overflow-y: auto;
+  gap: 8px;
+}
+
+/* ===== Step Content ===== */
+.step-icon {
+  width: 64px;
+  height: 64px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 38px;
+  margin-bottom: 4px;
+  flex-shrink: 0;
+}
+
+.step-icon svg {
+  width: 38px;
+  height: 38px;
+}
+
+.step-icon:empty {
+  display: none;
+}
+
+.step-title {
+  font-size: 24px;
+  font-weight: 700;
+  letter-spacing: -0.3px;
+  margin-bottom: 4px;
+  text-align: center;
+}
+
+.step-subtitle {
+  font-size: 14px;
+  color: var(--color-text-secondary);
+  text-align: center;
+  max-width: 480px;
+  line-height: 1.5;
+  margin-bottom: 4px;
+}

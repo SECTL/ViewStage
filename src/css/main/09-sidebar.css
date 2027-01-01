@@ -1,0 +1,60 @@
+/* ViewStage · 主窗口 — 侧栏布局与滚动条（main 专属 + NOT settings 滚动条） */
+
+html[data-window="main"] .sidebar {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: flex-start;
+    gap: var(--spacing-sm);
+    padding: var(--spacing-sm);
+    background: var(--color-canvas);
+    border-radius: var(--rounded-lg);
+    border: 1px solid var(--color-hairline);
+    box-shadow: var(--shadow-md);
+    flex: none;
+    transition: all 0.2s ease;
+    width: var(--sidebar-width);
+    height: calc(100vh - 80px);
+    max-height: calc(100vh - 80px);
+    overflow-y: auto;
+    position: absolute;
+    right: 10px;
+    top: 10px;
+    z-index: 100;
+    opacity: 0;
+    animation: vs-sidebar-expand 0.25s cubic-bezier(0.4, 0, 0.2, 1) forwards;
+}
+
+html[data-window="main"] .sidebar.collapse {
+    animation: vs-sidebar-collapse 0.25s cubic-bezier(0.4, 0, 0.2, 1) forwards;
+}
+
+html[data-window="main"] .sidebar,
+html:not([data-window="settings"]) .sidebar-content {
+    scrollbar-width: auto;
+    scrollbar-color: auto;
+}
+
+html[data-window="main"] .sidebar::-webkit-scrollbar,
+html:not([data-window="settings"]) .sidebar-content::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+}
+
+html[data-window="main"] .sidebar::-webkit-scrollbar-track,
+html:not([data-window="settings"]) .sidebar-content::-webkit-scrollbar-track {
+    background: transparent;
+}
+
+html[data-window="main"] .sidebar::-webkit-scrollbar-thumb,
+html:not([data-window="settings"]) .sidebar-content::-webkit-scrollbar-thumb {
+    background-color: var(--scrollbar-thumb);
+    border-radius: 999px;
+    border: 1px solid transparent;
+    background-clip: content-box;
+}
+
+html[data-window="main"] .sidebar::-webkit-scrollbar-thumb:hover,
+html:not([data-window="settings"]) .sidebar-content::-webkit-scrollbar-thumb:hover {
+    background-color: var(--scrollbar-thumb-hover);
+}

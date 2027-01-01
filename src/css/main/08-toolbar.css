@@ -1,0 +1,168 @@
+/* ViewStage · 主窗口 — 工具栏（html[data-window="main"] 专属） */
+
+html[data-window="main"] .toolbar {
+    position: absolute;
+    bottom: 10px;
+    left: 0;
+    right: 0;
+    padding: 0 10px;
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-end;
+    z-index: 50;
+    pointer-events: none;
+}
+
+html[data-window="main"] .toolbar-left {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    padding: 6px 10px;
+    background: var(--color-surface-elevated);
+    border-radius: var(--rounded-lg);
+    border: 1px solid var(--color-hairline);
+    box-shadow: var(--shadow-md);
+    flex: none;
+    transition: all 0.2s ease;
+    pointer-events: auto;
+}
+
+html[data-window="main"] .toolbar-center {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    padding: 6px 10px;
+    background: var(--color-surface-elevated);
+    border-radius: var(--rounded-lg);
+    border: 1px solid var(--color-hairline);
+    box-shadow: var(--shadow-md);
+    flex: none;
+    transition: all 0.2s ease;
+    pointer-events: auto;
+}
+
+html[data-window="main"] .toolbar-right {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    padding: 6px 10px;
+    background: var(--color-surface-elevated);
+    border-radius: var(--rounded-lg);
+    border: 1px solid var(--color-hairline);
+    box-shadow: var(--shadow-md);
+    flex: none;
+    transition: all 0.2s ease;
+    pointer-events: auto;
+}
+
+html[data-window="main"] .toolbar-center.compact {
+    padding: 6px 8px;
+}
+
+html[data-window="main"] .toolbar-center.compact .toolbar-separator {
+    width: 0;
+    margin: 0;
+    opacity: 0;
+}
+
+html[data-window="main"] .toolbar-left {
+    justify-content: flex-start;
+    margin-left: 0;
+}
+
+html[data-window="main"] .toolbar-center {
+    justify-content: center;
+    position: absolute;
+    left: 50%;
+    transform: translateX(-50%);
+}
+
+html[data-window="main"] .toolbar-right {
+    justify-content: flex-end;
+    margin-right: 0;
+}
+
+html[data-window="main"] .toolbar-separator {
+    width: 1px;
+    height: 24px;
+    background: var(--color-hairline);
+    margin: 0 6px;
+    border-radius: 1px;
+}
+
+html[data-window="main"] .toolbar-btn {
+    background: transparent;
+    border: 1px solid transparent;
+    color: var(--color-body);
+    padding: 8px;
+    border-radius: var(--rounded-sm);
+    cursor: pointer;
+    font-size: 11px;
+    font-weight: 500;
+    transition: all 0.15s ease;
+    min-height: 40px;
+    min-width: 40px;
+    touch-action: manipulation;
+    user-select: none;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 4px;
+    position: relative;
+    overflow: hidden;
+}
+
+html[data-window="main"] .toolbar-btn:hover {
+    background: rgb(var(--color-brand-accent-rgb) / var(--tint-accent-bg));
+}
+
+html[data-window="main"] .toolbar-btn:active {
+    background: var(--color-surface-strong);
+}
+
+html[data-window="main"] .toolbar-btn.active {
+    background: rgb(var(--color-brand-accent-rgb) / var(--tint-accent-bg));
+    border-color: rgb(var(--color-brand-accent-rgb) / var(--tint-accent-border));
+    color: var(--color-brand-accent);
+}
+
+html[data-window="main"] .toolbar-btn.primary-btn {
+    background: rgb(var(--color-brand-accent-rgb) / var(--tint-accent-bg));
+    border-color: rgb(var(--color-brand-accent-rgb) / var(--tint-accent-border));
+    color: var(--color-brand-accent);
+}
+
+html[data-window="main"] .toolbar-btn svg {
+    width: 18px;
+    height: 18px;
+    flex-shrink: 0;
+    transition: all 0.15s ease;
+}
+
+html[data-window="main"] .toolbar-btn img {
+    width: 18px;
+    height: 18px;
+    filter: var(--icon-filter) !important;
+}
+
+html[data-window="main"] .toolbar-btn:disabled {
+    opacity: 0.4;
+    cursor: not-allowed;
+    pointer-events: none;
+}
+
+html[data-window="main"] .toolbar-btn:disabled:hover {
+    background: transparent;
+    transform: none;
+    box-shadow: none;
+}
+
+html[data-window="main"] :is(.toolbar, .bb-toolbar).hide-text .toolbar-btn {
+    min-height: 36px;
+    min-width: 36px;
+    padding: 8px;
+}
+
+html[data-window="main"] :is(.toolbar, .bb-toolbar).hide-text .page-indicator {
+    min-height: 36px;
+}

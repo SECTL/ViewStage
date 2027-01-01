@@ -21,11 +21,11 @@
 const DEFAULT_TOLERANCE_TOUCH = 16;
 const DEFAULT_TOLERANCE_MOUSE = 4;
 
-/** 拖拽中的側邊欄項（theme.css：半透明佔位） */
+/** 拖拽中的側邊欄項（主题样式：半透明佔位） */
 const DRAGGING_CLASS = 'sidebar-image-item-dragging';
-/** 拖影容器（styles.css：fixed / pointer-events:none / z-index 高於側邊欄） */
+/** 拖影容器（css/main/06-compare.css：fixed / pointer-events:none / z-index 高於側邊欄） */
 const GHOST_CLASS = 'compare-drag-ghost';
-/** 落點窗格高亮（styles.css：品牌色 outline + 底色 tint） */
+/** 落點窗格高亮（css/main/06-compare.css：品牌色 outline + 底色 tint） */
 const DROP_TARGET_CLASS = 'compare-pane-drop-target';
 /** 拖影尺寸回落（縮略圖矩形取不到時；16:9 與側邊欄縮略圖同比例） */
 const GHOST_FALLBACK_W = 160;

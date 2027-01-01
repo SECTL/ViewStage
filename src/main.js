@@ -5,7 +5,7 @@
  */
 
 import './modules/canvas/batch-draw.js';
-import ThemeManager from './themes/theme.js';
+import ThemeManager from './modules/theme.js';
 import {
     history_execute_command,
     DrawCommand,
@@ -471,6 +471,8 @@ function main_get_preview_sink() {
                     // transform 的 canvasWrapper 内，平移/缩放由容器 CSS
                     // transform 独家承担，着色器按画布坐标系输出（scale 恒等、
                     // offset = -表面原点）——否则叠加两次，预览笔与历史
+                    // 笔迹/图片错位。常量见 wgpu-annotation-layer.js
+                    space: 'canvas',
                     // 预览表面只覆盖可见画布区域（视口子矩形）：物理像素 ≈ 屏幕
                     // 物理像素，高缩放下不再被整幅画布 × 高 DPR 的预算压糊
                     getViewportRect: () => main_fetch_visible_rect(),

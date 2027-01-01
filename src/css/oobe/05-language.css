@@ -1,0 +1,102 @@
+/* ViewStage · OOBE — 语言列表 */
+
+/* ===== Language List ===== */
+.lang-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  width: 100%;
+  max-width: 420px;
+  max-height: 240px;
+  overflow-y: auto;
+  border: 2px solid var(--color-border);
+  border-radius: var(--radius-md);
+  padding: 6px;
+}
+
+.lang-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 12px 16px;
+  background: var(--color-surface);
+  border: 2px solid var(--color-border);
+  border-radius: var(--radius-md);
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.lang-item:hover {
+  border-color: var(--color-primary);
+}
+
+.lang-item.selected {
+  border-color: var(--color-primary);
+}
+
+.lang-label {
+  font-size: 15px;
+  font-weight: 500;
+}
+
+.lang-check {
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--color-primary);
+  opacity: 0;
+  transition: opacity 0.15s ease;
+}
+
+.lang-check svg {
+  width: 16px;
+  height: 16px;
+  display: block;
+}
+
+.lang-item.selected .lang-check {
+  opacity: 1;
+}
+
+.card {
+  background: var(--color-surface);
+  border: 2px solid var(--color-border);
+  border-radius: var(--radius-md);
+  padding: 20px 24px;
+  cursor: pointer;
+  transition: all 0.15s ease;
+  text-align: center;
+  flex: 1;
+  min-width: 140px;
+}
+
+.card:hover {
+  border-color: var(--color-primary);
+  box-shadow: var(--shadow-md);
+  transform: translateY(-1px);
+}
+
+.card.selected {
+  border-color: var(--color-primary);
+}
+
+.card:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 2px;
+}
+
+.card-icon {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin-bottom: 8px;
+}
+
+.card-icon svg {
+  width: 32px;
+  height: 32px;
+}
+
+.card-title {
+  font-size: 14px;
+  font-weight: 600;
+}

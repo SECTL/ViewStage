@@ -1,0 +1,404 @@
+/* ViewStage · 设置窗口 — 颜色选择器 */
+
+/* ===== 颜色选择器 ===== */
+.color-editor {
+    display: flex;
+    flex-direction: column;
+    gap: var(--spacing-sm, 12px);
+    padding: var(--spacing-sm, 12px);
+    background: var(--color-surface-soft, rgba(255, 255, 255, 0.03));
+    border-radius: var(--rounded-lg, 12px);
+    border: 1px solid var(--color-hairline-soft, rgba(255, 255, 255, 0.06));
+}
+
+.color-editor-row {
+    display: flex;
+    gap: 10px;
+    justify-content: center;
+}
+
+.preset-editor {
+    display: flex;
+    flex-direction: column;
+    gap: var(--spacing-sm, 12px);
+    padding: var(--spacing-sm, 12px);
+    background: var(--color-surface-soft, rgba(255, 255, 255, 0.03));
+    border-radius: var(--rounded-lg, 12px);
+    border: 1px solid var(--color-hairline-soft, rgba(255, 255, 255, 0.06));
+}
+
+.preset-editor-row {
+    display: flex;
+    align-items: flex-end;
+    gap: 10px;
+}
+
+.preset-item {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 6px;
+}
+
+.preset-label {
+    font-size: 11px;
+    color: var(--color-muted);
+    line-height: 1;
+}
+
+.preset-input {
+    width: 52px;
+    height: 34px;
+    text-align: center;
+    border-radius: 6px;
+    border: 1px solid var(--color-hairline);
+    background: var(--color-surface-card);
+    color: var(--color-ink);
+    font-size: 14px;
+    outline: none;
+    -moz-appearance: textfield;
+    transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.preset-input::-webkit-outer-spin-button,
+.preset-input::-webkit-inner-spin-button {
+    -webkit-appearance: none;
+    margin: 0;
+}
+
+.preset-input:focus {
+    border-color: var(--color-primary);
+    box-shadow: 0 0 0 2px var(--color-primary-active);
+}
+
+.preset-default-dot {
+    width: 10px;
+    height: 10px;
+    border-radius: 50%;
+    border: 2px solid var(--color-hairline);
+    background: transparent;
+    cursor: pointer;
+    transition: all 0.15s ease;
+    flex-shrink: 0;
+    margin-top: 4px;
+}
+.preset-default-dot.active {
+    background: var(--color-primary);
+    border-color: var(--color-primary);
+}
+.preset-default-dot:hover {
+    border-color: var(--color-primary);
+}
+
+.preset-restore-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    height: 34px;
+    padding: 0 12px;
+    font-size: 11px;
+    font-weight: 500;
+    border-radius: 6px;
+    border: 1px solid var(--color-hairline);
+    background: transparent;
+    color: var(--color-muted);
+    cursor: pointer;
+    white-space: nowrap;
+    transition: all 0.15s ease;
+    margin-left: auto;
+}
+
+.preset-restore-btn:hover {
+    border-color: var(--color-primary);
+    color: var(--color-primary);
+    background: var(--color-surface-soft);
+}
+
+.color-edit-item {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 6px;
+}
+
+.color-edit-label {
+    font-size: 11px;
+    color: var(--color-muted-soft, rgba(255, 255, 255, 0.4));
+    font-weight: 500;
+    width: 20px;
+    text-align: center;
+}
+
+.color-edit-btn {
+    width: 36px;
+    height: 36px;
+    border-radius: 50%;
+    cursor: pointer;
+    border: 3px solid var(--color-hairline, rgba(255, 255, 255, 0.15));
+    box-shadow: var(--shadow-sm, inset 0 1px 3px rgba(0, 0, 0, 0.2));
+    transition: transform 0.15s ease, box-shadow 0.15s ease, border-color 0.15s ease;
+}
+
+.color-edit-btn:hover {
+    transform: scale(1.15);
+    box-shadow: var(--shadow-md, 0 4px 12px rgba(0, 0, 0, 0.3));
+    border-color: var(--color-muted, rgba(255, 255, 255, 0.3));
+}
+
+.color-edit-btn:active {
+    transform: scale(1.05);
+}
+
+.color-picker-popup {
+    position: fixed;
+    top: 50%;
+    left: 50%;
+    transform: translate(-50%, -50%) scale(0.9);
+    background: var(--color-surface-elevated, rgba(40, 40, 40, 0.98));
+    border-radius: var(--rounded-xl, 16px);
+    padding: var(--spacing-md, 16px);
+    z-index: 10000;
+    opacity: 0;
+    visibility: hidden;
+    transition: opacity 0.2s ease, transform 0.2s ease, visibility 0.2s;
+    box-shadow: var(--shadow-lg, 0 16px 48px rgba(0, 0, 0, 0.5));
+    border: 1px solid var(--color-hairline, rgba(255, 255, 255, 0.1));
+}
+
+.color-picker-popup.active {
+    opacity: 1;
+    visibility: visible;
+    transform: translate(-50%, -50%) scale(1);
+}
+
+.color-picker-sv {
+    width: 240px;
+    height: 180px;
+    position: relative;
+    border-radius: var(--rounded-md, 8px);
+    overflow: hidden;
+    cursor: crosshair;
+    margin-bottom: var(--spacing-sm, 12px);
+}
+
+.color-picker-sv-white {
+    position: absolute;
+    top: 0;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    background: linear-gradient(to right, #fff, transparent);
+}
+
+.color-picker-sv-black {
+    position: absolute;
+    top: 0;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    background: linear-gradient(to top, #000, transparent);
+}
+
+.color-picker-sv-cursor {
+    position: absolute;
+    width: 16px;
+    height: 16px;
+    border: 2px solid var(--color-ink, #fff);
+    border-radius: 50%;
+    transform: translate(-50%, -50%);
+    box-shadow: 0 0 4px rgba(0, 0, 0, 0.5);
+    pointer-events: none;
+}
+
+.color-picker-hue {
+    width: 240px;
+    height: 20px;
+    border-radius: 10px;
+    background: linear-gradient(to right, 
+        #ff0000, #ffff00, #00ff00, #00ffff, #0000ff, #ff00ff, #ff0000);
+    position: relative;
+    cursor: pointer;
+    margin-bottom: var(--spacing-sm, 12px);
+}
+
+.color-picker-hue-cursor {
+    position: absolute;
+    top: 50%;
+    width: 8px;
+    height: 24px;
+    background: var(--color-ink, #fff);
+    border-radius: 4px;
+    transform: translate(-50%, -50%);
+    box-shadow: var(--shadow-sm, 0 2px 6px rgba(0, 0, 0, 0.3));
+    pointer-events: none;
+}
+
+.color-picker-presets {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-bottom: var(--spacing-sm, 12px);
+    max-width: 240px;
+}
+
+.color-picker-preset {
+    width: 24px;
+    height: 24px;
+    border-radius: 50%;
+    cursor: pointer;
+    border: 2px solid transparent;
+    transition: transform 0.1s ease, border-color 0.1s ease;
+}
+
+.color-picker-preset:hover {
+    transform: scale(1.2);
+    border-color: var(--color-muted, rgba(255, 255, 255, 0.5));
+}
+
+.color-picker-input-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+}
+
+.color-picker-preview {
+    width: 36px;
+    height: 36px;
+    border-radius: var(--rounded-md, 8px);
+    border: 2px solid var(--color-hairline, rgba(255, 255, 255, 0.2));
+    flex-shrink: 0;
+}
+
+.color-picker-input {
+    flex: 1;
+    background: var(--color-surface-card, rgba(255, 255, 255, 0.1));
+    border: 1px solid var(--color-hairline, rgba(255, 255, 255, 0.15));
+    border-radius: var(--rounded-md, 8px);
+    padding: var(--spacing-xs, 8px) var(--spacing-sm, 12px);
+    color: var(--color-ink, #fff);
+    font-size: 14px;
+    font-family: monospace;
+    outline: none;
+    transition: border-color 0.15s ease;
+}
+
+.color-picker-input:focus {
+    border-color: var(--color-brand-accent, rgba(52, 152, 219, 0.6));
+}
+
+.color-picker-btns {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    align-self: flex-start;
+    margin-top: 4px;
+}
+
+.color-picker-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    background: var(--color-primary, #ffffff);
+    border: none;
+    border-radius: var(--rounded-md, 8px);
+    padding: var(--spacing-sm, 12px) 20px;
+    height: var(--btn-height, 40px);
+    color: var(--color-on-primary, #111111);
+    font-family: var(--font-body, 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif);
+    font-size: 14px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: background 0.15s ease;
+    min-width: 70px;
+}
+
+.color-picker-btn:hover {
+    background: var(--color-primary-active, #e5e5e5);
+}
+
+.color-picker-btn:active {
+    background: #d4d4d4;
+}
+
+.color-picker-btn-cancel {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    background: var(--color-surface-card, #2a2a2a);
+    border: 1px solid var(--color-hairline, rgba(255, 255, 255, 0.1));
+    color: var(--color-ink, #ffffff);
+}
+
+.color-picker-btn-cancel:hover {
+    background: var(--color-surface-strong, #3a3a3a);
+}
+
+.color-picker-btn-cancel:active {
+    background: var(--color-surface-elevated, #3a3a3a);
+}
+
+.color-picker-overlay {
+    position: fixed;
+    top: 0;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 9999;
+    background: transparent;
+}
+
+.setting-label {
+    font-size: 13px;
+    color: var(--color-body, #ccc);
+    flex-shrink: 0;
+}
+
+.experimental-badge {
+    display: inline-block;
+    font-size: 9px;
+    font-weight: 600;
+    color: #fff;
+    background: var(--color-badge-orange, #fb923c);
+    padding: 1px 5px;
+    border-radius: 3px;
+    margin-left: 6px;
+    vertical-align: middle;
+    line-height: 14px;
+}
+
+.setting-desc {
+    font-size: 11px;
+    color: var(--color-muted, #888);
+    margin-top: 4px;
+    line-height: 1.4;
+}
+
+.checkbox-item {
+    display: flex;
+    align-items: center;
+    gap: var(--spacing-xs, 8px);
+    cursor: pointer;
+    padding: var(--spacing-xs, 8px) var(--spacing-sm, 12px);
+    background: var(--color-surface-card, rgba(255, 255, 255, 0.08));
+    border: 1px solid var(--color-hairline, rgba(255, 255, 255, 0.15));
+    border-radius: var(--rounded-md, 6px);
+    transition: all 0.15s ease;
+}
+
+.checkbox-item:hover {
+    background: var(--color-surface-strong, rgba(255, 255, 255, 0.12));
+}
+
+.checkbox-item input[type="checkbox"] {
+    width: 16px;
+    height: 16px;
+    accent-color: var(--color-brand-accent, #4a9eff);
+    cursor: pointer;
+}
+
+.checkbox-label {
+    font-size: 12px;
+    color: var(--color-ink, #fff);
+}

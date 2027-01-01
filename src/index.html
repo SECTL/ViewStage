@@ -9,16 +9,28 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
     <meta name="apple-mobile-web-app-capable" content="yes">
     <title>ViewStage</title>
-    <link rel="stylesheet" href="styles.css">
-    <link rel="stylesheet" href="blackboard.css">
-    <!-- 唯一主题样式表：深浅色（data-mode）/ 强调色（data-accent）全部由 <html> 属性驱动。
-         必须放在 styles.css 之后：styles.css 仍是旧的深色基准 :root 令牌，本文件按 mode 覆盖；
-         旧主题包样式原本也是运行时最后注入，静态放在最后保持同一级联语义。 -->
-    <link rel="stylesheet" href="themes/theme.css">
+    <!-- 样式按模块拆分在 css/ 下，按加载顺序引入：令牌 → 主窗口模块 → 共享主题覆盖 → 主窗口专属/小黑板 -->
+    <link rel="stylesheet" href="css/tokens.css">
+    <link rel="stylesheet" href="css/main/01-base.css">
+    <link rel="stylesheet" href="css/main/02-canvas.css">
+    <link rel="stylesheet" href="css/main/03-overlays.css">
+    <link rel="stylesheet" href="css/main/04-buttons.css">
+    <link rel="stylesheet" href="css/main/05-toggle.css">
+    <link rel="stylesheet" href="css/main/06-compare.css">
+    <link rel="stylesheet" href="css/main/07-effects.css">
+    <link rel="stylesheet" href="css/shared/01-buttons.css">
+    <link rel="stylesheet" href="css/shared/02-sidebar.css">
+    <link rel="stylesheet" href="css/shared/03-pen.css">
+    <link rel="stylesheet" href="css/shared/04-controls.css">
+    <link rel="stylesheet" href="css/shared/05-menus-overlays.css">
+    <link rel="stylesheet" href="css/main/08-toolbar.css">
+    <link rel="stylesheet" href="css/main/09-sidebar.css">
+    <link rel="stylesheet" href="css/main/10-panels.css">
+    <link rel="stylesheet" href="css/main/11-blackboard.css">
     <!-- 防闪烁引导（同步内联、非 module）：首次绘制前把上次外观写进 <html>。
          只同步读 localStorage，不阻塞、不抛错（try/catch）；缓存缺失或字段非法时保留
          静态默认（data-mode="light" data-accent="blue"），绝不用默认值覆盖已有 dataset。
-         主题包的运行时样式表注入机制已退役，主题样式只来自上面的 theme.css。 -->
+         主题令牌随 css/tokens.css 一并加载，全部由 <html> 属性驱动。 -->
     <script>
         (function () {
             try {
@@ -50,10 +62,10 @@
         window.__TAURI__?.core.invoke('main_signal_loaded').catch(()=>{});
         (async()=>{
             try {
-                // theme.js 须在 main.js 之前求值（main.js 顶层使用 window.ThemeManager）；
+                // 主题模块须在 main.js 之前求值（main.js 顶层使用 window.ThemeManager）；
                 // pen_tessellator 不参与 main.js 顶层求值（仅 RealPenManager 运行时惰取），
                 // 与 main.js 并行加载以缩短启动耗时
-                await import('./themes/theme.js');
+                await import('./modules/theme.js');
                 await Promise.all([
                     import('./main.js'),
                     import('./modules/canvas/pen_tessellator.js')

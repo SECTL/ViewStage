@@ -28,12 +28,30 @@
       } catch (_) {}
     })();
     </script>
-    <link rel="stylesheet" href="settings.css">
-    <link rel="stylesheet" href="themes/theme.css">
+    <!-- 样式按模块拆分在 css/settings/ 下，按加载顺序引入：令牌 → 设置窗口各模块 -->
+    <link rel="stylesheet" href="css/tokens.css">
+    <link rel="stylesheet" href="css/settings/01-base.css">
+    <link rel="stylesheet" href="css/settings/02-buttons.css">
+    <link rel="stylesheet" href="css/settings/03-aurora.css">
+    <link rel="stylesheet" href="css/settings/04-topbar-sidebar.css">
+    <link rel="stylesheet" href="css/settings/05-pages.css">
+    <link rel="stylesheet" href="css/settings/06-setting-items.css">
+    <link rel="stylesheet" href="css/settings/07-color-picker.css">
+    <link rel="stylesheet" href="css/settings/08-select.css">
+    <link rel="stylesheet" href="css/settings/09-modal.css">
+    <link rel="stylesheet" href="css/settings/10-dialogs.css">
+    <link rel="stylesheet" href="css/settings/11-update.css">
+    <link rel="stylesheet" href="css/settings/12-toggle-options.css">
+    <link rel="stylesheet" href="css/settings/13-sliders.css">
+    <link rel="stylesheet" href="css/settings/14-collapsible.css">
+    <link rel="stylesheet" href="css/settings/15-sections.css">
+    <link rel="stylesheet" href="css/settings/16-model-cards.css">
+    <link rel="stylesheet" href="css/settings/17-appearance.css">
+    <link rel="stylesheet" href="css/settings/18-window-overrides.css">
     <script src="modules/i18n.js"></script>
     <script src="modules/renderMarkdown.js"></script>
     <script src="modules/settings_cache.js"></script>
-    <script type="module" src="themes/theme.js"></script>
+    <script type="module" src="modules/theme.js"></script>
     <script>document.addEventListener('contextmenu', e => e.preventDefault());</script>
 </head>
 <body>

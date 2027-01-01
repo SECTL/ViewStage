@@ -1,0 +1,94 @@
+/* ViewStage · 设置窗口 — 模态框 */
+
+/* ===== 模态框 ===== */
+.modal-overlay {
+    position: fixed;
+    top: 0;
+    left: 0;
+    width: 100%;
+    height: 100%;
+    background: rgba(0, 0, 0, 0.6);
+    display: none;
+    align-items: center;
+    justify-content: center;
+    z-index: 1000;
+}
+
+.modal-overlay.active {
+    display: flex;
+}
+
+.modal-dialog {
+    background: var(--color-surface-elevated, rgba(30, 30, 30, 0.95));
+    border: 1px solid var(--color-hairline, rgba(255, 255, 255, 0.15));
+    border-radius: var(--rounded-lg, 12px);
+    padding: 20px;
+    min-width: 280px;
+    max-width: 90%;
+}
+
+.modal-title {
+    font-size: 16px;
+    font-weight: 600;
+    color: var(--color-ink, #fff);
+    margin-bottom: var(--spacing-sm, 12px);
+}
+
+.modal-message {
+    font-size: 13px;
+    color: var(--color-muted, #aaa);
+    margin-bottom: 20px;
+    line-height: 1.5;
+}
+
+.modal-buttons {
+    display: flex;
+    gap: 10px;
+    justify-content: flex-end;
+}
+
+.modal-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    padding: var(--spacing-xs, 8px) var(--spacing-md, 16px);
+    height: var(--btn-height-sm, 32px);
+    border-radius: var(--rounded-md, 8px);
+    font-family: var(--font-body, 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif);
+    font-size: 13px;
+    font-weight: 500;
+    cursor: pointer;
+    border: 1px solid transparent;
+    transition: all 0.15s ease;
+}
+
+.modal-btn-cancel {
+    background: var(--color-surface-card, #2a2a2a);
+    color: var(--color-ink, #ffffff);
+    border-color: var(--color-hairline, rgba(255, 255, 255, 0.1));
+}
+
+.modal-btn-cancel:hover {
+    background: var(--color-surface-strong, #3a3a3a);
+    border-color: var(--color-hairline, rgba(255, 255, 255, 0.15));
+}
+
+.modal-btn-cancel:active {
+    background: var(--color-surface-elevated, #3a3a3a);
+}
+
+.modal-btn-confirm {
+    background: rgb(var(--color-error-rgb) / var(--tint-error-bg));
+    color: var(--color-error, #ef4444);
+    border-color: rgb(var(--color-error-rgb) / var(--tint-error-border));
+}
+
+.modal-btn-confirm:hover {
+    background: rgb(var(--color-error-rgb) / var(--tint-error-bg-hover));
+    border-color: rgb(var(--color-error-rgb) / var(--tint-error-border-hover));
+}
+
+.modal-btn-confirm:active {
+    background: rgb(var(--color-error-rgb) / var(--tint-error-bg-hover-soft));
+}

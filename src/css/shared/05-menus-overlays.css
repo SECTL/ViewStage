@@ -1,0 +1,191 @@
+/* ViewStage · 共享主题覆盖 — 菜单 / 加载遮罩 / 颜色编辑器 / 错误弹窗 */
+
+html:not([data-window="settings"]) .menu-popup {
+    position: absolute;
+    bottom: 90px;
+    left: 10px;
+    z-index: 200;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding: var(--spacing-xs);
+    background: var(--color-canvas);
+    border-radius: var(--rounded-lg);
+    border: 1px solid var(--color-hairline);
+    box-shadow: var(--shadow-lg);
+    animation: menuSlideUp 0.2s ease;
+}
+
+html:not([data-window="settings"]) .menu-item {
+    display: flex;
+    align-items: center;
+    gap: var(--spacing-xs);
+    padding: 10px var(--spacing-md);
+    background: var(--color-surface-card);
+    border: 1px solid transparent;
+    border-radius: var(--rounded-md);
+    color: var(--color-ink);
+    font-size: 13px;
+    font-weight: 500;
+    cursor: pointer;
+    transition: all 0.15s ease;
+    white-space: nowrap;
+}
+
+html:not([data-window="settings"]) .menu-item:hover {
+    background: var(--color-surface-strong);
+}
+
+html:not([data-window="settings"]) .menu-item img {
+    filter: var(--icon-filter) !important;
+}
+
+html:not([data-window="settings"]) .loading-overlay {
+    background: var(--overlay-scrim);
+}
+
+html:not([data-window="settings"]) .loading-content {
+    background: var(--color-canvas);
+    border: 1px solid var(--color-hairline);
+    box-shadow: var(--shadow-lg);
+    border-radius: var(--rounded-lg);
+}
+
+html:not([data-window="settings"]) .loading-spinner {
+    border: 3px solid var(--color-surface-strong);
+    border-top-color: var(--color-primary);
+}
+
+html:not([data-window="settings"]) .loading-message {
+    color: var(--color-body);
+    font-size: 13px;
+    font-weight: 500;
+}
+
+html:not([data-window="settings"]) .color-editor {
+    background: var(--color-surface-card);
+    border: 1px solid var(--color-hairline-soft);
+    border-radius: var(--rounded-md);
+}
+
+html:not([data-window="settings"]) .color-edit-label {
+    color: var(--color-muted);
+    font-weight: 500;
+}
+
+html:not([data-window="settings"]) .color-edit-btn {
+    border-color: var(--color-hairline);
+    box-shadow: var(--shadow-sm);
+}
+
+html:not([data-window="settings"]) .color-edit-btn:hover {
+    border-color: var(--color-primary);
+}
+
+html:not([data-window="settings"]) .color-picker-popup {
+    background: var(--color-canvas);
+    border-color: var(--color-hairline);
+    box-shadow: var(--shadow-lg);
+    border-radius: var(--rounded-lg);
+}
+
+html:not([data-window="settings"]) .color-picker-sv-cursor {
+    border-color: var(--color-primary);
+}
+
+html:not([data-window="settings"]) .color-picker-hue-cursor {
+    box-shadow: var(--shadow-sm);
+}
+
+html:not([data-window="settings"]) .color-picker-input {
+    background: var(--color-surface-card);
+    border-color: var(--color-hairline);
+    color: var(--color-ink);
+    border-radius: var(--rounded-md);
+}
+
+html:not([data-window="settings"]) .color-picker-input:focus {
+    border-color: var(--color-brand-accent);
+}
+
+html:not([data-window="settings"]) .color-picker-preview {
+    border-color: var(--color-hairline);
+    border-radius: var(--rounded-md);
+}
+
+html:not([data-window="settings"]) .color-picker-btn {
+    background: var(--color-primary);
+    border-radius: var(--rounded-md);
+    color: var(--color-on-primary);
+    font-weight: 500;
+}
+
+html:not([data-window="settings"]) .color-picker-btn:hover {
+    background: var(--color-primary-active);
+}
+
+html:not([data-window="settings"]) .color-picker-btn-cancel {
+    background: var(--color-surface-card);
+    color: var(--color-ink);
+}
+
+html:not([data-window="settings"]) .color-picker-btn-cancel:hover {
+    background: var(--color-surface-strong);
+}
+
+html:not([data-window="settings"]) .error-dialog-overlay {
+    background: var(--overlay-scrim-modal);
+}
+
+html:not([data-window="settings"]) .error-dialog {
+    background: var(--color-canvas);
+    border-radius: var(--rounded-lg);
+    border: 1px solid var(--color-hairline);
+    box-shadow: var(--shadow-lg);
+}
+
+html:not([data-window="settings"]) .error-title {
+    color: var(--color-ink);
+    font-weight: 600;
+}
+
+html:not([data-window="settings"]) .error-message {
+    color: var(--color-body);
+}
+
+html:not([data-window="settings"]) .error-btn {
+    border-radius: var(--rounded-md);
+    font-weight: 500;
+    transition: all 0.15s ease;
+}
+
+html:not([data-window="settings"]) .error-btn-close {
+    background: var(--color-surface-card);
+    color: var(--color-ink);
+    border: 1px solid var(--color-hairline);
+}
+
+html:not([data-window="settings"]) .error-btn-close:hover {
+    background: var(--color-surface-strong);
+}
+
+html:not([data-window="settings"]) .error-btn-retry {
+    background: var(--color-primary);
+    color: var(--color-on-primary);
+    border: none;
+}
+
+html:not([data-window="settings"]) .error-btn-retry:hover {
+    background: var(--color-primary-active);
+}
+
+@keyframes menuSlideUp {
+    from {
+        opacity: 0;
+        transform: translateY(10px);
+    }
+    to {
+        opacity: 1;
+        transform: translateY(0);
+    }
+}

@@ -1,0 +1,19 @@
+/* ViewStage · OOBE — 顶部进度条 */
+
+/* ===== Progress Bar ===== */
+.progress-track {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 3px;
+  background: var(--color-border);
+  z-index: 100;
+}
+
+.progress-fill {
+  height: 100%;
+  background: var(--color-primary);
+  transition: width var(--transition);
+  border-radius: 0 2px 2px 0;
+}

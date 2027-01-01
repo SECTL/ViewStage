@@ -1,0 +1,57 @@
+/* ViewStage · 设置窗口 — 全局重置与基础样式 */
+
+/* ===== 通用重置 ===== */
+* {
+    margin: 0;
+    padding: 0;
+    box-sizing: border-box;
+}
+
+*::-webkit-scrollbar {
+    width: 4px;
+    height: 4px;
+}
+*::-webkit-scrollbar-track {
+    background: transparent;
+}
+*::-webkit-scrollbar-thumb {
+    background: var(--scrollbar-thumb, rgba(255, 255, 255, 0.15));
+    border-radius: 2px;
+}
+*::-webkit-scrollbar-thumb:hover {
+    background: var(--scrollbar-thumb-hover, rgba(255, 255, 255, 0.3));
+}
+* {
+    scrollbar-width: thin;
+    scrollbar-color: var(--scrollbar-thumb, rgba(255, 255, 255, 0.15)) transparent;
+}
+
+/* ===== 基础样式 ===== */
+body {
+    font-family: var(--font-body, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Oxygen, Ubuntu, sans-serif);
+    background-color: var(--color-canvas, #2d2d2d);
+    color: var(--color-ink, #ffffff);
+    min-height: 100vh;
+    overflow: hidden;
+    user-select: none;
+    touch-action: none;
+    -ms-touch-action: none;
+    -webkit-touch-callout: none;
+    -webkit-tap-highlight-color: transparent;
+}
+
+button {
+    font-family: inherit;
+}
+
+/* 所有按钮黑白化（排除危险/重置/删除类） */
+button, .btn-base, .btn-primary, .btn-secondary, .btn-action,
+.btn-ghost, .btn-update, .btn-update-download, .btn-update-install,
+.btn-back, .btn-clear-cache, .sidebar-btn, .option-btn,
+.btn-icon-only {
+    filter: grayscale(1);
+}
+
+.btn-danger, .btn-reset, .btn-action.delete {
+    filter: none;
+}

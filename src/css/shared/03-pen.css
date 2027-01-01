@@ -1,0 +1,94 @@
+/* ViewStage · 共享主题覆盖 — 画笔尺寸与颜色 */
+
+html:not([data-window="settings"]) .pen-size-presets {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    gap: 6px;
+    padding: 0 2px;
+}
+
+html:not([data-window="settings"]) .size-preset-btn {
+    width: 32px;
+    height: 32px;
+    border-radius: 50%;
+    border: 2px solid var(--color-hairline);
+    background: var(--color-surface-card);
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    transition: all 0.15s ease;
+    padding: 0;
+}
+
+html:not([data-window="settings"]) .size-preset-btn:hover {
+    border-color: var(--color-primary);
+    transform: scale(1.1);
+}
+
+html:not([data-window="settings"]) .size-preset-btn.active {
+    border-color: var(--color-primary);
+    background: var(--color-surface-soft);
+}
+
+html:not([data-window="settings"]) .size-preset-btn::after {
+    content: '';
+    width: var(--dot-size);
+    height: var(--dot-size);
+    border-radius: 50%;
+    background: var(--dot-color, var(--color-muted));
+    transition: all 0.15s ease;
+}
+
+html:not([data-window="settings"]) .pen-size-label {
+    font-size: 11px;
+    font-weight: 500;
+    color: var(--color-muted);
+    margin-left: 4px;
+}
+
+html:not([data-window="settings"]) .pen-color-buttons {
+    display: grid;
+    grid-template-columns: repeat(5, 1fr);
+    grid-template-rows: repeat(3, 1fr);
+    gap: 6px;
+    justify-items: center;
+}
+
+html:not([data-window="settings"]) .pen-color-btn {
+    width: 24px;
+    height: 24px;
+    border-radius: 50%;
+    border: 2px solid transparent;
+    cursor: pointer;
+    transition: all 0.15s ease;
+    padding: 0;
+    box-shadow: var(--shadow-sm);
+}
+
+html:not([data-window="settings"]) .pen-color-btn:hover {
+    transform: scale(1.15);
+    box-shadow: var(--shadow-md);
+}
+
+html:not([data-window="settings"]) .pen-color-btn.active {
+    border: 2px solid var(--color-primary);
+    box-shadow: 0 0 0 2px var(--color-canvas);
+}
+
+html:not([data-window="settings"]) .pen-color-btn.dark-color {
+    border: 1px solid var(--color-hairline);
+}
+
+html:not([data-window="settings"]) .pen-color-btn.light-color {
+    border: 1px solid var(--color-hairline);
+}
+
+html:not([data-window="settings"]) .pen-color-btn.dark-color.active {
+    border: 2px solid var(--color-primary);
+}
+
+html:not([data-window="settings"]) .pen-color-btn.light-color.active {
+    border: 2px solid var(--color-primary);
+}

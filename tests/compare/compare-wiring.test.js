@@ -11,7 +11,7 @@
  */
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 
@@ -21,7 +21,13 @@ const read = (rel) => readFileSync(join(root, rel), 'utf8');
 
 const HTML = read('src/index.html');
 const MAIN = read('src/main.js');
-const CSS = read('src/styles.css');
+// 样式已按模块拆分到 src/css/：契约断言对全部模块拼接结果生效
+const listCss = (dir) => readdirSync(dir, { withFileTypes: true }).flatMap((ent) => {
+    const full = join(dir, ent.name);
+    return ent.isDirectory() ? listCss(full) : (ent.name.endsWith('.css') ? [full] : []);
+});
+const CSS = listCss(join(root, 'src', 'css')).sort()
+    .map((f) => readFileSync(f, 'utf8')).join('\n');
 const LOCALES = ['zh-CN', 'zh-TW', 'en-US', 'ja-JP', 'ko-KR', 'fr-FR', 'de-DE', 'es-ES', 'ru-RU']
     .map((l) => [l, JSON.parse(read(`src/locales/${l}.json`))]);
 
@@ -48,7 +54,7 @@ describe('index.html：对照入口与视图 DOM', () => {
         const at = HTML.indexOf('id="btnCompare"');
         assert.ok(at >= 0);
         const btn = HTML.slice(at, HTML.indexOf('</button>', at));
-        assert.ok(!btn.includes('data-icon'), '内联图标不得带 data-icon（避免 theme.js 给 <svg> 写 src）');
+        assert.ok(!btn.includes('data-icon'), '内联图标不得带 data-icon（避免主题图标同步给 <svg> 写 src）');
         assert.ok(!btn.includes('<img'), '旧 <img data-icon="file-earmark-break"> 已移除');
         assert.ok(btn.includes('<svg') && btn.includes('width="18"') && btn.includes('height="18"'), '18×18 声明');
         assert.ok(btn.includes('viewBox="0 0 20 20"'), 'Fluent Table Split 20 网格');
@@ -58,18 +64,16 @@ describe('index.html：对照入口与视图 DOM', () => {
         assert.ok(btn.includes('aria-hidden="true"'), '装饰性图标对辅助技术隐藏');
         // 实际显示：18×18（与 .toolbar-btn img 一致）+ ink 色（复刻 <img> 黑/反白管线）
         const cssAt = CSS.indexOf('.toolbar-btn#btnCompare svg');
-        assert.ok(cssAt >= 0, 'styles.css 有 #btnCompare svg 样式块');
+        assert.ok(cssAt >= 0, 'css 模块有 #btnCompare svg 样式块');
         const cssBlock = CSS.slice(cssAt, CSS.indexOf('}', cssAt));
         assert.ok(cssBlock.includes('width: 18px') && cssBlock.includes('height: 18px'), '锁定 18×18');
         assert.ok(cssBlock.includes('color: var(--color-ink)'), 'ink 色对齐兄弟图标（浅色近黑/深色纯白）');
         // 高亮态跟随通用规则（与批注/移动/橡皮的 .primary-btn 同值）：不自绘实心品牌色底，
         // 图标不随文字变强调色（与 <img> 兄弟图标同态）
         assert.ok(!CSS.includes('.toolbar-btn#btnCompare.active'), '不自绘激活态，复用通用 .toolbar-btn.active');
-        const themeCss = read('src/themes/theme.css');
-        const activeAt = themeCss.indexOf('.toolbar-btn.active {');
-        const activeBlock = themeCss.slice(activeAt, themeCss.indexOf('}', activeAt));
-        const primaryAt = themeCss.indexOf('.toolbar-btn.primary-btn {');
-        const primaryBlock = themeCss.slice(primaryAt, themeCss.indexOf('}', primaryAt));
+        const themeCss = read('src/css/main/08-toolbar.css');
+        const activeBlock = themeCss.slice(themeCss.indexOf('.toolbar-btn.active {'), themeCss.indexOf('}', themeCss.indexOf('.toolbar-btn.active {')));
+        const primaryBlock = themeCss.slice(themeCss.indexOf('.toolbar-btn.primary-btn {'), themeCss.indexOf('}', themeCss.indexOf('.toolbar-btn.primary-btn {')));
         assert.ok(/background: rgb\(var\(--color-brand-accent-rgb\) \/ var\(--tint-accent-bg\)\)/.test(activeBlock), '高亮为品牌色淡底');
         assert.ok(activeBlock.replace('.toolbar-btn.active', '') === primaryBlock.replace('.toolbar-btn.primary-btn', ''), '高亮态与批注 .primary-btn 完全一致');
     });
@@ -520,7 +524,7 @@ describe('i18n：9 语言 compare 键闭环', () => {
     });
 });
 
-describe('styles.css：对照布局与活动高亮', () => {
+describe('css：对照布局与活动高亮', () => {
     test('对照视图 / 窗格 / wrapper / 活动高亮样式存在', () => {
         assert.ok(CSS.includes('.compare-view'));
         assert.ok(CSS.includes('.compare-view.compare-hidden'));
