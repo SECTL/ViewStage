@@ -384,17 +384,17 @@ describe('分隔线比例', () => {
         let rightSync = 0;
         const origLeft = left.sync_layout;
         const origRight = right.sync_layout;
-        left.sync_layout = () => { leftSync += 1; return origLeft(); };
-        right.sync_layout = () => { rightSync += 1; return origRight(); };
+        left.sync_layout = (...args) => { leftSync += 1; return origLeft(...args); };
+        right.sync_layout = (...args) => { rightSync += 1; return origRight(...args); };
         const rendersBefore = fixture.scheduler.instances.map((i) => i.renderCalls.length);
         // 同比例（pointermove 每帧重复调用）：无实际变化 → 跳过
         manager.set_split_ratio(0.5);
         manager.set_split_ratio(0.5);
         assert.equal(leftSync, 0, '比例未变不重复 sync_layout');
         assert.equal(rightSync, 0);
-        // 比例变化：只同步布局补偿，不重绘笔迹
+        // 比例变化：两窗格都重新评估覆盖（都可能被画布边缘推动），未触边则不重绘笔迹
         manager.set_split_ratio(0.3);
-        assert.equal(leftSync, 0, '左窗格原点不变，不重复同步 transform');
+        assert.equal(leftSync, 1, '左窗格同样需要评估覆盖（画布可能被分隔线推动）');
         assert.equal(rightSync, 1);
         await new Promise((r) => setTimeout(r, 0));
         assert.deepEqual(
@@ -435,7 +435,7 @@ describe('分隔线拖动：内容屏幕位置不变，只裁剪窗格', () => {
         };
     }
 
-    test('拖动分隔线：两窗格 view / 图片摆位不变，wrapper 补偿使屏幕位置恒定', async () => {
+    test('拖动分隔线：未触边时 view 不变；触边后画布随分隔线移动；超出时提升 cover', async () => {
         const { manager, fixture } = makeManager();
         const dom = fixture.domElements;
         dom.compareView._rect = { left: 0, top: 0, width: 1600, height: 600 };
@@ -461,34 +461,94 @@ describe('分隔线拖动：内容屏幕位置不变，只裁剪窗格', () => {
         assert.ok(Math.abs(rightView0.canvasY - 0) < 1e-9, `右窗格 canvasY=${rightView0.canvasY}`);
         const leftImg0 = Object.assign({}, dom.comparePaneLeftImage.style);
         const rightImg0 = Object.assign({}, dom.comparePaneRightImage.style);
-        const leftScreen0 = wrapperScreenOrigin(dom, dom.compareView._rect, dom.comparePaneLeft, dom.comparePaneLeftWrapper);
-        const rightScreen0 = wrapperScreenOrigin(dom, dom.compareView._rect, dom.comparePaneRight, dom.comparePaneRightWrapper);
-        // 屏幕位置应等于 root 坐标 canvasX/Y
-        assert.ok(Math.abs(leftScreen0.x - leftView0.canvasX) < 1e-9);
-        assert.ok(Math.abs(rightScreen0.x - rightView0.canvasX) < 1e-9);
-        assert.deepEqual(leftScreen0.t.scale, leftView0.scale);
 
-        for (const ratio of [0.25, 0.75, 0.15, 0.85]) {
-            // 模拟浏览器布局：flexBasis 生效后窗格矩形变化（getBoundingClientRect 同步布局）
+        /** 不变量：画布始终完全覆盖窗格（否则露出无法绘制的空白） */
+        const assertCovered = (label) => {
+            for (const paneId of ['left', 'right']) {
+                const pane = manager.panes[paneId];
+                const rect = dom[`comparePane${paneId === 'left' ? 'Left' : 'Right'}`].getBoundingClientRect();
+                const rr = dom.compareView._rect;
+                const offX = rect.left - rr.left;
+                const offY = rect.top - rr.top;
+                const v = pane.view;
+                const eps = 1e-9;
+                assert.ok(v.canvasX <= offX + eps, `${label} ${paneId} 画布左缘不露出窗格`);
+                assert.ok(v.canvasX + v.canvasW * v.scale >= offX + rect.width - eps,
+                    `${label} ${paneId} 画布右缘覆盖窗格`);
+                assert.ok(v.canvasY <= offY + eps, `${label} ${paneId} 画布上缘不露出窗格`);
+                assert.ok(v.canvasY + v.canvasH * v.scale >= offY + rect.height - eps,
+                    `${label} ${paneId} 画布下缘覆盖窗格`);
+                // wrapper 补偿后屏幕位置（root 坐标）= view.canvasX/Y
+                const wrapper = dom[`comparePane${paneId === 'left' ? 'Left' : 'Right'}Wrapper`];
+                const s = wrapperScreenOrigin(dom, rr, dom[`comparePane${paneId === 'left' ? 'Left' : 'Right'}`], wrapper);
+                assert.ok(Math.abs((s.x - rr.left) - v.canvasX) < eps, `${label} ${paneId} 屏幕 x = canvasX`);
+                assert.ok(Math.abs((s.y - rr.top) - v.canvasY) < eps, `${label} ${paneId} 屏幕 y = canvasY`);
+                assert.ok(Math.abs(s.t.scale - v.scale) < eps, `${label} ${paneId} 屏幕 scale = view.scale`);
+            }
+        };
+
+        // 中段比例：分隔线尚未触及任一侧画布边缘，view 完全不变（只裁切）
+        // 左画布右缘 x=897（ratio≈0.5649 触边），右画布左缘 x=703（ratio≈0.435 触边）
+        for (const ratio of [0.45, 0.5, 0.55]) {
             simulateLayout(dom, ratio);
             manager.set_split_ratio(ratio);
             assert.equal(manager.split_ratio, ratio);
-            // 两窗格 view 完全不变（不重新 fit / 不平移 / 不缩放）
             assert.deepEqual(manager.panes.left.view, leftView0, `ratio=${ratio} 左 view 不变`);
             assert.deepEqual(manager.panes.right.view, rightView0, `ratio=${ratio} 右 view 不变`);
-            // 图片摆位不变
             assert.deepEqual(dom.comparePaneLeftImage.style, leftImg0, `ratio=${ratio} 左图摆位不变`);
             assert.deepEqual(dom.comparePaneRightImage.style, rightImg0, `ratio=${ratio} 右图摆位不变`);
-            // 屏幕位置恒定（仅窗格裁剪边界变化）
-            const ls = wrapperScreenOrigin(dom, dom.compareView._rect, dom.comparePaneLeft, dom.comparePaneLeftWrapper);
-            const rs = wrapperScreenOrigin(dom, dom.compareView._rect, dom.comparePaneRight, dom.comparePaneRightWrapper);
-            assert.ok(Math.abs(ls.x - leftScreen0.x) < 1e-9, `ratio=${ratio} 左屏幕 x 不变`);
-            assert.ok(Math.abs(ls.y - leftScreen0.y) < 1e-9);
-            assert.ok(Math.abs(ls.t.scale - leftScreen0.t.scale) < 1e-9);
-            assert.ok(Math.abs(rs.x - rightScreen0.x) < 1e-9, `ratio=${ratio} 右屏幕 x 不变`);
-            assert.ok(Math.abs(rs.y - rightScreen0.y) < 1e-9);
-            assert.ok(Math.abs(rs.t.scale - rightScreen0.t.scale) < 1e-9);
+            assertCovered(`ratio=${ratio}`);
         }
+
+        // 左窗格变宽越过画布右缘（x=897）：画布随分隔线右移，右缘贴住分隔线，scale 不变
+        simulateLayout(dom, 0.6);
+        manager.set_split_ratio(0.6);
+        const left60 = manager.panes.left.view;
+        const lw60 = 0.6 * (1600 - 12);
+        assert.ok(Math.abs(left60.scale - 1) < 1e-9, `左窗格 scale 仍为 1：${left60.scale}`);
+        assert.ok(Math.abs(left60.canvasX - (lw60 - 1000)) < 1e-9,
+            `左画布随分隔线移动，canvasX=${left60.canvasX} 期望 ${lw60 - 1000}`);
+        assert.ok(Math.abs(left60.canvasX + left60.canvasW * left60.scale - lw60) < 1e-9,
+            '左画布右缘贴住分隔线');
+        assert.deepEqual(dom.comparePaneLeftImage.style, leftImg0, '左图摆位不因拖动改变');
+        // 右窗格此时变窄，view 不动
+        assert.deepEqual(manager.panes.right.view, rightView0);
+        assertCovered('ratio=0.6');
+
+        // 右窗格变宽越过画布左缘（around x=703）：画布随分隔线左移，左缘贴住分隔线
+        simulateLayout(dom, 0.4);
+        manager.set_split_ratio(0.4);
+        const right40 = manager.panes.right.view;
+        const roff40 = 0.4 * (1600 - 12) + 12;
+        assert.ok(Math.abs(right40.scale - 1) < 1e-9, `右窗格 scale 仍为 1：${right40.scale}`);
+        assert.ok(Math.abs(right40.canvasX - roff40) < 1e-9,
+            `右画布随分隔线移动，canvasX=${right40.canvasX} 期望 ${roff40}`);
+        assert.deepEqual(dom.comparePaneLeftImage.style, leftImg0, '左图摆位不因拖动改变');
+        assertCovered('ratio=0.4');
+
+        // 窗格宽度超过画布显示宽度：提升 scale 到新的 cover 并居中（否则必有区域无法覆盖）
+        simulateLayout(dom, 0.25);
+        manager.set_split_ratio(0.25);
+        const right25 = manager.panes.right.view;
+        const roff25 = 0.25 * (1600 - 12) + 12;
+        const rw25 = (1 - 0.25) * (1600 - 12);
+        const cover25 = Math.max(rw25 / 1000, 600 / 600);
+        assert.ok(Math.abs(right25.scale - cover25) < 1e-9,
+            `右窗格 cover 提升，scale=${right25.scale} 期望 ${cover25}`);
+        assert.ok(Math.abs(right25.canvasX - (roff25 + (rw25 - 1000 * cover25) / 2)) < 1e-9);
+        assert.deepEqual(dom.comparePaneLeftImage.style, leftImg0);
+        assertCovered('ratio=0.25');
+
+        simulateLayout(dom, 0.75);
+        manager.set_split_ratio(0.75);
+        const left75 = manager.panes.left.view;
+        const lw75 = 0.75 * (1600 - 12);
+        const cover75 = Math.max(lw75 / 1000, 600 / 600);
+        assert.ok(Math.abs(left75.scale - cover75) < 1e-9,
+            `左窗格 cover 提升，scale=${left75.scale} 期望 ${cover75}`);
+        assert.ok(Math.abs(left75.canvasX - (0 + (lw75 - 1000 * cover75) / 2)) < 1e-9);
+        assert.deepEqual(dom.comparePaneRightImage.style, rightImg0, '右图摆位不变');
+        assertCovered('ratio=0.75');
     });
 
     test('分隔线移动后右窗格落笔坐标仍正确（wrapper 补偿 rect 下）', async () => {
@@ -545,6 +605,84 @@ describe('分隔线拖动：内容屏幕位置不变，只裁剪窗格', () => {
         assert.equal(state.scale, 1.5);
         assert.equal(state.canvasX, 12);
         assert.equal(state.canvasY, -8);
+    });
+
+    test('拖动分隔线：cover 变化的笔迹重绘延后到松手收尾提交', async () => {
+        const { manager, fixture } = makeManager();
+        const dom = fixture.domElements;
+        dom.compareView._rect = { left: 0, top: 0, width: 1600, height: 600 };
+        simulateLayout(dom, 0.5);
+        dom.comparePaneLeftImage.naturalWidth = 1000;
+        dom.comparePaneLeftImage.naturalHeight = 600;
+        dom.comparePaneLeftImage.complete = true;
+        dom.comparePaneRightImage.naturalWidth = 1000;
+        dom.comparePaneRightImage.naturalHeight = 600;
+        dom.comparePaneRightImage.complete = true;
+        await manager.enter();
+        await manager.load_pane_image('right', 'blob:right');
+        await new Promise((r) => setTimeout(r, 0));
+
+        const prevRaf = globalThis.requestAnimationFrame;
+        const queue = [];
+        globalThis.requestAnimationFrame = (fn) => { queue.push(fn); return queue.length; };
+        try {
+            const totalRender = () => fixture.scheduler.instances.reduce((n, i) => n + i.renderCalls.length, 0);
+            const before = totalRender();
+            // 拖到 25%：右窗格宽度 1191 超过画布显示宽度 1000，cover 提升到 1.191
+            simulateLayout(dom, 0.25);
+            dom.compareDivider.emit('pointerdown', { button: 0, pointerId: 1, clientX: 400, preventDefault() {} });
+            assert.equal(manager.split_ratio, 0.25);
+            assert.ok(Math.abs(manager.panes.right.view.scale - 1.191) < 1e-9,
+                `cover 即时生效，scale=${manager.panes.right.view.scale}`);
+            assert.equal(totalRender(), before, '拖動中不触发笔迹重绘（延后到收尾）');
+            dom.compareDivider.emit('pointerup', { pointerId: 1 });
+            while (queue.length) queue.shift()();
+            await new Promise((r) => setTimeout(r, 0));
+            assert.ok(totalRender() > before, '松手后 finish_resize 提交渲染');
+        } finally {
+            globalThis.requestAnimationFrame = prevRaf;
+        }
+    });
+
+    test('拖动分隔线：flex-basis 与右窗格补偿 transform 同帧同步应用（不得延到下一帧 rAF）', async () => {
+        const { manager, fixture } = makeManager();
+        const dom = fixture.domElements;
+        dom.compareView._rect = { left: 0, top: 0, width: 1600, height: 600 };
+        simulateLayout(dom, 0.5);
+        dom.comparePaneLeftImage.naturalWidth = 1000;
+        dom.comparePaneLeftImage.naturalHeight = 600;
+        dom.comparePaneLeftImage.complete = true;
+        dom.comparePaneRightImage.naturalWidth = 1000;
+        dom.comparePaneRightImage.naturalHeight = 600;
+        dom.comparePaneRightImage.complete = true;
+        await manager.enter();
+        await manager.load_pane_image('right', 'blob:right');
+
+        // 模拟浏览器：rAF 只入队不执行 → 若布局补偿被延到下一帧 rAF，
+        // 该帧内 flexBasis 已变（窗格左边界已移动）但 transform 仍是旧值，
+        // 右侧画面先整体偏移一帧再弹回（拖动时表现为抖动）。
+        const prevRaf = globalThis.requestAnimationFrame;
+        const queued = [];
+        globalThis.requestAnimationFrame = (fn) => { queued.push(fn); return queued.length; };
+        try {
+            simulateLayout(dom, 0.25);
+            dom.compareDivider.emit('pointerdown', {
+                button: 0, pointerId: 1, clientX: 400, preventDefault() {},
+            });
+            assert.equal(manager.split_ratio, 0.25);
+            assert.equal(dom.comparePaneLeft.style.flexBasis, '25.0000%',
+                'flex-basis 已立即生效（窗格左边界已移动）');
+            const rightView = manager.panes.right.view;
+            const t = parseTransform(dom.comparePaneRightWrapper.style.transform);
+            assert.ok(t, '右窗格 transform 已写入');
+            // 右窗格新左边界 = 0.25 * (1600 - 12) + 12 = 409
+            assert.equal(t.x, rightView.canvasX - 409,
+                'transform 必须在同一帧内完成补偿，不得等待额外 rAF');
+        } finally {
+            globalThis.requestAnimationFrame = prevRaf;
+            // 清理本用例可能遗留的 rAF 队列（若实现改为 rAF 会入队）
+            queued.length = 0;
+        }
     });
 });
 

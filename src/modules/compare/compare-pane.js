@@ -116,8 +116,10 @@ export function create_compare_pane(options = {}) {
 
     /**
      * 對照視圖根元素：view.canvasX/canvasY 的座標參考系。
-     * 分隔線拖動只改窗格裁剪邊界（pane rect），wrapper 本地 transform 以
-     * (view.canvasX/Y - paneOffset) 補償，從而使內容在 root 座標系中固定不動。
+     * 分隔線拖動改窗格邊界（pane rect），wrapper 本地 transform 以
+     * (view.canvasX/Y - paneOffset) 補償：窗格變窄時內容在 root 座標系中固定
+     * 不動（只多裁切）；窗格變寬至畫布邊緣抵達分隔線時，sync_layout 會平移
+     * 畫布（或提升 scale）以維持 cover，內容隨分隔線一起移動，不留無法批注的空白。
      */
     const rootElement = root || (element && element.parentNode) || null;
 
@@ -353,12 +355,53 @@ export function create_compare_pane(options = {}) {
     }
 
     /**
-     * 佈局變化（如分隔線拖動改變窗格邊界）後同步 wrapper 補償變換。
-     * 只重算窗格偏移並刷新 transform，不改動 view（不重新 fit / 不平移 / 不縮放）。
+     * 佈局變化（如分隔線拖動改變窗格邊界）後同步本窗格：
+     *   1) 重算窗格視口與 cover 下限，維持「畫布完全覆蓋窗格」不變式——
+     *      窗格變窄時只裁切不改 view；窗格變寬時若畫布邊緣已抵達分隔線，
+     *      把畫布平移（夾緊 canvasX/Y）隨分隔線一起移動；若窗格已超過畫布
+     *      當前顯示尺寸，提升 scale 到新的 cover 並居中（否則必然露出無法
+     *      批注的空白）。
+     *   2) 只刷新 wrapper 補償變換；不重新 fit 未越界的縮放/平移。
+     * @param {{deferRender?: boolean}} [options] deferRender=true 時僅標記待更新，
+     *   表面尺寸/DPR 與筆跡重繪由拖動收尾的 finish_resize() 一次性完成。
      */
-    function sync_layout() {
+    function sync_layout(options = {}) {
         if (destroyed) return;
+        const beforeScale = view.scale;
+        const beforeX = view.canvasX;
+        const beforeY = view.canvasY;
+        const cw = Math.max(1, Number(view.canvasW) || 1);
+        const ch = Math.max(1, Number(view.canvasH) || 1);
+        const { vw, vh } = _pane_viewport();
+        if (vw > 0 && vh > 0) {
+            const cover = Math.max(vw / cw, vh / ch);
+            if (Number.isFinite(cover) && cover > 0) {
+                fitScale = cover;
+                if (!(Number(view.scale) >= fitScale)) {
+                    view.scale = fitScale;
+                    const off = _pane_offset();
+                    view.canvasX = off.x + (vw - cw * fitScale) / 2;
+                    view.canvasY = off.y + (vh - ch * fitScale) / 2;
+                } else {
+                    _clamp_view_to_pane();
+                }
+            }
+        }
         _apply_transform();
+        const changed = view.scale !== beforeScale
+            || view.canvasX !== beforeX
+            || view.canvasY !== beforeY;
+        if (!changed) return;
+        if (options.deferRender === true) {
+            // 仅平移（画布随分隔线移动）无需重建表面/重绘：canvas 坐标空间渲染
+            // 由 wrapper transform 独家承担位移；只有 scale 变化才影响 dpr/笔迹精度。
+            if (view.scale !== beforeScale) resizeRenderPending = true;
+            return;
+        }
+        resizeRenderPending = false;
+        _size_fallback_canvas();
+        _sync_view();
+        schedule_render();
     }
 
     /**
@@ -383,7 +426,8 @@ export function create_compare_pane(options = {}) {
      * sw = cw*scale、sh = ch*scale，在 root 座標系中
      *   canvasX ∈ [off.x + vw - sw, off.x]，canvasY ∈ [off.y + vh - sh, off.y]。
      * 若因尚未重新 fit 導致 sw < vw（範圍倒置），退化為居中而不產生 NaN/反向夾緊。
-     * 注意：僅在縮放/平移後調用；分隔線拖動 sync_layout() 不調用、不改 view。
+     * 注意：僅在縮放/平移後調用；分隔線拖動 sync_layout() 會重新評估覆蓋並
+     * 在畫布邊緣抵達分隔線時推動畫布（見 sync_layout）。
      */
     function _clamp_view_to_pane() {
         const cw = Math.max(1, Number(view.canvasW) || 1);

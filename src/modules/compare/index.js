@@ -110,7 +110,6 @@ export function create_compare_manager(options = {}) {
     let resizeHandler = null;
     let resizeTimer = null;
     let resizeFrameId = null;
-    let layoutFrameId = null;
     let lastResizeSignature = null;
 
     // ---------- DOM ----------
@@ -229,19 +228,18 @@ export function create_compare_manager(options = {}) {
         // 直接返回，避免無謂的 sync_layout
         if (ratioApplied && !ratioChanged && !styleChanged) return;
         ratioApplied = true;
-        // 左窗格原點固定在 root 左側，只有右窗格的 root 偏移會隨分隔線改變；
-        // 僅同步右側 wrapper，避免每幀重算不變的左側 transform。
-        if (source === 'drag' && typeof requestAnimationFrame === 'function') {
-            if (layoutFrameId !== null) return;
-            layoutFrameId = requestAnimationFrame(() => {
-                layoutFrameId = null;
-                const rightPane = panes[COMPARE_PANE_RIGHT];
-                if (rightPane && typeof rightPane.sync_layout === 'function') rightPane.sync_layout();
-            });
-            return;
+        // 兩窗格視口都隨分隔線改變：各自在**同一幀、同步**重算覆蓋（畫布抵達
+        // 分隔線時隨其平移；窗格超過畫布顯示尺寸時提升 scale）並刷新 wrapper
+        // 補償變換。若延到下一幀 rAF 才補償，新佈局先上屏而補償仍是舊值，右側
+        // 畫面會被整體偏移一幀再彈回，拖動時表現為抖動。拖動事件已由 splitter
+        // 按 rAF 合幀，這裡再包一層 rAF 只會多引入一幀延遲。
+        // 拖動中僅標記待更新，表面尺寸/DPR 與筆跡重繪留到拖動收尾 finish_resize()。
+        const deferRender = source === 'drag';
+        for (const paneId of COMPARE_PANES) {
+            const pane = panes[paneId];
+            if (!pane || typeof pane.sync_layout !== 'function') continue;
+            pane.sync_layout(deferRender ? { deferRender: true } : undefined);
         }
-        const rightPane = panes[COMPARE_PANE_RIGHT];
-        if (rightPane && typeof rightPane.sync_layout === 'function') rightPane.sync_layout();
     }
 
     function ensure_splitter() {
@@ -255,6 +253,14 @@ export function create_compare_manager(options = {}) {
             onDragState: (dragging) => {
                 if (v.divider && v.divider.classList) {
                     v.divider.classList.toggle('compare-divider-dragging', dragging);
+                }
+                // 拖動收尾：把拖動期間延後（deferRender）的表面尺寸/DPR 與筆跡
+                // 重繪一次性提交（無待更新時 finish_resize 為空操作）。
+                if (!dragging) {
+                    for (const paneId of COMPARE_PANES) {
+                        const pane = panes[paneId];
+                        if (pane && typeof pane.finish_resize === 'function') pane.finish_resize();
+                    }
                 }
             },
         });
@@ -389,10 +395,6 @@ export function create_compare_manager(options = {}) {
     async function exit() {
         if (destroyed || !active) return { exited: false, cancelled: false };
         detach_resize();
-        if (layoutFrameId !== null) {
-            if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(layoutFrameId);
-            layoutFrameId = null;
-        }
         // 銷燬前先收集兩窗格快照（快照內含 imageMeta，供主線程匹配 imageList 條目回存）
         const allSnapshots = {};
         for (const paneId of COMPARE_PANES) {
