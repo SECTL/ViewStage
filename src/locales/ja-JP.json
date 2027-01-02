@@ -331,5 +331,19 @@
     "config": {
         "recoveryTitle": "設定が復元されました",
         "recoveryMessage": "以下の設定が無効だったため、デフォルトに復元されました："
+    },
+    "trapezoid": {
+        "title": "台形補正",
+        "hint": "印刷コーナーを自動検出、または4つの角を表示エリアにドラッグ",
+        "auto": "印刷コーナーを自動検出",
+        "autoDetecting": "印刷コーナーを検出中…",
+        "autoSuccess": "検出完了。四隅を確認して適用してください",
+        "autoFailed": "コーナーが検出できません。手動でドラッグしてください"
+,
+        "apply": "補正を適用",
+        "cancel": "キャンセル",
+        "reset": "四隅をリセット",
+        "firstRunPrompt": "書画カメラを検出しました。台形補正を今すぐ調整しますか？",
+        "firstRunTitle": "台形補正"
     }
 }

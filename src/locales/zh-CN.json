@@ -338,5 +338,19 @@
     "config": {
         "recoveryTitle": "配置已恢复",
         "recoveryMessage": "以下配置项存在异常，已自动恢复为默认值："
+    },
+    "trapezoid": {
+        "title": "梯形校正",
+        "hint": "自动识别丝印角标，或手动拖动四个角点到展示区边缘",
+        "auto": "自动识别丝印角",
+        "autoDetecting": "正在识别丝印角标…",
+        "autoSuccess": "识别成功，请确认四角后应用",
+        "autoFailed": "未识别到丝印角标，请手动拖动四角"
+,
+        "apply": "应用校正",
+        "cancel": "取消",
+        "reset": "重置四角",
+        "firstRunPrompt": "检测到展台设备，是否现在标定梯形校正？",
+        "firstRunTitle": "梯形校正"
     }
 }

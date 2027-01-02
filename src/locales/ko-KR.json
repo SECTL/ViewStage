@@ -331,5 +331,19 @@
     "config": {
         "recoveryTitle": "설정이 복구되었습니다",
         "recoveryMessage": "다음 설정이 유효하지 않아 기본값으로 복구되었습니다:"
+    },
+    "trapezoid": {
+        "title": "사다리꼴 보정",
+        "hint": "인쇄된 모서리를 자동 인식하거나 네 꼭짓점을 표시 영역으로 드래그",
+        "auto": "인쇄된 모서리 자동 인식",
+        "autoDetecting": "인쇄된 모서리 인식 중…",
+        "autoSuccess": "인식 완료. 네 모서리를 확인 후 적용하세요",
+        "autoFailed": "모서리를 인식하지 못했습니다. 직접 드래그해 주세요"
+,
+        "apply": "보정 적용",
+        "cancel": "취소",
+        "reset": "네 모서리 초기화",
+        "firstRunPrompt": "문서카메라가 감지되었습니다. 지금 사다리꼴 보정을 설정할까요?",
+        "firstRunTitle": "사다리꼴 보정"
     }
 }

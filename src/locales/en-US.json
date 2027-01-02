@@ -338,5 +338,19 @@
     "config": {
         "recoveryTitle": "Settings Recovered",
         "recoveryMessage": "The following settings were invalid and have been restored to defaults:"
+    },
+    "trapezoid": {
+        "title": "Trapezoid Correction",
+        "hint": "Detect printed corner marks automatically, or drag the four handles to the display area",
+        "auto": "Detect Printed Corners",
+        "autoDetecting": "Detecting printed corner marks…",
+        "autoSuccess": "Corners detected. Review and apply.",
+        "autoFailed": "Corner marks not found. Drag the corners manually."
+,
+        "apply": "Apply Correction",
+        "cancel": "Cancel",
+        "reset": "Reset Corners",
+        "firstRunPrompt": "Visualiser detected. Calibrate trapezoid correction now?",
+        "firstRunTitle": "Trapezoid Correction"
     }
 }

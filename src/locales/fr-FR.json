@@ -331,5 +331,19 @@
     "config": {
         "recoveryTitle": "Paramètres récupérés",
         "recoveryMessage": "Les paramètres suivants étaient invalides et ont été restaurés aux valeurs par défaut :"
+    },
+    "trapezoid": {
+        "title": "Correction trapézoïdale",
+        "hint": "Détecter les coins imprimés automatiquement, ou glisser les quatre poignées",
+        "auto": "Détecter les coins imprimés",
+        "autoDetecting": "Détection des repères imprimés…",
+        "autoSuccess": "Coins détectés. Vérifiez puis appliquez.",
+        "autoFailed": "Repères introuvables. Déplacez les coins manuellement."
+,
+        "apply": "Appliquer",
+        "cancel": "Annuler",
+        "reset": "Réinitialiser",
+        "firstRunPrompt": "Caméra de document détectée. Calibrer la correction trapézoïdale maintenant ?",
+        "firstRunTitle": "Correction trapézoïdale"
     }
 }

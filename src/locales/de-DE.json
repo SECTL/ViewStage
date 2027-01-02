@@ -331,5 +331,19 @@
     "config": {
         "recoveryTitle": "Einstellungen wiederhergestellt",
         "recoveryMessage": "Die folgenden Einstellungen waren ungültig und wurden auf die Standardwerte zurückgesetzt:"
+    },
+    "trapezoid": {
+        "title": "Trapezoid-Korrektur",
+        "hint": "Gedruckte Eckmarken automatisch erkennen oder vier Punkte manuell ziehen",
+        "auto": "Gedruckte Ecken erkennen",
+        "autoDetecting": "Gedruckte Eckmarken werden erkannt…",
+        "autoSuccess": "Ecken erkannt. Bitte prüfen und anwenden.",
+        "autoFailed": "Keine Eckmarken gefunden. Bitte Ecken manuell ziehen."
+,
+        "apply": "Anwenden",
+        "cancel": "Abbrechen",
+        "reset": "Ecken zurücksetzen",
+        "firstRunPrompt": "Dokumentenkamera erkannt. Trapez-Korrektur jetzt kalibrieren?",
+        "firstRunTitle": "Trapezoid-Korrektur"
     }
 }

@@ -24,6 +24,9 @@ import { InputSource, DragTapSource, PinchZoomSourceV2, ZoomWallDamper, TOLERANC
 import { MOMENTUM_MAX_SPEED, momentum_friction_base, momentum_clamp_factor } from './modules/gesture/momentum.js';
 import { CameraManager } from './modules/camera/camera.js'; // camera_format_blob_to_data_url 为死导入，已移除
 import { stream_track_info, stream_resolution } from './modules/camera/camera-stream.js';
+import { create_trapezoid_calibration } from './modules/camera/trapezoid-calibration.js';
+import { sanitize_trapezoid_profiles, set_trapezoid_profile, get_trapezoid_profile, is_trapezoid_active } from './modules/camera/trapezoid-config.js';
+import { CAMERA_USB_VID, needs_trapezoid_calibration, match_camera_model } from './modules/camera/trapezoid-params.js';
 import { resetContextState } from './modules/canvas/context-state.js'; // updateContextState 包装器已死，随其移除导入
 import { renderStrokesToContext, getPenEffectMode } from './modules/canvas/stroke-renderer.js';
 import { create_render_backend_scheduler } from './modules/canvas/render-backend/index.js'; // 渲染后端调度（Canvas2D / WebGPU 隔离层）
@@ -1228,6 +1231,8 @@ let state = {
     cameraResolutionAuto: true,
     cameraActualWidth: null,
     cameraActualHeight: null,
+    trapezoidProfiles: null,
+    trapezoidWebGL: false,
     wasCameraOpenBeforeMinimize: false,
     currentImage: null,
     imageList: [],
@@ -1382,6 +1387,98 @@ let dom = {};  // DOM 元素引用缓存
 window.dom = dom;
 window.state = state;
 
+// 梯形校正向导：复用当前摄像头流，不重复 getUserMedia；设置窗通过事件唤起
+const trapezoidCalibration = create_trapezoid_calibration({
+    dom: {
+        get overlay() { return dom.trapezoidOverlay; },
+        get stage() { return dom.trapezoidStage; },
+        get video() { return dom.trapezoidVideo; },
+        get guides() { return dom.trapezoidGuides; },
+        get polygon() { return dom.trapezoidPolygon; },
+        get gridH() { return dom.trapezoidGridH; },
+        get gridV() { return dom.trapezoidGridV; },
+        get handles() { return dom.trapezoidHandles; },
+        get applyBtn() { return dom.trapezoidApply; },
+        get cancelBtn() { return dom.trapezoidCancel; },
+        get resetBtn() { return dom.trapezoidReset; },
+        get autoBtn() { return dom.trapezoidAuto; },
+        get statusEl() { return dom.trapezoidStatus; },
+    },
+    getModel: () => cachedCameraModel,
+    onStatus: (key) => {
+        const el = dom.trapezoidStatus;
+        if (!el) return;
+        const map = {
+            detecting: 'trapezoid.autoDetecting',
+            success: 'trapezoid.autoSuccess',
+            failed: 'trapezoid.autoFailed',
+        };
+        const i18nKey = map[key];
+        const text = i18nKey ? window.i18n?.format_translate?.(i18nKey) : '';
+        el.textContent = text && text !== i18nKey ? text : '';
+    },
+    getStream: () => state.cameraStream,
+    getInitialCorners: () => {
+        const track = state.cameraStream?.getVideoTracks?.()?.[0];
+        const deviceId = track?.getSettings?.()?.deviceId || state.defaultCameraId;
+        return get_trapezoid_profile(state.trapezoidProfiles, deviceId)?.corners || null;
+    },
+    invoke: (cmd, args) => window.__TAURI__?.core?.invoke(cmd, args),
+    onApply: async ({ corners }) => {
+        const track = state.cameraStream?.getVideoTracks?.()?.[0];
+        const deviceId = track?.getSettings?.()?.deviceId || state.defaultCameraId;
+        const profiles = set_trapezoid_profile(state.trapezoidProfiles, deviceId, { corners, enabled: true });
+        state.trapezoidProfiles = profiles;
+        cameraManager.applyTrapezoid();
+        if (window.__TAURI__) {
+            await window.__TAURI__.core.invoke('settings_save_all', { settings: { trapezoidProfiles: profiles } });
+            await window.__TAURI__.event.emit('settings-changed', { trapezoidProfiles: profiles });
+        }
+        console.log('梯形校正已保存:', deviceId || 'default');
+    },
+});
+
+/**
+ * 展台首次未标定提示：
+ * 通过 HID PID 精确命中需校正机型，且当前设备尚无有效校正配置时询问一次。
+ */
+let trapezoidPromptShown = false;
+let cachedCameraModel = null;
+async function main_ensure_camera_model() {
+    if (cachedCameraModel) return cachedCameraModel;
+    try {
+        const pid = await window.__TAURI__?.core?.invoke('camera_light_pid');
+        cachedCameraModel = match_camera_model({ vid: CAMERA_USB_VID, pid });
+    } catch (_) {}
+    return cachedCameraModel;
+}
+async function main_prompt_trapezoid_calibration() {
+    if (trapezoidPromptShown || !state.isCameraOpen || !window.__TAURI__) return;
+    const ask = window.__TAURI__?.dialog?.ask;
+    if (!ask) return;
+    let pid = null;
+    try { pid = await window.__TAURI__.core.invoke('camera_light_pid'); } catch (_) {}
+    if (!needs_trapezoid_calibration({ vid: CAMERA_USB_VID, pid })) return;
+    trapezoidPromptShown = true;
+    const track = state.cameraStream?.getVideoTracks?.()?.[0];
+    const deviceId = track?.getSettings?.()?.deviceId || state.defaultCameraId;
+    if (is_trapezoid_active(state.trapezoidProfiles, deviceId)) return;
+    const translate = (key, fallback) => {
+        const value = window.i18n?.format_translate(key);
+        return (value && value !== key) ? value : fallback;
+    };
+    try {
+        const confirmed = await ask(
+            translate('trapezoid.firstRunPrompt', '检测到展台设备，是否现在标定梯形校正？'),
+            { title: translate('trapezoid.firstRunTitle', '梯形校正'), kind: 'info' }
+        );
+        if (confirmed) void (async () => {
+            await main_ensure_camera_model();
+            await trapezoidCalibration.autoCalibrate();
+        })();
+    } catch (_) {}
+}
+
 // 自动更新控制器：启动后延迟检查、后台静默下载。定时器只活在主窗口，
 // 安装必须经用户确认（on_ready 里弹确认框），绝不自动安装。
 const autoUpdate = create_auto_update_controller({
@@ -1414,6 +1511,8 @@ const cameraManager = new CameraManager({
         }
     },
     showErrorDialog: (t, d) => main_show_error_dialog(t, d),
+    closeTrapezoidCalibration: () => trapezoidCalibration?.close(),
+    promptTrapezoidCalibration: () => main_prompt_trapezoid_calibration(),
     showSidebarIfHidden: () => main_show_sidebar_if_hidden(),
     saveImageToList: (img, name, filter) => main_save_image_to_list_no_highlight(img, name, filter),
     updateSidebarContent: () => main_update_sidebar_content(),
@@ -1556,6 +1655,26 @@ function main_setup_app_events() {
     }).catch(err => {
         console.error('switch-camera 事件监听失败:', err);
     });
+
+    listen('trapezoid-calibrate-request', () => {
+        if (!state.isCameraOpen) return;
+        void (async () => {
+            await main_ensure_camera_model();
+            await trapezoidCalibration.open();
+        })();
+    }).catch(err => {
+        console.error('trapezoid-calibrate-request 事件监听失败:', err);
+    });
+
+    listen('trapezoid-auto-calibrate-request', () => {
+        if (!state.isCameraOpen) return;
+        void (async () => {
+            await main_ensure_camera_model();
+            await trapezoidCalibration.autoCalibrate();
+        })();
+    }).catch(err => {
+        console.error('trapezoid-auto-calibrate-request 事件监听失败:', err);
+    });
     
     listen('settings-changed', (event) => {
         const settings = event.payload;
@@ -1578,6 +1697,14 @@ function main_setup_app_events() {
         
         if (settings.cameraResolutionAuto !== undefined) {
             state.cameraResolutionAuto = settings.cameraResolutionAuto !== false;
+        }
+        if (settings.trapezoidProfiles !== undefined) {
+            state.trapezoidProfiles = sanitize_trapezoid_profiles(settings.trapezoidProfiles);
+            cameraManager.applyTrapezoid();
+        }
+        if (settings.trapezoidWebGL !== undefined) {
+            state.trapezoidWebGL = settings.trapezoidWebGL === true;
+            cameraManager.applyTrapezoid();
         }
         if (settings.cameraWidth !== undefined && settings.cameraHeight !== undefined) {
             const changed = settings.cameraWidth !== state.cameraWidth

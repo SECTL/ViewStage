@@ -331,5 +331,19 @@
     "config": {
         "recoveryTitle": "Ajustes recuperados",
         "recoveryMessage": "Los siguientes ajustes no eran válidos y se han restaurado a los valores predeterminados:"
+    },
+    "trapezoid": {
+        "title": "Corrección trapezoidal",
+        "hint": "Detectar esquinas impresas automáticamente o arrastrar los cuatro puntos",
+        "auto": "Detectar esquinas impresas",
+        "autoDetecting": "Detectando marcas de esquina…",
+        "autoSuccess": "Esquinas detectadas. Revise y aplique.",
+        "autoFailed": "No se detectaron marcas. Arrastre las esquinas manualmente."
+,
+        "apply": "Aplicar",
+        "cancel": "Cancelar",
+        "reset": "Restablecer esquinas",
+        "firstRunPrompt": "Se detectó una cámara de documento. ¿Calibrar ahora la corrección trapezoidal?",
+        "firstRunTitle": "Corrección trapezoidal"
     }
 }

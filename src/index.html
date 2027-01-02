@@ -27,6 +27,7 @@
     <link rel="stylesheet" href="css/main/09-sidebar.css">
     <link rel="stylesheet" href="css/main/10-panels.css">
     <link rel="stylesheet" href="css/main/11-blackboard.css">
+    <link rel="stylesheet" href="css/main/12-trapezoid.css">
     <!-- 防闪烁引导（同步内联、非 module）：首次绘制前把上次外观写进 <html>。
          只同步读 localStorage，不阻塞、不抛错（try/catch）；缓存缺失或字段非法时保留
          静态默认（data-mode="light" data-accent="blue"），绝不用默认值覆盖已有 dataset。
@@ -96,7 +97,10 @@
             <div class="canvas-container" id="canvasContainer">
                 <div class="canvas-wrapper" id="canvasWrapper">
                     <img id="imageElement" class="image-element" alt="">
-                    <video id="cameraVideo" class="camera-video" autoplay playsinline muted></video>
+                    <div class="trapezoid-view" id="trapezoidView">
+                        <video id="cameraVideo" class="camera-video" autoplay playsinline muted></video>
+                    </div>
+                    <canvas id="trapezoidCanvas" class="trapezoid-canvas"></canvas>
                 </div>
                 <!-- 双图对照视图（初始隐藏；由 main.js 对照管理器接管） -->
                 <div class="compare-view compare-hidden" id="compareView" hidden>
@@ -314,6 +318,35 @@
                         <span data-i18n="toolbar.image">图片</span>
                     </button>
                 </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- 梯形校正向导：复用当前摄像头流，拖动四角标定 A4/纸张区域 -->
+    <div class="trapezoid-overlay" id="trapezoidOverlay" hidden>
+        <div class="trapezoid-dialog">
+            <div class="trapezoid-head">
+                <span class="trapezoid-title" data-i18n="trapezoid.title">梯形校正</span>
+                <span class="trapezoid-hint" data-i18n="trapezoid.hint">自动识别丝印角标，或手动拖动四个角点到展示区边缘</span>
+                <span class="trapezoid-status" id="trapezoidStatus"></span>
+            </div>
+            <div class="trapezoid-stage" id="trapezoidStage">
+                <video class="trapezoid-video" id="trapezoidVideo" autoplay playsinline muted></video>
+                <svg class="trapezoid-guides" id="trapezoidGuides" viewBox="0 0 1000 1000" preserveAspectRatio="none">
+                    <polygon id="trapezoidPolygon" points="100,100 900,100 900,900 100,900"></polygon>
+                    <line id="trapezoidGridH" x1="0" y1="500" x2="1000" y2="500"></line>
+                    <line id="trapezoidGridV" x1="500" y1="0" x2="500" y2="1000"></line>
+                    <circle class="trapezoid-handle" data-corner="0" cx="100" cy="100" r="18"></circle>
+                    <circle class="trapezoid-handle" data-corner="1" cx="900" cy="100" r="18"></circle>
+                    <circle class="trapezoid-handle" data-corner="2" cx="900" cy="900" r="18"></circle>
+                    <circle class="trapezoid-handle" data-corner="3" cx="100" cy="900" r="18"></circle>
+                </svg>
+            </div>
+            <div class="trapezoid-actions">
+                <button type="button" id="trapezoidAuto" data-i18n="trapezoid.auto">自动识别丝印角</button>
+                <button type="button" id="trapezoidReset" data-i18n="trapezoid.reset">重置四角</button>
+                <button type="button" id="trapezoidCancel" data-i18n="trapezoid.cancel">取消</button>
+                <button type="button" class="primary" id="trapezoidApply" data-i18n="trapezoid.apply">应用校正</button>
             </div>
         </div>
     </div>

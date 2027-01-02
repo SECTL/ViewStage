@@ -1,5 +1,10 @@
 import { negotiate_camera_resolution } from './camera-resolution.js';
 import { can_reuse_camera_stream, stream_track_info } from './camera-stream.js';
+import { create_trapezoid_renderer } from './trapezoid-renderer.js';
+import { effective_trapezoid_homography, get_trapezoid_profile } from './trapezoid-config.js';
+import { compute_zero_copy_trapezoid, css_matrix3d_string, trapezoid_display_box, TRAPEZOID_COMPOSITOR_PADDING_RGB } from './trapezoid-compositor.js';
+import { rectified_output_size, DEFAULT_TRAPEZOID_ASPECT } from './trapezoid-math.js';
+
 export class CameraManager {
     constructor(deps) {
         this.d = deps;
@@ -8,6 +13,15 @@ export class CameraManager {
             rotation: -1, isMirrored: null
         };
         this._deferred_camera_setup = false;
+        this._trapezoidRenderer = null;
+        this._trapezoidMode = null;
+        this._trapezoidRaf = 0;
+        this._trapezoidVfc = 0;
+        this._trapezoidLastMediaTime = -1;
+        this._trapezoidVfcFallback = 0;
+        this._trapezoidOutputSize = null;
+        this._trapezoidPreviewSize = null;
+        this._trapezoidActiveKey = null;
         // 系统深浅色切换（system 模式）时重刷无摄像头文案：样式由 mode 派生
         try {
             deps.ThemeManager?.theme_on_mode_change?.(() => this.refreshNoCameraMessageStyle());
@@ -155,41 +169,50 @@ export class CameraManager {
 
         this.hideNoCameraMessage();
 
-        const videoTrack = state.cameraStream.getVideoTracks()[0];
         const settings = videoTrack.getSettings();
-        const label = videoTrack.label.toLowerCase();
-        state.isMirrored = label.includes('front') || label.includes('user') || label.includes('前置') || settings.facingMode === 'user';
+        this._apply_mirror_from_track(videoTrack);
 
         this._createVideo();
+        this.applyTrapezoid();
         this.d.updatePhotoButtonState();
         this.d.deleteSidebarSelection();
         if (window.__lightAvailable && this.d.dom.btnLight) {
             this.d.dom.btnLight.style.display = '';
-            if (window.__savedLightState) {
-                try {
-                    // 等待 HID 写入成功后再更新 UI；失败则回滚状态，
-                    // 避免下次开摄像头误恢复一盏实际没开的灯
-                    await window.__TAURI__.core.invoke('camera_light_on');
-                    window.__lightOn = true;
-                    this.d.dom.btnLight.classList.add('active');
-                    const img = this.d.dom.btnLight.querySelector('img');
-                    if (img) img.src = this.d.ThemeManager.theme_fetch_icon_path('light');
-                } catch (e) {
-                    console.error('展台灯自动开启失败:', e);
-                    window.__lightOn = false;
-                    window.__savedLightState = false;
-                    this.d.dom.btnLight.classList.remove('active');
-                    const img = this.d.dom.btnLight.querySelector('img');
-                    if (img) img.src = this.d.ThemeManager.theme_fetch_icon_path('light-off');
+            try {
+                // 先查询硬件真实状态：设备端已关闭时不再按旧缓存盲目开灯
+                const [isOn] = await window.__TAURI__.core.invoke('camera_light_get_state');
+                let actualOn = isOn === true;
+                if (window.__savedLightState && !actualOn) {
+                    const [confirmed] = await window.__TAURI__.core.invoke('camera_light_on');
+                    actualOn = confirmed === true;
                 }
+                window.__lightOn = actualOn;
+                window.__savedLightState = actualOn;
+                this.d.dom.btnLight.classList.toggle('active', actualOn);
+                const img = this.d.dom.btnLight.querySelector('img');
+                if (img) img.src = this.d.ThemeManager.theme_fetch_icon_path(actualOn ? 'light' : 'light-off');
+            } catch (e) {
+                console.error('展台灯状态恢复失败:', e);
+                window.__lightOn = false;
+                window.__savedLightState = false;
+                this.d.dom.btnLight.classList.remove('active');
+                const img = this.d.dom.btnLight.querySelector('img');
+                if (img) img.src = this.d.ThemeManager.theme_fetch_icon_path('light-off');
             }
         }
 
-        console.log('摄像头已打开:', videoTrack.label || '未知设备', '分辨率:', settings.width, 'x', settings.height);
+        // 展台按 PID 判定需校正机型，首次未标定时提示（非支持设备静默跳过）
+        this.d.promptTrapezoidCalibration?.();
+
+        console.log('摄像头已打开:', videoTrack.label || '未知设备', '分辨率:', settings.width, 'x', settings.height,
+            auto ? '(自动最高可用)' : '(手动选择)');
     }
 
     async close() {
         const { state, dom } = this.d;
+        this._disableTrapezoidView();
+        if (dom.trapezoidView) dom.trapezoidView.style.display = 'none';
+        this.d.closeTrapezoidCalibration?.();
         if (state.cameraStream) {
             state.cameraStream.getTracks().forEach(track => track.stop());
             state.cameraStream = null;
@@ -309,27 +332,154 @@ export class CameraManager {
 
     // === 视频渲染 ===
 
-    _createVideo() {
-        const { state, dom } = this.d;
-        const video = dom.cameraVideo;
-        if (!video) { console.error('找不到 video 元素素'); return; }
-        video.srcObject = state.cameraStream;
-        video.play();
-        video.onloadedmetadata = () => {
-            state.isCameraReady = true;
-            console.log('摄像头视频就绪:', video.videoWidth, 'x', video.videoHeight);
-            this.updateVideoStyle();
-            video.style.display = 'block';
-        };
+    _ensureTrapezoidRenderer() {
+        const canvas = this.d.dom?.trapezoidCanvas;
+        if (!canvas) return null;
+        if (!this._trapezoidRenderer) this._trapezoidRenderer = create_trapezoid_renderer(canvas);
+        return this._trapezoidRenderer;
     }
 
-    updateVideoStyle() {
+    _stopTrapezoidLoop() {
+        if (this._trapezoidRaf) {
+            if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(this._trapezoidRaf);
+            this._trapezoidRaf = 0;
+        }
+        if (this._trapezoidVfc) {
+            if (typeof cancelVideoFrameCallback === 'function') {
+                try { cancelVideoFrameCallback(this._trapezoidVfc); } catch (_) {}
+            }
+            this._trapezoidVfc = 0;
+        }
+        this._trapezoidLastMediaTime = -1;
+        if (this._trapezoidVfcFallback) {
+            clearTimeout(this._trapezoidVfcFallback);
+            this._trapezoidVfcFallback = 0;
+        }
+    }
+
+    /** WebGL 模式帧同步：优先 rVFC，抑制或不支持时降级 RAF + currentTime 去重 */
+    _startTrapezoidLoop(forceRaf = false) {
+        const { state, dom } = this.d;
+        const video = dom?.cameraVideo;
+        if (!video || !state.isCameraOpen || dom?.trapezoidCanvas?.style.display !== 'block') return;
+        this._stopTrapezoidLoop();
+        const isActive = () => this.d.state.isCameraOpen
+            && this.d.dom?.trapezoidCanvas?.style.display === 'block'
+            && this.d.state.trapezoidWebGL === true;
+
+        if (!forceRaf && typeof video.requestVideoFrameCallback === 'function') {
+            let gotFrame = false;
+            const onFrame = () => {
+                this._trapezoidVfc = 0;
+                if (!isActive()) return;
+                gotFrame = true;
+                this._trapezoidRenderer?.render(video);
+                this._trapezoidVfc = video.requestVideoFrameCallback(onFrame);
+            };
+            this._trapezoidVfc = video.requestVideoFrameCallback(onFrame);
+            this._trapezoidVfcFallback = setTimeout(() => {
+                this._trapezoidVfcFallback = 0;
+                if (!gotFrame && isActive()) this._startTrapezoidLoop(true);
+            }, 250);
+            if (typeof this._trapezoidVfcFallback?.unref === 'function') this._trapezoidVfcFallback.unref();
+            return;
+        }
+        if (typeof requestAnimationFrame !== 'function') return;
+        const tick = () => {
+            this._trapezoidRaf = 0;
+            if (!isActive()) return;
+            const t = video.currentTime;
+            if (t !== this._trapezoidLastMediaTime) {
+                this._trapezoidLastMediaTime = t;
+                this._trapezoidRenderer?.render(video);
+            }
+            this._trapezoidRaf = requestAnimationFrame(tick);
+        };
+        this._trapezoidRaf = requestAnimationFrame(tick);
+    }
+
+    /** WebGL 预览画布按统一显示框 × dpr 分配，宽高比与 CSS 合成框严格一致 */
+    _trapezoid_preview_size(outputSize, displayBox) {
+        const dpr = Math.min(Math.max(1, globalThis.devicePixelRatio || 1), 2);
+        const baseW = displayBox?.width || outputSize?.width || 1000;
+        const baseH = displayBox?.height || outputSize?.height || 700;
+        let w = Math.max(1, Math.round(baseW * dpr));
+        let h = Math.max(1, Math.round(baseH * dpr));
+        if (outputSize) {
+            const k = Math.min(1, outputSize.width / w, outputSize.height / h);
+            if (k < 1) {
+                w = Math.max(1, Math.round(w * k));
+                h = Math.max(1, Math.round(h * k));
+            }
+        }
+        return { width: w, height: h };
+    }
+
+    /** 统一输出显示框：CSS 合成与 WebGL 预览共用，保证尺寸、位置、比例一致 */
+    _trapezoid_display_box(outputSize) {
+        return trapezoid_display_box(outputSize, this.d.DRAW_CONFIG);
+    }
+
+    /**
+     * 两条路径共用的外层容器布局：padding 灰、overflow 裁剪、旋转/镜像、显示框。
+     * 把灰边放在容器而非 WebGL canvas，滤镜只作用于视频像素，CSS/WebGL 表现一致。
+     */
+    _layout_trapezoid_view({ view, video, canvas, box, displayBox, transform, mode, videoTransform = '' }) {
+        view.classList.add('trapezoid-active');
+        view.style.display = 'block';
+        view.style.width = `${displayBox.width}px`;
+        view.style.height = `${displayBox.height}px`;
+        view.style.left = `${displayBox.left}px`;
+        view.style.top = `${displayBox.top}px`;
+        view.style.transform = transform;
+        view.style.transformOrigin = 'center center';
+        view.style.backgroundColor = `rgb(${TRAPEZOID_COMPOSITOR_PADDING_RGB.join(',')})`;
+        if (mode === 'compositor') {
+            video.style.width = `${box.drawW}px`;
+            video.style.height = `${box.drawH}px`;
+            video.style.transformOrigin = '0 0';
+            video.style.transform = videoTransform;
+        } else {
+            video.style.width = '100%';
+            video.style.height = '100%';
+            video.style.transformOrigin = 'center center';
+            video.style.transform = '';
+        }
+        video.style.left = '0px';
+        video.style.top = '0px';
+        video.style.visibility = mode === 'webgl' ? 'hidden' : '';
+        video.style.display = 'block';
+        if (canvas) {
+            if (mode === 'webgl') {
+                canvas.style.width = `${displayBox.width}px`;
+                canvas.style.height = `${displayBox.height}px`;
+                canvas.style.left = '0px';
+                canvas.style.top = '0px';
+                canvas.style.transform = '';
+                canvas.style.transformOrigin = 'center center';
+                canvas.style.display = 'block';
+            } else {
+                canvas.style.display = 'none';
+            }
+        }
+    }
+
+    _video_transforms() {
+        const { state } = this.d;
+        const transforms = [];
+        if (state.cameraRotation !== 0) transforms.push(`rotate(${state.cameraRotation}deg)`);
+        if (state.isMirrored) transforms.push('scaleX(-1)');
+        return transforms.join(' ');
+    }
+
+    /** 计算视频在画布中的等比绘制框；缓存命中时仍返回当前框 */
+    _video_box() {
         const { state, dom, DRAW_CONFIG } = this.d;
-        const video = dom.cameraVideo;
-        if (!video) return;
+        const video = dom?.cameraVideo;
+        if (!video) return null;
         const videoW = video.videoWidth;
         const videoH = video.videoHeight;
-        if (!videoW || !videoH) return;
+        if (!videoW || !videoH) return null;
 
         const rotation = state.cameraRotation;
         const videoRatio = videoW / videoH;
@@ -352,26 +502,211 @@ export class CameraManager {
         if (cache.drawW === drawW && cache.drawH === drawH && cache.offsetX === offsetX &&
             cache.offsetY === offsetY && cache.rotation === rotation && cache.isMirrored === state.isMirrored &&
             cache.screenW === DRAW_CONFIG.screenW &&
-            cache.screenH === DRAW_CONFIG.screenH) return;
+            cache.screenH === DRAW_CONFIG.screenH) return cache;
         // 缓存键包含屏幕/画布尺寸：最小化恢复后若只比较绘制尺寸，
         // 尺寸碰巧相同（如 16:9 → 16:9 的另一分辨率）会跳过重排（#15-3）
         this._lastVideoStyleCache = {
             drawW, drawH, offsetX, offsetY, rotation, isMirrored: state.isMirrored,
             screenW: DRAW_CONFIG.screenW, screenH: DRAW_CONFIG.screenH
         };
+        return this._lastVideoStyleCache;
+    }
 
-        const transforms = [];
-        if (rotation !== 0) transforms.push(`rotate(${rotation}deg)`);
-        if (state.isMirrored) transforms.push('scaleX(-1)');
-
-        video.style.width = `${drawW}px`;
-        video.style.height = `${drawH}px`;
-        video.style.left = `${offsetX}px`;
-        video.style.top = `${offsetY}px`;
-        video.style.transform = transforms.join(' ');
-        video.style.transformOrigin = 'center center';
-        video.style.display = 'block';
+    updateVideoStyle() {
+        const { dom } = this.d;
+        const box = this._video_box();
+        if (!box) return;
+        if (this._trapezoidMode) {
+            // 校正态的显示框由 applyTrapezoid() 按输出 aspect 统一计算
+            this.applyTrapezoid();
+            return;
+        }
+        const transform = this._video_transforms();
+        const view = dom.trapezoidView;
+        if (view) {
+            view.style.display = 'block';
+            view.style.width = `${box.drawW}px`;
+            view.style.height = `${box.drawH}px`;
+            view.style.left = `${box.offsetX}px`;
+            view.style.top = `${box.offsetY}px`;
+            view.style.transform = transform;
+            view.style.transformOrigin = 'center center';
+        }
+        const video = dom.cameraVideo;
+        if (video) {
+            video.style.width = '100%';
+            video.style.height = '100%';
+            video.style.left = '0px';
+            video.style.top = '0px';
+            video.style.transform = '';
+            video.style.transformOrigin = 'center center';
+        }
+        if (dom.trapezoidCanvas) {
+            dom.trapezoidCanvas.style.width = `${box.drawW}px`;
+            dom.trapezoidCanvas.style.height = `${box.drawH}px`;
+            dom.trapezoidCanvas.style.left = `${box.offsetX}px`;
+            dom.trapezoidCanvas.style.top = `${box.offsetY}px`;
+            dom.trapezoidCanvas.style.transform = transform;
+            dom.trapezoidCanvas.style.transformOrigin = 'center center';
+        }
         this.applyFilters();
+    }
+
+    /** 关闭零拷贝校正，恢复原生视频显示 */
+    _disableTrapezoidView() {
+        const { dom } = this.d;
+        this._stopTrapezoidLoop();
+        this._trapezoidMode = null;
+        this._trapezoidActiveKey = null;
+        this._trapezoidOutputSize = null;
+        this._trapezoidPreviewSize = null;
+        this._trapezoidRenderer?.setPaddingAlpha(1);
+        this._trapezoidRenderer?.releaseTexture();
+        const view = dom?.trapezoidView;
+        if (view) {
+            view.classList.remove('trapezoid-active');
+            view.style.backgroundColor = '';
+        }
+        const video = dom?.cameraVideo;
+        if (video) {
+            video.style.transform = '';
+            video.style.transformOrigin = 'center center';
+            video.style.visibility = '';
+        }
+        if (dom?.trapezoidCanvas) dom.trapezoidCanvas.style.display = 'none';
+        this.updateVideoStyle();
+    }
+
+    /**
+     * 启用/关闭零拷贝梯形校正。
+     * 预览只写一次 CSS matrix3d，合成器直接透视映射硬件解码的 video 纹理，
+     * 无逐帧 JS 回调、无纹理上传；拍照时才按需用 WebGL 抓一帧高分辨率图像。
+     */
+    /**
+     * 启用/关闭梯形校正。
+     * state.trapezoidWebGL=false（默认）：零拷贝 CSS matrix3d 合成，预览无逐帧 JS 与纹理上传；
+     * state.trapezoidWebGL=true：WebGL 渲染器 + rVFC/RAF 帧同步，兼容性优先。
+     */
+    applyTrapezoid() {
+        const { state, dom } = this.d;
+        const view = dom?.trapezoidView;
+        const video = dom?.cameraVideo;
+        if (!view || !video) return false;
+        const box = this._video_box();
+        if (!box) {
+            this._disableTrapezoidView();
+            return false;
+        }
+        const track = state.cameraStream?.getVideoTracks?.()?.[0];
+        const deviceId = track?.getSettings?.()?.deviceId || state.defaultCameraId;
+        const profile = state.isCameraOpen ? get_trapezoid_profile(state.trapezoidProfiles, deviceId) : null;
+        const H = state.isCameraOpen ? effective_trapezoid_homography(state.trapezoidProfiles, deviceId) : null;
+        if (!H || !profile?.corners) {
+            this._disableTrapezoidView();
+            return false;
+        }
+        if (state.trapezoidWebGL === true) {
+            return this._applyTrapezoidWebGL({ profile, H, box, video, canvas: dom.trapezoidCanvas, view });
+        }
+        return this._applyTrapezoidCompositor({ profile, H, box, video, canvas: dom.trapezoidCanvas, view });
+    }
+
+    /** 零拷贝合成：只写一次 CSS matrix3d，由合成器直接透视映射硬件解码的 video 纹理 */
+    _applyTrapezoidCompositor({ profile, H, box, video, canvas, view }) {
+        const { state } = this.d;
+        if (!view || !video) return false;
+        const srcW = video.videoWidth || state.cameraActualWidth || 1920;
+        const srcH = video.videoHeight || state.cameraActualHeight || 1080;
+        const size = rectified_output_size(profile.corners, srcW, srcH, profile.aspect);
+        const displayBox = this._trapezoid_display_box(size);
+        if (!displayBox) {
+            this._disableTrapezoidView();
+            return false;
+        }
+        const plan = compute_zero_copy_trapezoid({
+            corners: profile.corners,
+            aspect: profile.aspect,
+            sourceW: srcW,
+            sourceH: srcH,
+            drawW: box.drawW,
+            drawH: box.drawH,
+            displaySize: displayBox,
+        });
+        if (!plan) {
+            this._disableTrapezoidView();
+            return false;
+        }
+        const out = plan.outputSize;
+        const matrixStr = css_matrix3d_string(plan.matrix3d);
+        const transform = this._video_transforms();
+        const activeKey = `compositor:${out.width}x${out.height}@${displayBox.width}x${displayBox.height}@${transform}@${matrixStr}`;
+        if (this._trapezoidMode === 'compositor' && this._trapezoidActiveKey === activeKey) return true;
+        this._stopTrapezoidLoop();
+        if (this._trapezoidMode === 'webgl') this._trapezoidRenderer?.releaseTexture();
+        this._trapezoidRenderer?.setPaddingAlpha(1);
+        this._layout_trapezoid_view({ view, video, canvas, box, displayBox, transform, mode: 'compositor', videoTransform: matrixStr });
+        this._trapezoidMode = 'compositor';
+        this._trapezoidOutputSize = out;
+        this._trapezoidPreviewSize = null;
+        this._trapezoidActiveKey = activeKey;
+        this.applyFilters();
+        return true;
+    }
+
+    /** WebGL 模式：与 CSS 共用显示框 + aspect 缩放，超界透明由容器显示 padding 灰 */
+    _applyTrapezoidWebGL({ profile, H, box, video, canvas, view }) {
+        const { state } = this.d;
+        if (!canvas || !view || !video) return false;
+        const renderer = this._ensureTrapezoidRenderer();
+        if (!renderer?.isAvailable()) return this._applyTrapezoidCompositor({ profile, H, box, video, canvas, view });
+        const srcW = video.videoWidth || state.cameraActualWidth || 1920;
+        const srcH = video.videoHeight || state.cameraActualHeight || 1080;
+        const size = rectified_output_size(profile.corners, srcW, srcH, profile.aspect);
+        const displayBox = this._trapezoid_display_box(size);
+        if (!displayBox) {
+            this._disableTrapezoidView();
+            return false;
+        }
+        const preview = this._trapezoid_preview_size(size, displayBox);
+        const transform = this._video_transforms();
+        const activeKey = `webgl:${preview.width}x${preview.height}@${displayBox.width}x${displayBox.height}@${transform}@${H.join(',')}`;
+        if (this._trapezoidMode === 'webgl' && this._trapezoidActiveKey === activeKey) return true;
+        this._stopTrapezoidLoop();
+        this._layout_trapezoid_view({ view, video, canvas, box, displayBox, transform, mode: 'webgl' });
+        renderer.resize(preview.width, preview.height);
+        renderer.setHomography(H, profile.aspect);
+        renderer.setPaddingAlpha(0);
+        renderer.render(video);
+        this._trapezoidMode = 'webgl';
+        this._trapezoidOutputSize = size;
+        this._trapezoidPreviewSize = preview;
+        this._trapezoidActiveKey = activeKey;
+        this.applyFilters();
+        this._startTrapezoidLoop();
+        return true;
+    }
+
+    _createVideo() {
+        const { state, dom } = this.d;
+        const video = dom.cameraVideo;
+        if (!video) { console.error('找不到 video 元素素'); return; }
+        video.srcObject = state.cameraStream;
+        video.play();
+        video.onloadedmetadata = () => {
+            state.isCameraReady = true;
+            console.log('摄像头视频就绪:', video.videoWidth, 'x', video.videoHeight);
+            this.updateVideoStyle();
+            this.applyTrapezoid();
+            video.style.display = 'block';
+        };
+        // 运行中摄像头自动降档/换档时同步重排显示尺寸，避免画面比例与实际分辨率脱节
+        if (!video._vsResolutionListener) {
+            video._vsResolutionListener = () => {
+                this.updateVideoStyle();
+                this.applyTrapezoid();
+            };
+            video.addEventListener('resize', video._vsResolutionListener);
+        }
     }
 
     applyFilters() {
@@ -380,10 +715,12 @@ export class CameraManager {
         const img = dom.imageElement;
         if (!video && !img) return;
 
+        const canvas = dom.trapezoidCanvas;
         if (img && state.currentImageIndex >= 0 && state.currentImageIndex < state.imageList.length) {
             const curData = state.imageList[state.currentImageIndex];
             if (curData?.captureFilter) {
                 if (video) video.style.filter = curData.captureFilter;
+                if (canvas) canvas.style.filter = this._trapezoidMode === 'webgl' ? curData.captureFilter : '';
                 return;
             }
         }
@@ -394,14 +731,18 @@ export class CameraManager {
         const filterStr = `brightness(${Math.max(0, 1 + b / 100)}) contrast(${Math.max(0, c)}) grayscale(${Math.max(0, Math.min(1, g))})`;
         if (video) video.style.filter = filterStr;
         if (img) img.style.filter = filterStr;
+        // 零拷贝路径由视频元素承载滤镜；WebGL 路径由校正画布承载
+        if (canvas) canvas.style.filter = this._trapezoidMode === 'webgl' ? filterStr : '';
     }
 
     // === 拍照 ===
 
     async saveImage() {
         const { state } = this.d;
-        const video = document.getElementById('cameraVideo');
+        const dom = this.d.dom;
+        const video = dom?.cameraVideo || document.getElementById('cameraVideo');
         if (!video) { console.error('找不到视频元素'); return; }
+        // 零拷贝模式拍照按需 WebGL 抓帧；WebGL 模式拍照临时切高分辨率后恢复预览尺寸
         if (!state.isCameraReady) {
             this.d.showErrorDialog(
                 window.i18n?.format_translate('camera.notReady') || '摄像头未就绪',
@@ -409,8 +750,32 @@ export class CameraManager {
             );
             return;
         }
-        const videoW = video.videoWidth;
-        const videoH = video.videoHeight;
+        const previewTrapezoid = Boolean(this._trapezoidMode);
+        let sourceEl = video;
+        let captureRenderer = null;
+        let restorePreview = null;
+        if (previewTrapezoid && this._trapezoidOutputSize) {
+            const track = state.cameraStream?.getVideoTracks?.()?.[0];
+            const deviceId = track?.getSettings?.()?.deviceId || state.defaultCameraId;
+            const captureH = effective_trapezoid_homography(state.trapezoidProfiles, deviceId);
+            const captureProfile = get_trapezoid_profile(state.trapezoidProfiles, deviceId);
+            const renderer = captureH ? this._ensureTrapezoidRenderer() : null;
+            if (renderer?.isAvailable()) {
+                renderer.resize(this._trapezoidOutputSize.width, this._trapezoidOutputSize.height);
+                renderer.setHomography(captureH, captureProfile?.aspect ?? DEFAULT_TRAPEZOID_ASPECT);
+                renderer.render(video);
+                renderer.capture();
+                sourceEl = dom.trapezoidCanvas;
+                captureRenderer = renderer;
+                if (this._trapezoidMode === 'webgl' && this._trapezoidPreviewSize) {
+                    const p = this._trapezoidPreviewSize;
+                    restorePreview = () => { renderer.resize(p.width, p.height); renderer.render(video); };
+                }
+            }
+        }
+        const useTrapezoid = sourceEl !== video;
+        const videoW = useTrapezoid ? sourceEl.width : video.videoWidth;
+        const videoH = useTrapezoid ? sourceEl.height : video.videoHeight;
         if (!videoW || !videoH) {
             this.d.showErrorDialog(
                 window.i18n?.format_translate('camera.notReady') || '摄像头未就绪',
@@ -435,7 +800,12 @@ export class CameraManager {
         tempCtx.translate(tempCanvas.width / 2, tempCanvas.height / 2);
         if (rotation !== 0) tempCtx.rotate(rotation * Math.PI / 180);
         if (state.isMirrored) tempCtx.scale(-1, 1);
-        tempCtx.drawImage(video, -videoW / 2, -videoH / 2);
+        try {
+            tempCtx.drawImage(sourceEl, -videoW / 2, -videoH / 2);
+        } finally {
+            if (restorePreview) restorePreview();
+            else captureRenderer?.releaseTexture();
+        }
         tempCtx.restore();
 
         const b = state.camera_brightness ?? 10;

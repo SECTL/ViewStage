@@ -1,0 +1,252 @@
+/* ViewStage · 梯形校正：零拷贝合成容器 + 拍照回退画布 + 四角标定向导 */
+
+.trapezoid-view {
+    position: absolute;
+    z-index: 2;
+    display: none;
+    overflow: hidden;
+    background: transparent;
+    pointer-events: none;
+    contain: layout style paint;
+    transform-origin: center center;
+    backface-visibility: hidden;
+}
+
+.trapezoid-view.trapezoid-active {
+    will-change: transform;
+}
+
+.trapezoid-view.trapezoid-active .camera-video {
+    content-visibility: visible;
+    transform-origin: 0 0;
+    will-change: transform;
+}
+
+.trapezoid-canvas {
+    position: absolute;
+    z-index: 2;
+    display: none;
+    pointer-events: none;
+    contain: strict;
+    backface-visibility: hidden;
+}
+
+.trapezoid-overlay {
+    position: fixed;
+    inset: 0;
+    z-index: 1000;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: rgba(0, 0, 0, 0.68);
+    touch-action: none;
+}
+
+.trapezoid-overlay[hidden] {
+    display: none;
+}
+
+.trapezoid-dialog {
+    display: flex;
+    flex-direction: column;
+    gap: var(--spacing-md);
+    width: min(880px, 92vw);
+    max-height: 92vh;
+    padding: var(--spacing-lg);
+    border-radius: var(--rounded-lg);
+    background: var(--color-surface-elevated);
+    color: var(--color-ink);
+    box-shadow: var(--shadow-lg);
+    font-family: var(--font-body);
+}
+
+.trapezoid-head {
+    display: flex;
+    flex-direction: column;
+    gap: var(--spacing-xxs);
+}
+
+.trapezoid-title {
+    font-size: 18px;
+    font-weight: 600;
+}
+
+.trapezoid-hint {
+    font-size: 13px;
+    color: var(--color-muted);
+}
+
+.trapezoid-status {
+    min-height: 18px;
+    font-size: 12px;
+    color: var(--color-muted);
+}
+
+.trapezoid-status.status-ok {
+    color: var(--color-success, #3fb950);
+}
+
+.trapezoid-status.status-error {
+    color: var(--color-danger, #f85149);
+}
+
+/* 自动识别进行中：状态行转圈 + 品牌色文字。识别可达数秒（等出帧、首次加载
+   解码 20 张丝印模板），静态界面容易被误认为卡死，用持续动效表明「正在工作」。
+   由 trapezoid-calibration.js 的 setStatus('detecting', 'detecting') 驱动。 */
+.trapezoid-status.status-detecting {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    color: var(--color-brand-accent);
+}
+
+.trapezoid-status.status-detecting::before {
+    content: '';
+    flex: none;
+    width: 12px;
+    height: 12px;
+    border: 2px solid rgb(var(--color-brand-accent-rgb) / 0.25);
+    border-top-color: var(--color-brand-accent);
+    border-radius: 50%;
+    animation: trapezoid-spin 0.8s linear infinite;
+}
+
+@keyframes trapezoid-spin {
+    to {
+        transform: rotate(360deg);
+    }
+}
+
+/* 扫描线：识别期间在预览画面上自上而下往返扫动（.trapezoid-stage.detecting，
+   由 trapezoid-calibration.js 切换）。::after 高度为舞台 20%，translateY 百分比
+   相对自身高度，故 520% ≈ 扫出整个舞台。 */
+.trapezoid-stage.detecting::after {
+    content: '';
+    position: absolute;
+    left: 0;
+    right: 0;
+    top: 0;
+    height: 20%;
+    background: linear-gradient(to bottom, transparent, rgb(var(--color-brand-accent-rgb) / 0.22));
+    border-bottom: 2px solid rgb(var(--color-brand-accent-rgb) / 0.75);
+    pointer-events: none;
+    animation: trapezoid-scan 1.6s ease-in-out infinite alternate;
+}
+
+@keyframes trapezoid-scan {
+    from {
+        transform: translateY(-105%);
+    }
+    to {
+        transform: translateY(520%);
+    }
+}
+
+/* reduced-motion：转圈放慢（处理中反馈属必要动效），扫描线静止为中部提示带 */
+@media (prefers-reduced-motion: reduce) {
+    .trapezoid-status.status-detecting::before {
+        animation-duration: 2.4s;
+    }
+
+    .trapezoid-stage.detecting::after {
+        animation: none;
+        top: 40%;
+        opacity: 0.6;
+    }
+}
+
+.trapezoid-stage {
+    position: relative;
+    width: 100%;
+    max-height: 62vh;
+    margin: 0 auto;
+    overflow: hidden;
+    border-radius: var(--rounded-sm);
+    background: #333333;
+    aspect-ratio: 4 / 3;
+}
+
+.trapezoid-video {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    object-fit: fill;
+    pointer-events: none;
+}
+
+.trapezoid-guides {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    overflow: visible;
+    touch-action: none;
+}
+
+.trapezoid-guides polygon {
+    fill: rgb(var(--color-brand-accent-rgb) / 0.10);
+    stroke: var(--color-brand-accent);
+    stroke-width: 3;
+    vector-effect: non-scaling-stroke;
+}
+
+.trapezoid-guides line {
+    stroke: rgb(var(--color-brand-accent-rgb) / 0.45);
+    stroke-width: 1;
+    stroke-dasharray: 6 6;
+    vector-effect: non-scaling-stroke;
+}
+
+.trapezoid-handle {
+    fill: var(--color-surface-elevated);
+    stroke: var(--color-brand-accent);
+    stroke-width: 3;
+    cursor: grab;
+    vector-effect: non-scaling-stroke;
+}
+
+.trapezoid-handle:active,
+.trapezoid-handle.dragging {
+    cursor: grabbing;
+    fill: var(--color-brand-accent);
+}
+
+.trapezoid-actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: var(--spacing-sm);
+}
+
+.trapezoid-actions button {
+    min-width: 92px;
+    height: var(--btn-height);
+    padding: 0 var(--spacing-md);
+    border: 1px solid var(--color-hairline);
+    border-radius: var(--rounded-sm);
+    background: var(--color-surface-card);
+    color: var(--color-ink);
+    font-family: var(--font-body);
+    font-size: 14px;
+    cursor: pointer;
+}
+
+.trapezoid-actions button:hover {
+    background: var(--color-surface-strong);
+}
+
+.trapezoid-actions button.primary {
+    border-color: var(--color-brand-accent);
+    background: var(--color-brand-accent);
+    color: var(--color-on-primary);
+    font-weight: 600;
+}
+
+.trapezoid-actions button.primary:hover {
+    filter: brightness(1.08);
+}
+
+.trapezoid-actions button:disabled {
+    opacity: 0.55;
+    cursor: wait;
+}

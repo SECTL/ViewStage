@@ -4,6 +4,7 @@
 import ThemeManager from './modules/theme.js';
 import { history_init_manager, history_validate_undo } from './modules/history.js';
 import './modules/canvas/tile-renderer.js';
+import { sanitize_trapezoid_profiles } from './modules/camera/trapezoid-config.js';
 console.log('[init] module loaded, readyState:', document.readyState);
 
 // 通过 Tauri 后端初始化缓存、配置、图片保存等目录路径
@@ -40,6 +41,21 @@ function dom_init_all() {
     dom.canvasWrapper = document.getElementById('canvasWrapper');
     dom.imageElement = document.getElementById('imageElement');
     dom.cameraVideo = document.getElementById('cameraVideo');
+    dom.trapezoidView = document.getElementById('trapezoidView');
+    dom.trapezoidCanvas = document.getElementById('trapezoidCanvas');
+    dom.trapezoidOverlay = document.getElementById('trapezoidOverlay');
+    dom.trapezoidStage = document.getElementById('trapezoidStage');
+    dom.trapezoidVideo = document.getElementById('trapezoidVideo');
+    dom.trapezoidGuides = document.getElementById('trapezoidGuides');
+    dom.trapezoidPolygon = document.getElementById('trapezoidPolygon');
+    dom.trapezoidGridH = document.getElementById('trapezoidGridH');
+    dom.trapezoidGridV = document.getElementById('trapezoidGridV');
+    dom.trapezoidHandles = Array.from(document.querySelectorAll('#trapezoidGuides .trapezoid-handle'));
+    dom.trapezoidApply = document.getElementById('trapezoidApply');
+    dom.trapezoidCancel = document.getElementById('trapezoidCancel');
+    dom.trapezoidReset = document.getElementById('trapezoidReset');
+    dom.trapezoidAuto = document.getElementById('trapezoidAuto');
+    dom.trapezoidStatus = document.getElementById('trapezoidStatus');
     dom.eraserHint = document.getElementById('eraserHint');
     dom.palmEraserHint = document.getElementById('palmEraserHint');
     dom.penControlPanel = document.getElementById('penControlPanel');
@@ -163,6 +179,12 @@ async function settings_load_camera_config() {
             }
             if (settings.cameraResolutionAuto !== undefined) {
                 state.cameraResolutionAuto = settings.cameraResolutionAuto !== false;
+            }
+            if (settings.trapezoidProfiles !== undefined) {
+                state.trapezoidProfiles = sanitize_trapezoid_profiles(settings.trapezoidProfiles);
+            }
+            if (settings.trapezoidWebGL !== undefined) {
+                state.trapezoidWebGL = settings.trapezoidWebGL === true;
             }
 
             if (settings.defaultRotation !== undefined) {
