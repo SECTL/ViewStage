@@ -27,7 +27,9 @@
         "readingImage": "Leyendo imagen {current}/{total}...",
         "readingImages": "Leyendo imágenes...",
         "generatingThumbnails": "Generando miniaturas en paralelo..."
-    },
+    ,
+    "restoreCamera": "Restaurando cámara..."
+},
     "sidebar": {
         "imageList": "Imágenes",
         "importImage": "Importar imagen",

@@ -2978,6 +2978,12 @@ async function main_hide_window() {
         
         // 如果摄像头开启，先关闭摄像头
         if (state.isCameraOpen) {
+            // 分屏窗格攝像頭模式先記錄：關攝像頭會清掉窗格模式（sync_camera_panes），
+            // 恢復重開攝像頭後按記錄重新進入窗格模式，否則分屏恢復後畫面是空窗格
+            if (main_compare_active()) {
+                main_compareMinimizeCameraPanes = Object.keys(compareCameraPaneMode)
+                    .filter((id) => compareCameraPaneMode[id]);
+            }
             await main_update_camera_state(false);
             state.wasCameraOpenBeforeMinimize = true;
             console.log('摄像头已关闭（最小化）');
@@ -3020,14 +3026,34 @@ function main_setup_minimize_listeners() {
 async function main_init_camera_if_needed() {
     // 如果之前摄像头是开启的，重新开启摄像头
     if (state.wasCameraOpenBeforeMinimize && !state.isCameraOpen) {
+        // 加載遮罩：開攝像頭+分屏窗格恢復耗時可感知，無反饋會被當成卡死
+        const restoreMsg = window.i18n?.format_translate('loading.restoreCamera') || '正在恢复摄像头...';
+        main_show_loading_overlay(restoreMsg);
         try {
             await main_update_camera_state(true);
             console.log('摄像头已重新开启');
             // 只有在成功开启后才重置状态
             state.wasCameraOpenBeforeMinimize = false;
+            // 分屏窗格攝像頭模式恢復：最小化時記錄過 → 逐窗格重新進入
+            // （攝像頭已開，open_camera_pane 直接掛鏡像 video + 播種 cam 批注）
+            if (main_compare_active() && main_compareMinimizeCameraPanes.length) {
+                main_update_loading_progress(restoreMsg.replace('恢复摄像头', '恢复分屏画面'));
+                for (const paneId of main_compareMinimizeCameraPanes) {
+                    try {
+                        await main_compare_open_camera_pane(paneId);
+                        console.log(`分屏窗格 ${paneId} 攝像頭模式已恢復（最小化前）`);
+                    } catch (err) {
+                        console.error(`恢復分屏窗格 ${paneId} 攝像頭模式失敗:`, err);
+                    }
+                }
+                main_compareMinimizeCameraPanes = [];
+            }
         } catch (error) {
             console.error('重新开启摄像头失败:', error);
             // 开启失败时保持状态，以便下次尝试
+        } finally {
+            // 成功/失败都收起遮罩（恢复完成或本轮放弃）
+            main_hide_loading_overlay();
         }
     }
 }

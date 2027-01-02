@@ -27,7 +27,9 @@
         "readingImage": "画像 {current}/{total} を読み取り中...",
         "readingImages": "画像を読み取り中...",
         "generatingThumbnails": "サムネイルを並行生成中..."
-    },
+    ,
+    "restoreCamera": "カメラを復元中..."
+},
     "sidebar": {
         "imageList": "画像",
         "importImage": "画像をインポート",

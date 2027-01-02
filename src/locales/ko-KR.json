@@ -27,7 +27,9 @@
         "readingImage": "이미지 {current}/{total} 읽는 중...",
         "readingImages": "이미지 읽는 중...",
         "generatingThumbnails": "섬네일 병렬 생성 중..."
-    },
+    ,
+    "restoreCamera": "카메라 복원 중..."
+},
     "sidebar": {
         "imageList": "이미지",
         "importImage": "이미지 가져오기",

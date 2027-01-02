@@ -27,7 +27,9 @@
         "readingImage": "Чтение изображения {current}/{total}...",
         "readingImages": "Чтение изображений...",
         "generatingThumbnails": "Параллельная генерация миниатюр..."
-    },
+    ,
+    "restoreCamera": "Восстановление камеры..."
+},
     "sidebar": {
         "imageList": "Изображения",
         "importImage": "Импорт изображения",

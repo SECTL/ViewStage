@@ -27,7 +27,9 @@
         "readingImage": "Bild {current}/{total} wird gelesen...",
         "readingImages": "Bilder werden gelesen...",
         "generatingThumbnails": "Miniaturen werden parallel erstellt..."
-    },
+    ,
+    "restoreCamera": "Kamera wird wiederhergestellt..."
+},
     "sidebar": {
         "imageList": "Bilder",
         "importImage": "Bild importieren",

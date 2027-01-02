@@ -27,7 +27,9 @@
         "readingImage": "正在读取图片 {current}/{total}...",
         "readingImages": "正在读取图片...",
         "generatingThumbnails": "正在并行生成缩略图..."
-    },
+    ,
+    "restoreCamera": "正在恢复摄像头..."
+},
     "sidebar": {
         "imageList": "图片列表",
         "importImage": "导入图片",
