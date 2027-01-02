@@ -38,6 +38,7 @@ describe('程序化创建对照骨架', () => {
         }
         assert.ok(dom.divider);
         assert.ok(dom.grip);
+        assert.ok(dom.left.cameraBtn && dom.right.cameraBtn, '两侧摄像头按钮');
         assert.equal(dom.exitButton, undefined, '退出按钮已移除');
         // 子节点挂在 wrapper 内（GPU 画布/preview 亦将挂这里）
         assert.equal(dom.left.wrapper.children[0], dom.left.image);
@@ -48,6 +49,9 @@ describe('程序化创建对照骨架', () => {
             COMPARE_DOM_IDS.divider,
             COMPARE_DOM_IDS.right.pane,
         ]);
+        // 摄像头按钮挂在各自窗格内（wrapper → hint → cameraBtn）
+        assert.equal(dom.left.pane.children[2], dom.left.cameraBtn);
+        assert.equal(dom.right.pane.children[2], dom.right.cameraBtn);
     });
 
     test('id 与静态契约一致（程序化路径可无缝替换静态骨架）', () => {
@@ -58,6 +62,10 @@ describe('程序化创建对照骨架', () => {
         assert.equal(dom.left.hint.id, 'comparePaneLeftHint');
         assert.equal(dom.divider.id, 'compareDivider');
         assert.equal(dom.right.pane.id, 'comparePaneRight');
+        assert.equal(dom.left.cameraBtn.id, 'compareCameraBtnLeft');
+        assert.equal(dom.right.cameraBtn.id, 'compareCameraBtnRight');
+        assert.equal(dom.left.cameraBtn.getAttribute('data-pane'), 'left');
+        assert.equal(dom.right.cameraBtn.getAttribute('data-pane'), 'right');
     });
 
     test('分隔線無障礙屬性：role=separator + aria-label + tabindex', () => {
@@ -78,6 +86,12 @@ describe('程序化创建对照骨架', () => {
         assert.equal(dom.left.hint.textContent, 'T:compare.openLeft');
         assert.equal(dom.right.hint.textContent, 'T:compare.openRight');
         assert.ok(seen.includes('compare.dividerHint'));
+        assert.ok(seen.includes('compare.openCamera'));
+        // 桩元素不聚合 textContent：从子节点（span 标签）取文案断言（两侧都有）
+        for (const btn of [dom.left.cameraBtn, dom.right.cameraBtn]) {
+            const cameraLabel = btn.children.find((c) => c.tag === 'span');
+            assert.equal(cameraLabel.textContent, 'T:compare.openCamera');
+        }
     });
 
     test('set_visible 切换 hidden / 类，且 is_visible 同步', () => {

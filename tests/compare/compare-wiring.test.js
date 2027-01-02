@@ -105,8 +105,9 @@ describe('index.html：对照入口与视图 DOM', () => {
     });
 
     test('窗格提示引用 i18n 键（右侧打开 / 左侧重新打开）', () => {
-        assert.ok(HTML.includes('id="comparePaneLeftHint" data-i18n="compare.openLeft"'));
-        assert.ok(HTML.includes('id="comparePaneRightHint" data-i18n="compare.openRight"'));
+        // hint 已改为 <button type="button">（可点击打开文件选择器）
+        assert.ok(HTML.includes('id="comparePaneLeftHint" type="button" data-i18n="compare.openLeft"'));
+        assert.ok(HTML.includes('id="comparePaneRightHint" type="button" data-i18n="compare.openRight"'));
     });
 });
 

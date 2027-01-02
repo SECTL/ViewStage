@@ -57,23 +57,28 @@ export function resolve_pane_image_entry(imageList, snapshot) {
  *     原記錄缺失/非法時回退 fallback（與 main_load_source_data 新源默認一致）；
  *   - strokeHistory：原記錄筆跡 + 窗格筆跡（拼接；元素保持原引用，
  *     是否深拷貝由調用方決定——main.js 用 main_main_stroke_clone_deep）；
+ *     seeded=true 時改為替換語義（快照為全量列表，見參數說明）；
  *   - timestamp：寫入時間（Date.now()）。
  * @param {Object|null} existing 原 sourceDataStore 記錄（null = 該源從未保存過）
  * @param {Array<Object>} strokes 窗格筆跡（snapshot.strokes）
  * @param {Object} [fallback] 默認記錄 { scale, canvasX, canvasY, baseImageURL }
+ * @param {boolean} [seeded] 快照窗格是否已從源記錄播種既有筆跡（seededFromRecord）。
+ *        true 時 strokeHistory 用「替換」語義（快照=播種+新增的全量列表，直接覆蓋），
+ *        避免 append 造成舊筆跡重複；false 維持追加合併。
  * @returns {Object} 新記錄（strokeHistory 一定是新數組；不修改 existing / strokes）
  */
-export function merge_pane_strokes_record(existing, strokes, fallback = {}) {
+export function merge_pane_strokes_record(existing, strokes, fallback = {}, seeded = false) {
     const base = (existing && typeof existing === 'object') ? existing : {};
     const fb = (fallback && typeof fallback === 'object') ? fallback : {};
     const prevStrokes = Array.isArray(base.strokeHistory) ? base.strokeHistory : [];
     const nextStrokes = Array.isArray(strokes) ? strokes : [];
     const num = (v, d) => (Number.isFinite(Number(v)) ? Number(v) : d);
+    const strokeHistory = seeded ? nextStrokes.slice() : prevStrokes.concat(nextStrokes);
     return {
         scale: num(base.scale, num(fb.scale, 1)),
         canvasX: num(base.canvasX, num(fb.canvasX, 0)),
         canvasY: num(base.canvasY, num(fb.canvasY, 0)),
-        strokeHistory: prevStrokes.concat(nextStrokes),
+        strokeHistory,
         baseImageURL: (base.baseImageURL != null)
             ? base.baseImageURL
             : (fb.baseImageURL != null ? fb.baseImageURL : null),

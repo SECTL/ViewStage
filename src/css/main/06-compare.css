@@ -134,12 +134,20 @@
     line-height: 1.5;
     text-align: center;
     overflow-wrap: anywhere;
-    pointer-events: none;
+    /* hint 即「打开图片」按钮：可点击（点击冒泡到窗格 → 打开文件选择器），
+       button 元素需显式继承字体并去掉原生外观 */
+    pointer-events: auto;
+    appearance: none;
+    -webkit-appearance: none;
+    font: inherit;
+    cursor: pointer;
 }
 
 .compare-pane-hint.compare-hint-visible,
 .compare-pane:not(.compare-pane-has-image) .compare-pane-hint {
-    display: block;
+    /* inline-block：点击区收缩为内容宽度（block 会铺满 max-width 近全窗格宽） */
+    display: inline-block;
+    white-space: normal;
 }
 
 /* ---- 中间分隔线（12px 热区；中性轨道 + 品牌色把手保证可发现性） ---- */
@@ -191,6 +199,77 @@
     height: 64px;
     box-shadow: 0 0 0 4px rgb(var(--color-brand-accent-rgb) / var(--tint-accent-soft)),
                 var(--shadow-md);
+}
+
+/* ---- 打开摄像头按钮（窗格内、空窗格提示下方）：窗格内显示摄像头画面 ----
+   分屏期间下层 canvasWrapper 被遮蔽，摄像头入口独立于此按钮。显隐跟随空窗格
+   提示（.compare-pane-has-image 反选），毛玻璃底与窗格提示同约定（--blur-bg +
+   token 色，不硬编码具体色值）。 */
+.compare-camera-btn {
+    position: absolute;
+    left: 50%;
+    top: calc(50% + 48px);
+    transform: translateX(-50%);
+    z-index: 6;
+    display: none;
+    align-items: center;
+    gap: 8px;
+    padding: 10px 18px;
+    border: 1px solid var(--color-hairline);
+    border-radius: var(--rounded-pill);
+    background: var(--blur-bg);
+    backdrop-filter: blur(6px);
+    -webkit-backdrop-filter: blur(6px);
+    box-shadow: var(--shadow-md);
+    color: var(--color-body);
+    font-size: 14px;
+    font-weight: 600;
+    cursor: pointer;
+    touch-action: manipulation;
+}
+
+.compare-camera-btn img {
+    width: 16px;
+    height: 16px;
+}
+
+.compare-camera-btn:hover {
+    border-color: var(--color-brand-accent);
+    color: var(--color-brand-accent);
+}
+
+.compare-camera-btn:active {
+    transform: translateX(-50%) scale(0.97);
+}
+
+.compare-camera-btn:focus-visible {
+    outline: 2px solid var(--color-brand-accent);
+    outline-offset: 2px;
+}
+
+/* 空窗格时显示（与 .compare-pane-hint 显隐同一驱动：compare-pane-has-image 类） */
+.compare-pane:not(.compare-pane-has-image) .compare-camera-btn {
+    display: inline-flex;
+}
+
+/* 摄像头模式窗格：提示与按钮隐藏，镜像 video 铺满 wrapper（图片层之下、批注层之下） */
+.compare-pane.compare-pane-camera .compare-pane-hint,
+.compare-pane.compare-pane-camera .compare-camera-btn {
+    display: none;
+}
+
+/* 窗格摄像头镜像 <video>：复用主路径 MediaStream，与主路径摄像头同几何——
+   按视频比例 contain 适配 screenW×screenH，居中放入逻辑画布坐标系
+   （left/top/width/height 由 main.js _video_box 同公式设定），画布外留白，
+   随 wrapper 平移/缩放（与批注坐标系一致）。z-index 1 < 图片(2) < 批注画布(3)。 */
+.compare-pane-camera-video {
+    position: absolute;
+    left: 0;
+    top: 0;
+    object-fit: contain;
+    z-index: 1;
+    pointer-events: none;
+    background-color: var(--color-surface-elevated);
 }
 
 @media (max-width: 520px) {

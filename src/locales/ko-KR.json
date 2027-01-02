@@ -48,6 +48,7 @@
         "close": "닫기"
     },
     "compare": {
+        "openCamera": "카메라 열기",
         "enterTitle": "비교",
         "label": "비교",
         "openLeft": "클릭하거나 사이드바에서 이미지를 드래그하여 다시 열기",

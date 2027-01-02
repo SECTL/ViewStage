@@ -11,6 +11,7 @@
 export const COMPARE_DOM_IDS = Object.freeze({
     root: 'compareView',
     divider: 'compareDivider',
+    cameraBtn: { left: 'compareCameraBtnLeft', right: 'compareCameraBtnRight' },
     left: {
         pane: 'comparePaneLeft',
         wrapper: 'comparePaneLeftWrapper',
@@ -65,15 +66,19 @@ export function find_compare_dom(doc) {
     const root = doc.getElementById(COMPARE_DOM_IDS.root);
     if (!root) return null;
 
-    const pick = (ids) => ({
-        pane: doc.getElementById(ids.pane),
-        wrapper: doc.getElementById(ids.wrapper),
-        image: doc.getElementById(ids.image),
-        hint: doc.getElementById(ids.hint),
-    });
+    const pick = (side) => {
+        const ids = COMPARE_DOM_IDS[side];
+        return {
+            pane: doc.getElementById(ids.pane),
+            wrapper: doc.getElementById(ids.wrapper),
+            image: doc.getElementById(ids.image),
+            hint: doc.getElementById(ids.hint),
+            cameraBtn: doc.getElementById(ids.cameraBtn),
+        };
+    };
 
-    const left = pick(COMPARE_DOM_IDS.left);
-    const right = pick(COMPARE_DOM_IDS.right);
+    const left = pick('left');
+    const right = pick('right');
     const divider = doc.getElementById(COMPARE_DOM_IDS.divider);
     if (!left.pane || !left.wrapper || !left.image || !right.pane || !right.wrapper || !right.image) return null;
 
@@ -118,11 +123,30 @@ export function create_compare_view(options = {}) {
         const image = el('img', 'compare-pane-image', ids.image);
         image.alt = '';
         wrapper.appendChild(image);
-        const hint = el('div', 'compare-pane-hint', ids.hint);
+        const hint = el('button', 'compare-pane-hint', ids.hint);
+        hint.type = 'button';
         hint.textContent = t(`compare.open${side === 'left' ? 'Left' : 'Right'}`);
+        // 打开摄像头按钮：窗格内显示摄像头画面（不退出对照）。空窗格提示下方，
+        // 随窗格空/有图/摄像头模式显隐（CSS .compare-pane-has-image /
+        // .compare-pane-camera）；图标经 theme.js data-icon 同步、文案走 i18n。
+        const cameraBtn = el('button', 'compare-camera-btn', COMPARE_DOM_IDS.cameraBtn[side]);
+        cameraBtn.type = 'button';
+        cameraBtn.setAttribute('data-pane', side);
+        cameraBtn.setAttribute('data-i18n', 'compare.openCamera');
+        const cameraIcon = doc.createElement('img');
+        cameraIcon.setAttribute('data-icon', 'camera');
+        cameraIcon.setAttribute('width', '16');
+        cameraIcon.setAttribute('height', '16');
+        cameraIcon.alt = '';
+        cameraBtn.appendChild(cameraIcon);
+        const cameraLabel = doc.createElement('span');
+        cameraLabel.setAttribute('data-i18n', 'compare.openCamera');
+        cameraLabel.textContent = t('compare.openCamera');
+        cameraBtn.appendChild(cameraLabel);
         pane.appendChild(wrapper);
         pane.appendChild(hint);
-        return { pane, wrapper, image, hint };
+        pane.appendChild(cameraBtn);
+        return { pane, wrapper, image, hint, cameraBtn };
     };
 
     const root = el('div', 'compare-view', COMPARE_DOM_IDS.root);

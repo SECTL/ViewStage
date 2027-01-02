@@ -48,6 +48,7 @@
         "close": "閉じる"
     },
     "compare": {
+        "openCamera": "カメラを開く",
         "enterTitle": "比較",
         "label": "比較",
         "openLeft": "クリックまたはサイドバーから画像をドラッグして再度開く",

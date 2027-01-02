@@ -48,6 +48,7 @@
         "close": "Schließen"
     },
     "compare": {
+        "openCamera": "Kamera öffnen",
         "enterTitle": "Vergleich",
         "label": "Vergleich",
         "openLeft": "Klicken oder ziehen Sie ein Bild aus der Seitenleiste, um es erneut zu öffnen",

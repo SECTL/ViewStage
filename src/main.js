@@ -34,7 +34,7 @@ import { create_render_backend_scheduler } from './modules/canvas/render-backend
 import { create_preview_sink } from './modules/canvas/preview-sink.js'; // 实时预览 sink 会话状态机（P1-4 竞态收口）
 import { create_webgpu_backend } from './modules/canvas/render-backend/webgpu-backend.js'; // 导出 GPU 读回注入（包一层工厂加 readbackPng）
 import { createHistoryCompactor } from './modules/canvas/history-compactor.js';
-import { create_compare_manager } from './modules/compare/index.js'; // 双图对照（Compare）：模式进入/退出 + 窗格隔离
+import { create_compare_manager, compose_pane_photo } from './modules/compare/index.js'; // 双图对照（Compare）：模式进入/退出 + 窗格隔离 + 窗格拍照合成
 import { resolve_pane_image_entry, merge_pane_strokes_record } from './modules/compare/compare-persist.js'; // 退出回存：窗格快照 → imageList 条目 / sourceDataStore 记录（纯函数）
 import { create_sidebar_image_drag } from './modules/compare/compare-drag.js'; // 侧边栏图片 → 对照窗格拖拽（进入对照时惰性接线）
 import { create_auto_update_controller } from './modules/update/auto-update.js';
@@ -5300,7 +5300,235 @@ window.sync_all_overlay_dpr = function () {
 // 主手勢實例——對照視圖只是疊加遮蓋（旁路不拆除），退出時原樣恢復。
 
 let compareManager = null;   // 對照管理器（惰性創建）
+let main_compareMinimizeCameraPanes = [];  // 最小化前分屏窗格攝像頭模式記錄（恢復用）
 let sidebarImageDrag = null; // 側邊欄圖片拖拽控制器（惰性創建，進入對照時 attach）
+let compareCameraWasOpen = false; // 進對照前攝像頭開啟狀態（退出對照時恢復打開）
+
+// ===== 分屏窗格攝像頭模式（分屏中直接看攝像頭畫面，不退出對照） =====
+// 鏡像 <video> 復用主路徑 MediaStream（一個流可餵多個 video 元素）；
+// 主路徑相機的梯形校正/濾鏡/旋轉/拍照管線不進窗格，窗格內是簡化的
+// cover 鏡像預覽 + 可批注（拍照按視頻幀 + 筆跡合成）。
+const compareCameraMirrors = { left: null, right: null };
+const compareCameraPaneMode = { left: false, right: false };
+
+function main_compare_pane_elements(paneId) {
+    return {
+        paneEl: document.getElementById(paneId === 'right' ? 'comparePaneRight' : 'comparePaneLeft'),
+        wrapper: document.getElementById(paneId === 'right' ? 'comparePaneRightWrapper' : 'comparePaneLeftWrapper'),
+    };
+}
+
+function main_compare_get_mirror_video(paneId) {
+    let v = compareCameraMirrors[paneId];
+    if (!v) {
+        v = document.createElement('video');
+        v.className = 'compare-pane-camera-video';
+        v.autoplay = true;
+        v.playsInline = true;
+        v.muted = true;
+        // 分辨率变化（自动降档/换档）时重排显示尺寸，与主路径 updateVideoStyle 行为一致
+        const relayout = () => {
+            if (compareCameraPaneMode[paneId]) main_compare_layout_mirror_video(paneId);
+        };
+        // 'resize' 覆蓋運行中降檔/換檔；'loadedmetadata' 覆蓋首次元數據就緒
+        //（打開瞬間 videoWidth 仍為 0，不能只靠 open 時的一次佈局）
+        v.addEventListener('resize', relayout);
+        v.addEventListener('loadedmetadata', relayout);
+        compareCameraMirrors[paneId] = v;
+    }
+    return v;
+}
+
+/**
+ * 镜像视频按主路径 camera._video_box 同公式摆进画布坐标系：
+ * 视频比例 contain 适配 screenW×screenH（回退 canvasW×canvasH），再居中放入
+ * 逻辑画布 canvasW×canvasH——摄像头画面与图片一样占据画布内一块居中区域，
+ * 画布外留白，与主界面摄像头视图视觉一致。wrapper transform 承担缩放平移。
+ */
+/** 摄像头窗格几何基准（与主路径 _video_box 同源配置）：逻辑画布 + 适配基准屏 */
+function main_compare_camera_dims() {
+    const cfg = (typeof DRAW_CONFIG !== 'undefined' && DRAW_CONFIG) ? DRAW_CONFIG : {};
+    const canvasW = Math.max(1, Number(cfg.canvasW) || 1000);
+    const canvasH = Math.max(1, Number(cfg.canvasH) || 600);
+    const screenW = Number(cfg.screenW) > 0 ? Number(cfg.screenW) : canvasW;
+    const screenH = Number(cfg.screenH) > 0 ? Number(cfg.screenH) : canvasH;
+    return { canvasW, canvasH, screenW, screenH };
+}
+
+/**
+ * 镜像视频在画布坐标系中的绘制矩形（contain 适配 screenW×screenH 后居中放入
+ * 逻辑画布）——布局与拍照合成共用同一几何，保证导出与屏幕所见一致。
+ */
+function main_compare_camera_draw_box(v) {
+    const dims = main_compare_camera_dims();
+    const vw = v && v.videoWidth ? v.videoWidth : 1;
+    const vh = v && v.videoHeight ? v.videoHeight : 1;
+    const videoRatio = vw / vh;
+    const baseRatio = dims.screenW / dims.screenH;
+    let drawW;
+    let drawH;
+    if (videoRatio > baseRatio) {
+        drawW = dims.screenW;
+        drawH = dims.screenW / videoRatio;
+    } else {
+        drawH = dims.screenH;
+        drawW = dims.screenH * videoRatio;
+    }
+    return {
+        left: (dims.canvasW - drawW) / 2,
+        top: (dims.canvasH - drawH) / 2,
+        width: drawW,
+        height: drawH,
+    };
+}
+
+function main_compare_layout_mirror_video(paneId) {
+    const v = compareCameraMirrors[paneId];
+    if (!v || !v.videoWidth || !v.videoHeight) return;
+    const box = main_compare_camera_draw_box(v);
+    v.style.width = `${Math.round(box.width)}px`;
+    v.style.height = `${Math.round(box.height)}px`;
+    v.style.left = `${Math.round(box.left)}px`;
+    v.style.top = `${Math.round(box.top)}px`;
+}
+
+/** 打開某窗格的攝像頭畫面（分屏內）：流未開先開（復用主路徑），鏡像 video 進 wrapper */
+async function main_compare_open_camera_pane(paneId) {
+    if (!main_compare_active()) return false;
+    if (!state.isCameraOpen) {
+        try {
+            await main_update_camera_state(true);
+            // 分屏內打開的攝像頭：退出對照後保持打開（回單圖攝像頭視圖）
+            compareCameraWasOpen = true;
+        } catch (err) {
+            console.error('對照窗格打開攝像頭失敗:', err);
+            return false;
+        }
+    }
+    if (!state.cameraStream) return false;
+    const { paneEl, wrapper } = main_compare_pane_elements(paneId);
+    if (!paneEl || !wrapper) return false;
+    compareCameraPaneMode[paneId] = true;
+    paneEl.classList.add('compare-pane-camera');
+    const v = main_compare_get_mirror_video(paneId);
+    v.srcObject = state.cameraStream;
+    v.style.transform = state.isMirrored ? 'scaleX(-1)' : '';
+    if (v.parentNode !== wrapper) wrapper.insertBefore(v, wrapper.firstChild);
+    main_compare_layout_mirror_video(paneId);
+    // 視圖重置為 0.5x 居中：空窗格的 wrapper 變換可能是陳舊值（上次會話殘留/
+    // identity），與視頻的畫布座標擺位對不上會導致畫面不可見；重置 + 重繪筆跡
+    const pane = compareManager.panes && compareManager.panes[paneId];
+    if (pane && typeof pane.fit_view === 'function') pane.fit_view();
+    // 播种主界面摄像头的既有批注（sourceDataStore['cam']）：分屏内还原分屏前笔迹。
+    // 窗格已有图片批注 → 先按 imageMeta 回存图片源、清空窗格再播种：
+    //  1) 图片批注滞留窗格会让 stroke_count>0 挡住 cam 播种（「打开摄像头批注不过来」）；
+    //  2) 不清空的话退出回存（camera 模式标记）会把图片批注误写进 cam 源（污染）。
+    // 图片批注已按 sourceId 落回图片源记录，重新拖入图片即还原。
+    // 无法解析图片条目（遗留 baseImageURL 路径）→ 保留现有批注、不播种 cam。
+    // 空窗格/纯 cam 会话窗格 → 原行为：仅无笔迹时播种（同会话摄像头窗格关闭后
+    // 重开，保留已画内容不重复导入）。
+    if (pane) {
+        const snap = pane.snapshot();
+        if (snap.imageSrc && snap.strokes.length > 0) {
+            const resolved = resolve_pane_image_entry(state.imageList, snap);
+            if (resolved && resolved.entry) {
+                if (!resolved.entry.sourceId) resolved.entry.sourceId = main_create_source_id('pic');
+                const record = merge_pane_strokes_record(
+                    sourceDataStore[resolved.entry.sourceId] || null,
+                    snap.strokes,
+                    main_compare_default_source_record(),
+                    snap.seededFromRecord === true
+                );
+                record.strokeHistory = main_main_stroke_clone_deep(record.strokeHistory);
+                sourceDataStore[resolved.entry.sourceId] = record;
+                pane.clear_strokes();
+            } else {
+                console.warn(`[對照] 窗格 ${paneId} 圖片批注無法回存：imageSrc=${String(snap.imageSrc).slice(0, 60)}…，imageList ${state.imageList.length} 條，meta=${JSON.stringify(snap.imageMeta)}——cam 播種被既有批注擋住`);
+            }
+        }
+        if (pane.stroke_count === 0) {
+            // 讀鏡像（每命令即時同步），store['cam'] 僅作兜底
+            const hist = main_camera_strokes().length
+                ? main_camera_strokes()
+                : ((sourceDataStore['cam'] && Array.isArray(sourceDataStore['cam'].strokeHistory))
+                    ? sourceDataStore['cam'].strokeHistory : null);
+            if (hist && hist.length) {
+                pane.import_strokes(main_main_stroke_clone_deep(hist));
+                console.log(`[對照] 窗格 ${paneId} 播種 cam 批注 ${hist.length} 筆`);
+            } else {
+                console.warn(`[對照] 窗格 ${paneId} 未播種：鏡像 ${main_camera_strokes().length} 筆，store['cam'] 筆數 ${sourceDataStore['cam'] ? (sourceDataStore['cam'].strokeHistory || []).length : '無記錄'}`);
+            }
+        }
+    }
+    console.log(`對照窗格 ${paneId} 進入攝像頭模式（窗格筆跡 ${pane ? pane.stroke_count : '無窗格對象'}，imageSrc=${pane && pane.snapshot().imageSrc ? '有' : '無'}，鏡像 ${main_camera_strokes().length} 筆）`);
+    return true;
+}
+
+/**
+ * 摄像头窗格批注回存 cam 源记录（sourceDataStore['cam']）：
+ * 摄像头窗格无 imageSrc，退出回存的图片匹配路径跳过它——批注统一在这里落盘。
+ * 播种过的窗格（seededFromRecord）快照=播种+新增全量列表 → 替换语义；
+ * 未播种（进入时 cam 无旧笔迹）→ 追加语义。保存后清除模式标记（幂等，
+ * 防止退出回存与 close_camera_pane 双路径重复追加）。
+ *
+ * 两条调用路径的数据来源不同：
+ *  - 退出回存（persist_pane_snapshots）：manager.exit 先 snapshot 再 destroy
+ *    （destroy 会 history.clear()），live pane.history 已空——必须传入快照的
+ *    strokes/seededFromRecord，否则批注全丢（本函数读到空列表直接 return）。
+ *  - 窗格存活时关闭（close_camera_pane）：不传快照，读 live pane.history。
+ */
+function main_compare_save_camera_pane_strokes(paneId, snapStrokes = null, snapSeeded = null) {
+    if (!compareCameraPaneMode[paneId]) return;
+    compareCameraPaneMode[paneId] = false;
+    const pane = compareManager.panes && compareManager.panes[paneId];
+    const strokes = (Array.isArray(snapStrokes) && snapStrokes.length)
+        ? snapStrokes
+        : ((pane && Array.isArray(pane.history.strokes)) ? pane.history.strokes : []);
+    if (!strokes.length) return;
+    const seeded = (snapSeeded !== null && snapSeeded !== undefined)
+        ? snapSeeded === true
+        : !!(pane && pane.snapshot().seededFromRecord === true);
+    const record = merge_pane_strokes_record(
+        sourceDataStore['cam'] || null,
+        strokes,
+        main_compare_default_source_record(),
+        seeded
+    );
+    record.strokeHistory = main_main_stroke_clone_deep(record.strokeHistory);
+    sourceDataStore['cam'] = record;
+    // 鏡像同步（v2）：窗格批注是 cam 源的最新事實，鏡像與 store 同步更新
+    cameraStrokeMirror = record.strokeHistory;
+    console.log(`[對照] 攝像頭窗格 ${paneId} 批注已回存 cam 源（${strokes.length} 筆）`);
+}
+
+/** 退出某窗格攝像頭模式：先回存批注到 cam 源，再摘除鏡像 video 與模式類
+ * （DOM 操作冪等；保存路徑可能已在退出回存中消費過模式標記） */
+function main_compare_close_camera_pane(paneId) {
+    main_compare_save_camera_pane_strokes(paneId);
+    compareCameraPaneMode[paneId] = false;
+    const { paneEl } = main_compare_pane_elements(paneId);
+    if (paneEl) paneEl.classList.remove('compare-pane-camera');
+    const v = compareCameraMirrors[paneId];
+    if (v && v.parentNode) {
+        try { v.parentNode.removeChild(v); } catch (_) { /* 已移除 */ }
+    }
+}
+
+function main_compare_close_all_camera_panes() {
+    main_compare_close_camera_pane('left');
+    main_compare_close_camera_pane('right');
+}
+
+/** 攝像頭開關/鏡像變化時同步窗格攝像頭模式（經 main_update_camera_state 調用） */
+function main_compare_sync_camera_panes() {
+    if (!state.isCameraOpen) main_compare_close_all_camera_panes();
+    for (const paneId of ['left', 'right']) {
+        const v = compareCameraMirrors[paneId];
+        if (v && compareCameraPaneMode[paneId]) {
+            v.style.transform = state.isMirrored ? 'scaleX(-1)' : '';
+        }
+    }
+}
 const compareBlobUrls = new Set(); // 對照會話登記的 blob URL（退出時統一收回防洩漏）
 
 /**
@@ -5345,6 +5573,18 @@ function main_get_compare_manager() {
             }),
             openImage: (paneId) => main_compare_open_image(paneId),
             downloadPhoto: (dataUrl, filename) => main_compare_download(dataUrl, filename),
+            // 分屏窗格默認視圖縮放：主畫布默認縮放的 0.5 倍（居中）
+            defaultViewScale: () => 0.5 * main_default_scale(),
+            // 進分屏播種既有筆跡：按窗格 meta.sourceId 讀源記錄 strokeHistory
+            // （深拷貝，窗格歷史持有獨立副本；無記錄/空記錄返回 null 不播種）
+            loadStrokesFor: (meta) => {
+                const sid = meta && meta.sourceId;
+                if (!sid) return null;
+                const record = sourceDataStore[sid];
+                const hist = record && Array.isArray(record.strokeHistory) ? record.strokeHistory : null;
+                if (!hist || !hist.length) return null;
+                return main_main_stroke_clone_deep(hist);
+            },
             // 撤销按钮状态跟随活动窗格（单图历史栈在对照模式不可用/切图即清空，
             // 不同步会导致对照中按钮恒禁用、窗格笔画无法撤销）
             onHistoryChange: () => main_compare_update_undo_button(),
@@ -5371,8 +5611,44 @@ function main_compare_handle_redo() {
     return main_compare_active() ? compareManager.handle_redo() : false;
 }
 
+/**
+ * 摄像头窗格拍照：视频帧 cover-fit 铺满 + 笔迹，复用离屏池与窗格导出
+ * （compose_pane_photo 走 videoFrame 底图；主路径梯形校正/滤镜不参与）。
+ */
+async function main_compare_capture_camera_pane(paneId, pane) {
+    const v = compareCameraMirrors[paneId];
+    // box：与窗格内显示几何同一公式（main_compare_camera_draw_box），
+    // 保证导出 PNG 中视频与批注相对位置和屏幕所见一致
+    const videoFrame = (v && v.videoWidth && v.videoHeight)
+        ? { video: v, mirrored: !!state.isMirrored, box: main_compare_camera_draw_box(v) }
+        : null;
+    const dataUrl = await compose_pane_photo(pane, {
+        fetchOffscreen: () => main_fetch_offscreen_canvas(),
+        releaseOffscreen: (entry) => main_release_offscreen_canvas(entry),
+        loadImage: (url) => new Promise((resolve, reject) => {
+            const img = new Image();
+            img.onload = () => resolve(img);
+            img.onerror = () => reject(new Error('图片加载失败'));
+            img.src = url;
+        }),
+        rasterizeStrokes: (ctx, strokes, opts) => renderStrokesToContext(ctx, strokes, { penManager: realPenManager, ...(opts || {}) }),
+        videoFrame,
+    });
+    if (dataUrl) main_compare_download(dataUrl, `compare_camera_${paneId}_${Date.now()}.png`);
+    if (pane && typeof pane.mark_saved === 'function') pane.mark_saved();
+    return dataUrl;
+}
+
 function main_compare_handle_photo() {
     if (!main_compare_active()) return false;
+    // 摄像头窗格：拍照合成视频帧 + 笔迹（不退出对照）
+    const paneId = compareManager.active_pane_id;
+    const pane = paneId ? compareManager.panes[paneId] : null;
+    if (paneId && pane && compareCameraPaneMode[paneId]) {
+        main_compare_capture_camera_pane(paneId, pane)
+            .catch((err) => console.error('對照攝像頭窗格拍照失敗:', err));
+        return true;
+    }
     compareManager.handle_photo().catch((err) => console.error('對照拍照失敗:', err));
     return true;
 }
@@ -5575,14 +5851,42 @@ function main_compare_persist_pane_snapshots(paneSnapshots) {
     const list = Array.isArray(paneSnapshots) ? paneSnapshots : [];
     for (const snap of list) {
         try {
-            if (!snap || !snap.imageSrc) continue;
+            // 摄像头窗格：无 imageSrc，图片匹配路径不适用——批注走 cam 源回存
+            if (snap && compareCameraPaneMode[snap.paneId]) {
+                main_compare_save_camera_pane_strokes(snap.paneId, snap.strokes, snap.seededFromRecord);
+                continue;
+            }
+            if (!snap) continue;
+            // 無圖窗格（純攝像頭會話的左窗格，未開攝像頭模式）：批注歸 cam 源。
+            // 之前直接 continue——左窗格批注退出即丢。播種自鏡像 → seeded=true →
+            // 替換語義；鏡像與 store 同步更新（與攝像頭窗格回存同款）。
+            if (!snap.imageSrc) {
+                const camStrokes = Array.isArray(snap.strokes) ? snap.strokes : [];
+                if (camStrokes.length) {
+                    const camRecord = merge_pane_strokes_record(
+                        sourceDataStore['cam'] || null,
+                        camStrokes,
+                        main_compare_default_source_record(),
+                        snap.seededFromRecord === true
+                    );
+                    camRecord.strokeHistory = main_main_stroke_clone_deep(camRecord.strokeHistory);
+                    sourceDataStore['cam'] = camRecord;
+                    cameraStrokeMirror = camRecord.strokeHistory;
+                    console.log(`[對照] 無圖窗格 ${snap.paneId} 批注已回存 cam 源（${camStrokes.length} 筆）`);
+                }
+                continue;
+            }
             const resolved = resolve_pane_image_entry(state.imageList, snap);
-            if (!resolved) continue;   // 非 imageList 圖片：fallback 路徑處理
+            if (!resolved) {
+                console.warn(`[對照] 退出回存：窗格 ${snap.paneId} 圖片未匹配 imageList（${state.imageList.length} 條），批注跳過 imageSrc=${String(snap.imageSrc).slice(0, 60)}…`);
+                continue;
+            }
             const entry = resolved.entry;
             if (!entry.sourceId) entry.sourceId = main_create_source_id('pic');
             const strokes = Array.isArray(snap.strokes) ? snap.strokes : [];
             const existing = sourceDataStore[entry.sourceId] || null;
-            const record = merge_pane_strokes_record(existing, strokes, main_compare_default_source_record());
+            // seededFromRecord：窗格已播種既有筆跡 → 快照為全量列表，替換而非追加
+            const record = merge_pane_strokes_record(existing, strokes, main_compare_default_source_record(), snap.seededFromRecord === true);
             record.strokeHistory = main_main_stroke_clone_deep(record.strokeHistory);
             sourceDataStore[entry.sourceId] = record;
         } catch (err) {
@@ -5729,6 +6033,19 @@ function main_setup_compare_events() {
         main_toggle_compare();
     });
 
+    // 分屏窗格摄像头按钮（每个空窗格一个）：窗格内显示摄像头画面（不退出对照；
+    // 流复用主路径 MediaStream，主路径梯形校正/滤镜/旋转等完整功能不进窗格）
+    document.querySelectorAll('.compare-camera-btn').forEach((btn) => {
+        btn.addEventListener('click', (ev) => {
+            // 不冒泡到窗格根元素——窗格 click 会打开文件选择器
+            ev.stopPropagation();
+            if (!main_compare_active()) return;
+            const paneId = btn.getAttribute('data-pane') === 'right' ? 'right' : 'left';
+            main_compare_open_camera_pane(paneId)
+                .catch((err) => console.error('對照窗格開啟攝像頭失敗:', err));
+        });
+    });
+
     // 空窗格點擊任意處打開選擇器（右側窗格主入口 / 左側重新打開）。
     // hint 是純裝飾（pointer-events:none，永遠收不到點擊），故綁窗格根元素；
     // 窗格已有圖片時不攔截——點擊讓位給窗格手勢/批注
@@ -5736,9 +6053,13 @@ function main_setup_compare_events() {
         const paneEl = document.getElementById(paneElementId);
         paneEl?.addEventListener('click', () => {
             if (!main_compare_active()) return;
+            // 摄像头模式窗格不是"空窗格"：批注/点击都不弹文件选择器
+            // （窗格无 has_image 类，仅按 has_image 判定会被误当空窗格）
+            if (paneEl.classList.contains('compare-pane-camera')) return;
             const pane = compareManager.panes[paneId];
             if (pane && pane.has_image) return;
             compareManager.load_pane_image(paneId, null)
+                .then((ok) => { if (ok) main_compare_close_camera_pane(paneId); })
                 .catch((err) => console.error(`打開${paneId}窗格圖片失敗:`, err));
         });
     };
@@ -5785,7 +6106,9 @@ function main_get_sidebar_image_drag() {
                 compareManager.load_pane_image(paneId, payload.src, {
                     imageIndex: payload.index,
                     sourceId: payload.sourceId || null,
-                }).catch((err) => console.error(`对照窗格${paneId}加载图片失败:`, err));
+                })
+                    .then((ok) => { if (ok) main_compare_close_camera_pane(paneId); })
+                    .catch((err) => console.error(`对照窗格${paneId}加载图片失败:`, err));
             },
         });
         sidebarImageDrag.attach();
@@ -5800,19 +6123,48 @@ async function main_toggle_compare() {
         const result = await main_compare_exit_with_revoke();
         if (result.exited) {
             console.log('退出雙圖對照，回到單圖模式（活動窗格圖片與批注已保留）');
+            // 摘除窗格攝像頭鏡像與模式類（窗格 DOM 銷毀後視圖為靜態骨架，殘留要清）
+            main_compare_close_all_camera_panes();
+            // 進對照前攝像頭是開的 → 退出後恢復打開（鏡像小黑板 _was_camera_open_before 行為）
+            if (compareCameraWasOpen && !state.isCameraOpen) {
+                compareCameraWasOpen = false;
+                try {
+                    await main_update_camera_state(true);
+                    console.log('退出對照，攝像頭已恢復開啟');
+                } catch (err) {
+                    console.error('退出對照後恢復攝像頭失敗:', err);
+                }
+            }
         }
         return;
     }
+    // 分屏模式下層 canvasWrapper 不需要：攝像頭開著時先關閉（close 會保存 cam 源
+    // 並恢復最後一張圖片），退出對照時按 compareCameraWasOpen 恢復打開。
+    // 必須在讀取 leftSrc 之前關閉——close 恢復圖片後 currentImageIndex 才有效。
+    if (state.isCameraOpen) {
+        compareCameraWasOpen = true;
+        console.log(`[對照] 進分屏：currentSourceId=${currentSourceId}，鏡像 ${main_camera_strokes().length} 筆，live ${state.strokeHistory.length} 筆`);
+        await main_update_camera_state(false);
+    } else {
+        compareCameraWasOpen = false;
+    }
+    // 進分屏前把 live 單圖源落盤：批注後未切源直接進分屏時，sourceDataStore 里的
+    // strokeHistory 還是舊快照（保存只在切源/切圖/拍照/導入時觸發），播種會拿
+    // 不到分屏前的批注。必須在讀 leftMeta 之前保存。
+    if (currentSourceId) main_save_current_source_data();
     // 左窗格取當前圖片真實來源：imageList[].full 才是側邊欄圖片/拍照流程的實際
     // 源；baseImageURL 常规流程恒为 null（僅對照退出恢復後才可能有值），留作兜底。
     // leftMeta：來源條目的索引/sourceId，退出回存時按快照匹配回對應圖片。
     const leftIndex = state.currentImageIndex;
     const leftEntry = (leftIndex >= 0 && leftIndex < state.imageList.length) ? state.imageList[leftIndex] : null;
+    const leftSrc = state.imageList[state.currentImageIndex]?.full || state.baseImageURL || null;
     const result = await manager.enter({
-        leftSrc: state.imageList[state.currentImageIndex]?.full || state.baseImageURL || null,
+        leftSrc,
         leftMeta: leftEntry ? { imageIndex: leftIndex, sourceId: leftEntry.sourceId || null } : null,
     });
     if (result.entered) {
+        // 新會話：清掉上一次分屏可能殘留的窗格攝像頭模式
+        main_compare_close_all_camera_panes();
         // 側邊欄圖片 → 窗格拖拽（幂等 attach；委托式綁定，無需逐項重綁）
         main_get_sidebar_image_drag();
         console.log('進入雙圖對照：左=當前圖片，右=待打開；左窗格為活動窗格');

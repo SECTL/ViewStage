@@ -49,6 +49,7 @@
         "close": "Close"
     },
     "compare": {
+        "openCamera": "Open camera",
         "enterTitle": "Compare",
         "label": "Compare",
         "openLeft": "Click or drag an image from the sidebar to reopen",

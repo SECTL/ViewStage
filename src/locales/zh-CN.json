@@ -49,6 +49,7 @@
         "close": "关闭"
     },
     "compare": {
+        "openCamera": "打开摄像头",
         "enterTitle": "对照",
         "label": "对照",
         "openLeft": "点击或从侧边栏拖入图片重新打开",

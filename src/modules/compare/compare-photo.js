@@ -37,6 +37,7 @@ export function split_photo_runs(strokes) {
  * @param {string} [options.bgColor]
  * @param {(dataUrl:string) => Promise<HTMLImageElement>} [options.loadImage]
  * @param {(ctx:Object, strokes:Array, opts?:Object) => Promise<void>} [options.rasterizeStrokes]
+ * @param {{video:HTMLVideoElement, mirrored?:boolean, box?:{left:number, top:number, width:number, height:number}}} [options.videoFrame] 攝像頭窗格底圖（即時幀，優先於窗格圖片）。box=畫布座標繪製矩形（與窗格內顯示幾何一致，由主線程按 _video_box 同公式計算）；缺省 contain 適配 W×H 居中
  * @param {Object} [options.logger]
  * @returns {Promise<string|null>} PNG data URL；無內容/失敗時 null
  */
@@ -47,6 +48,7 @@ export async function compose_pane_photo(pane, options = {}) {
         bgColor = '#3a3a3a',
         loadImage = null,
         rasterizeStrokes = null,
+        videoFrame = null,
         logger = console,
     } = options;
 
@@ -63,7 +65,42 @@ export async function compose_pane_photo(pane, options = {}) {
     ctx.fillStyle = bgColor;
     ctx.fillRect(0, 0, W, H);
 
-    if (pane.image && pane.image.src && pane.image.naturalWidth) {
+    if (videoFrame && videoFrame.video && videoFrame.video.videoWidth) {
+        // 攝像頭窗格底圖：按窗格內顯示幾何繪製（box=畫布座標矩形，與
+        // main_compare_layout_mirror_video 的 _video_box 同公式），保證導出 PNG
+        // 中視頻與批注的相對位置和屏幕一致；無 box 時 contain 適配 W×H 居中。
+        // 鏡像態按 scaleX(-1) 繪製。
+        const v = videoFrame.video;
+        const vw = Number(v.videoWidth) || 1;
+        const vh = Number(v.videoHeight) || 1;
+        let dx;
+        let dy;
+        let dw;
+        let dh;
+        if (videoFrame.box
+            && [videoFrame.box.left, videoFrame.box.top, videoFrame.box.width, videoFrame.box.height]
+                .every((n) => Number.isFinite(Number(n)))) {
+            dx = Number(videoFrame.box.left);
+            dy = Number(videoFrame.box.top);
+            dw = Number(videoFrame.box.width);
+            dh = Number(videoFrame.box.height);
+        } else {
+            const scale = Math.min(W / vw, H / vh);
+            dw = vw * scale;
+            dh = vh * scale;
+            dx = (W - dw) / 2;
+            dy = (H - dh) / 2;
+        }
+        if (videoFrame.mirrored) {
+            ctx.save();
+            ctx.translate(dx + dw, dy);
+            ctx.scale(-1, 1);
+            ctx.drawImage(v, 0, 0, dw, dh);
+            ctx.restore();
+        } else {
+            ctx.drawImage(v, dx, dy, dw, dh);
+        }
+    } else if (pane.image && pane.image.src && pane.image.naturalWidth) {
         const rect = typeof pane.image_rect === 'function'
             ? pane.image_rect()
             : { left: 0, top: 0, width: W, height: H };

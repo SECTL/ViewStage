@@ -112,6 +112,28 @@ describe('merge_pane_strokes_record：窗格笔迹合并进源记录', () => {
         assert.deepEqual(r.strokeHistory, strokes);
     });
 
+    test('seeded=true（窗格已播种既有笔迹）：strokeHistory 用快照全量列表替换', () => {
+        const existing = {
+            scale: 1.25, canvasX: 10, canvasY: -20,
+            strokeHistory: [{ type: 'draw', color: '#old1' }, { type: 'draw', color: '#old2' }],
+            baseImageURL: 'blob:old',
+            timestamp: 1,
+        };
+        // 窗格快照 = 播种的旧笔迹 + 新增笔迹的全量列表
+        const strokes = [{ type: 'draw', color: '#old1' }, { type: 'draw', color: '#old2' }, { type: 'draw', color: '#new' }];
+        const r = merge_pane_strokes_record(existing, strokes, fallback, true);
+        assert.deepEqual(r.strokeHistory, strokes, '替换：不做拼接，避免旧笔迹重复');
+        assert.notEqual(r.strokeHistory, strokes, '返回新数组');
+        assert.equal(r.scale, 1.25, '视图字段语义不变');
+    });
+
+    test('seeded=false（默认）：保持追加语义', () => {
+        const existing = { strokeHistory: [{ type: 'draw', color: '#old' }] };
+        const r = merge_pane_strokes_record(existing, [{ type: 'draw', color: '#new' }], fallback);
+        assert.equal(r.strokeHistory.length, 2);
+        assert.equal(r.strokeHistory[0].color, '#old');
+    });
+
     test('不修改入参：existing / strokes / 返回的 strokeHistory 都是新数组语义', () => {
         const existing = { scale: 1, strokeHistory: [{ type: 'draw', color: '#old' }] };
         const existingJson = JSON.stringify(existing);
