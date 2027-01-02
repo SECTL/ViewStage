@@ -1603,12 +1603,12 @@ document.addEventListener('DOMContentLoaded', async () => {
         (async () => {
             try {
                 const { invoke } = window.__TAURI__.core;
-                const seewoDetected = await invoke('camera_light_detect_and_save');
-                if (!seewoDetected) return;
+                const cameraDetected = await invoke('camera_light_detect_and_save');
+                if (!cameraDetected) return;
                 cameraLightItem.style.display = '';
                 try {
                     const [isOn] = await invoke('camera_light_get_state');
-                    cameraLightToggle.checked = isOn;
+                    cameraLightToggle.checked = isOn === true;
                 } catch (_) {}
             } catch (_) {}
         })();
@@ -1624,11 +1624,10 @@ document.addEventListener('DOMContentLoaded', async () => {
         cameraLightToggle.addEventListener('change', async () => {
             try {
                 const { invoke } = window.__TAURI__.core;
-                if (cameraLightToggle.checked) {
-                    await invoke('camera_light_on');
-                } else {
-                    await invoke('camera_light_off');
-                }
+                const [isOn] = cameraLightToggle.checked
+                    ? await invoke('camera_light_on')
+                    : await invoke('camera_light_off');
+                cameraLightToggle.checked = isOn === true;
             } catch (error) {
                 console.error('展台灯控制失败:', error);
                 cameraLightToggle.checked = !cameraLightToggle.checked;

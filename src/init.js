@@ -474,10 +474,16 @@ async function main_init_all() {
             window.__lightAvailable = detected;
             if (dom.btnLight) {
                 if (detected) {
-                    dom.btnLight.classList.remove('no-seewo');
+                    dom.btnLight.classList.remove('no-doc-camera');
                 } else {
-                    dom.btnLight.classList.add('no-seewo');
+                    dom.btnLight.classList.add('no-doc-camera');
                 }
+            }
+            // 启动时主动查询硬件真实状态，避免设备端已关闭但 UI 显示打开
+            if (detected) {
+                window.__TAURI__?.core?.invoke('camera_light_get_state').then(([isOn]) => {
+                    window.main_light_apply_state?.(isOn);
+                }).catch(() => {});
             }
         }).catch(() => {});
 

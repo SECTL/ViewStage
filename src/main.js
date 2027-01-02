@@ -2765,22 +2765,12 @@ function main_setup_tool_events() {
     });
     dom.btnPhoto.addEventListener('click', main_save_photo);
     dom.btnLight.addEventListener('click', main_handle_light_toggle);
-    // 展台灯状态同步（来自设置页或其它窗口的开关操作）
+    // 展台灯状态同步（来自设置页、设备物理按键或其它窗口的开关操作）
     if (window.__TAURI__) {
         try {
             window.__TAURI__.event.listen('camera-light-changed', (event) => {
                 const isOn = event.payload?.isOn;
-                if (isOn === undefined) return;
-                window.__lightOn = isOn;
-                window.__savedLightState = isOn;
-                const img = dom.btnLight?.querySelector('img');
-                if (isOn) {
-                    dom.btnLight?.classList.add('active');
-                    if (img) img.src = ThemeManager.theme_fetch_icon_path('light');
-                } else {
-                    dom.btnLight?.classList.remove('active');
-                    if (img) img.src = ThemeManager.theme_fetch_icon_path('light-off');
-                }
+                if (typeof isOn === 'boolean') window.main_light_apply_state(isOn);
             });
         } catch (_) {}
     }
@@ -2869,6 +2859,17 @@ window.__lightOn = window.__lightOn === true;
 window.__savedLightState = window.__savedLightState === true;
 let __lightToggleBusy = false;
 
+// 以设备确认后的真实状态同步主窗口灯按钮；syncSaved=false 时保留切图前缓存的恢复状态
+window.main_light_apply_state = function (isOn, syncSaved = true) {
+    const on = isOn === true;
+    window.__lightOn = on;
+    if (syncSaved) window.__savedLightState = on;
+    const btn = window.dom?.btnLight || document.getElementById('btnLight');
+    btn?.classList.toggle('active', on);
+    const img = btn?.querySelector('img');
+    if (img) img.src = ThemeManager.theme_fetch_icon_path(on ? 'light' : 'light-off');
+};
+
 async function main_handle_light_toggle() {
     if (!window.__TAURI__ || !window.__lightAvailable) return;
     // in-flight 防抖：上次 HID 写入未完成前忽略重复点击，防止并发 invoke 状态翻转
@@ -2876,19 +2877,9 @@ async function main_handle_light_toggle() {
     __lightToggleBusy = true;
     try {
         const { invoke } = window.__TAURI__.core;
-        const img = dom.btnLight?.querySelector('img');
-        if (window.__lightOn) {
-            await invoke('camera_light_off');
-            window.__lightOn = false;
-            dom.btnLight?.classList.remove('active');
-            if (img) img.src = ThemeManager.theme_fetch_icon_path('light-off');
-        } else {
-            await invoke('camera_light_on');
-            window.__lightOn = true;
-            dom.btnLight?.classList.add('active');
-            if (img) img.src = ThemeManager.theme_fetch_icon_path('light');
-        }
-        window.__savedLightState = window.__lightOn;
+        // 用设备确认后的真实状态刷新 UI，防止设备端已关闭但界面仍显示打开
+        const [isOn] = await invoke(window.__lightOn ? 'camera_light_off' : 'camera_light_on');
+        window.main_light_apply_state(isOn);
     } catch (e) {
         console.error('展台灯控制失败:', e);
     } finally {
@@ -2899,11 +2890,8 @@ async function main_handle_light_toggle() {
 async function main_light_off() {
     if (!window.__TAURI__ || !window.__lightAvailable || !window.__lightOn) return;
     try {
-        await window.__TAURI__.core.invoke('camera_light_off');
-        window.__lightOn = false;
-        dom.btnLight?.classList.remove('active');
-        const img = dom.btnLight?.querySelector('img');
-        if (img) img.src = ThemeManager.theme_fetch_icon_path('light-off');
+        const [isOn] = await window.__TAURI__.core.invoke('camera_light_off');
+        window.main_light_apply_state(isOn, false);
     } catch (e) {
         console.error('展台灯关闭失败:', e);
     }

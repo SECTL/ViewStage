@@ -24,6 +24,6 @@ html[data-window="main"] body.blur-enabled .sidebar {
 
 
 /* 展台灯按钮 — 未检测到展台设备时隐藏 */
-.toolbar-btn.function-btn.no-seewo {
+.toolbar-btn.function-btn.no-doc-camera {
     display: none;
 }
