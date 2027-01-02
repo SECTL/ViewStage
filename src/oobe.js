@@ -4,6 +4,8 @@
  */
 import { checkForUpdate, startDownload, onProgress, offProgress } from './modules/update/update.js';
 import ThemeManager, { ACCENT_PRESETS } from './modules/theme.js';
+import { negotiate_camera_resolution, probe_supported_resolutions, try_resolution } from './modules/camera/camera-resolution.js';
+import { stream_track_info } from './modules/camera/camera-stream.js';
 
 const invoke = window.__TAURI__?.core?.invoke;
 const _t = (key) => window.i18n?.format_translate(key) ?? key;
@@ -24,6 +26,7 @@ const state = {
   cameraDeviceId: '',
   cameraWidth: null,
   cameraHeight: null,
+  cameraResolutionAuto: true,
   defaultRotation: 0,
   cameraStream: null,
   cameraDevices: [],
@@ -807,6 +810,10 @@ async function initCamera() {
         navigator.mediaDevices.getUserMedia({ video: true }),
         new Promise((_, rej) => setTimeout(() => rej(new Error('Timeout')), 5000)),
       ]);
+      const track = stream.getVideoTracks?.()[0];
+      if (track) {
+        try { await negotiate_camera_resolution(track, { auto: true }); } catch (_) {}
+      }
       state.cameraStream = stream;
     }
 
@@ -846,39 +853,31 @@ function stopCamera() {
   }
 }
 
+// 同一摄像头只逐档 applyConstraints 验证一次，切回时直接复用结果
+const _oobeResolutionCache = new Map();
+const _oobeResolutionRestored = new Set();
+
 async function initResolutionSelect(stream) {
   const options = document.getElementById('cameraResolutionOptions');
   const selected = document.getElementById('cameraResolutionSelected');
-  if (!options || !selected) return;
+  if (!options || !selected) return [];
 
-  const common = [
-    { w: 640, h: 480, label: '640×480 (VGA)' },
-    { w: 800, h: 600, label: '800×600 (SVGA)' },
-    { w: 1280, h: 720, label: '1280×720 (720p)' },
-    { w: 1280, h: 960, label: '1280×960' },
-    { w: 1600, h: 1200, label: '1600×1200' },
-    { w: 1920, h: 1080, label: '1920×1080 (1080p)' },
-    { w: 2560, h: 1440, label: '2560×1440 (2K)' },
-    { w: 3840, h: 2160, label: '3840×2160 (4K)' },
-  ];
-
-  const track = stream.getVideoTracks()[0];
-  const caps = track?.getCapabilities();
-  const maxW = caps?.width?.max || 1920;
-  const maxH = caps?.height?.max || 1080;
-
-  const filtered = common.filter(r => r.w <= maxW && r.h <= maxH);
-  const hasMax = filtered.some(r => r.w === maxW && r.h === maxH);
-  if (!hasMax) filtered.push({ w: maxW, h: maxH, label: `${maxW}×${maxH} (${_t('oobe.max')})` });
-  filtered.sort((a, b) => (b.w * b.h) - (a.w * a.h));
-
-  const def = filtered[0];
-  const defIdx = 0;
+  const track = stream?.getVideoTracks?.()[0];
+  if (!track) return [];
+  const devId = stream_track_info(stream).deviceId || '__default__';
+  let filtered = _oobeResolutionCache.get(devId);
+  if (!filtered) {
+    let caps = {};
+    try { caps = track.getCapabilities?.() || {}; } catch (_) {}
+    // 只列实际 applyConstraints 验证通过的档位，默认最高有效档（降序）
+    filtered = await probe_supported_resolutions(track, caps);
+    _oobeResolutionCache.set(devId, filtered);
+  }
 
   options.innerHTML = '';
   filtered.forEach((r, i) => {
     const opt = document.createElement('div');
-    opt.className = 'select-option' + (i === defIdx ? ' selected' : '');
+    opt.className = 'select-option' + (i === 0 ? ' selected' : '');
     opt.dataset.width = r.w;
     opt.dataset.height = r.h;
     opt.dataset.value = `${r.w}×${r.h}`;
@@ -886,7 +885,15 @@ async function initResolutionSelect(stream) {
     options.appendChild(opt);
   });
 
-  selected.textContent = def.label;
+  if (filtered[0]) {
+    selected.textContent = filtered[0].label;
+    if (!_oobeResolutionRestored.has(devId)) {
+      // 逐档验证会把预览轨道停在最后一档（通常是 640×480），恢复最高有效档
+      try { await try_resolution(track, filtered[0].w, filtered[0].h); } catch (_) {}
+      _oobeResolutionRestored.add(devId);
+    }
+  }
+  return filtered;
 }
 
 // ==================== Custom Selects ====================
@@ -990,20 +997,33 @@ function setupCustomSelects() {
       if (select.id === 'cameraSelect') {
         try {
           const deviceId = opt.dataset.value;
-          if (state.cameraStream) {
-            state.cameraStream.getTracks().forEach(t => t.stop());
-            state.cameraStream = null;
+          const curId = stream_track_info(state.cameraStream).deviceId;
+          if (deviceId && curId && deviceId === curId) {
+            // 同一摄像头：不 stop / 不重新 getUserMedia，直接复用现有预览流
+            const preview = document.getElementById('cameraPreview');
+            if (preview && preview.srcObject !== state.cameraStream) preview.srcObject = state.cameraStream;
+            await initResolutionSelect(state.cameraStream);
+          } else {
+            if (state.cameraStream) {
+              state.cameraStream.getTracks().forEach(t => t.stop());
+              state.cameraStream = null;
+            }
+            const stream = await navigator.mediaDevices.getUserMedia({ video: { deviceId: { exact: deviceId } } });
+            const newTrack = stream.getVideoTracks?.()[0];
+            if (newTrack) {
+              try { await negotiate_camera_resolution(newTrack, { auto: true }); } catch (_) {}
+            }
+            state.cameraStream = stream;
+            document.getElementById('cameraPreview').srcObject = stream;
+            await initResolutionSelect(stream);
           }
-          const stream = await navigator.mediaDevices.getUserMedia({ video: { deviceId: { exact: deviceId } } });
-          state.cameraStream = stream;
-          document.getElementById('cameraPreview').srcObject = stream;
-          await initResolutionSelect(stream);
         } catch (err) {
           console.error('Camera switch failed:', err);
         }
       }
 
       if (select.id === 'cameraResolutionSelect') {
+        state.cameraResolutionAuto = false;
         applyCameraResolution();
       }
 
@@ -1043,9 +1063,14 @@ function applyCameraResolution() {
   const w = parseInt(resOpt.dataset.width);
   const h = parseInt(resOpt.dataset.height);
   const track = state.cameraStream.getVideoTracks()[0];
-  if (track) {
-    track.applyConstraints({ width: { ideal: w }, height: { ideal: h } }).catch(() => {});
-  }
+  if (!track) return;
+  try_resolution(track, w, h).then(actual => {
+    // 保存实际生效分辨率，避免无效档位写入 config 后主窗口再降级
+    if (actual) {
+      state.cameraWidth = actual.w;
+      state.cameraHeight = actual.h;
+    }
+  }).catch(() => {});
 }
 
 function applyCameraRotation() {
@@ -1150,6 +1175,7 @@ function mergeSettings() {
     defaultCamera: state.cameraDeviceId,
     cameraWidth: state.cameraWidth,
     cameraHeight: state.cameraHeight,
+    cameraResolutionAuto: state.cameraResolutionAuto,
     penColors: PEN_COLORS,
     oobeCompleted: true,
   };

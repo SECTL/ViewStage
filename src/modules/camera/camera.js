@@ -1,3 +1,5 @@
+import { negotiate_camera_resolution } from './camera-resolution.js';
+import { can_reuse_camera_stream, stream_track_info } from './camera-stream.js';
 export class CameraManager {
     constructor(deps) {
         this.d = deps;
@@ -14,85 +16,130 @@ export class CameraManager {
 
     // === 摄像头开启/关闭 ===
 
+    /**
+     * 解析目标设备并尽可能复用已有流。
+     * 返回 { targetDeviceId, stream }；stream 为 null 时调用方需 getUserMedia。
+     */
+    async _resolve_camera_stream() {
+        const { state } = this.d;
+        let targetDeviceId = state.defaultCameraId;
+        let stream = null;
+
+        // 已打开的同一设备流：直接复用，不重复获取
+        if (targetDeviceId && can_reuse_camera_stream(state.cameraStream, targetDeviceId)) {
+            return { targetDeviceId, stream: state.cameraStream };
+        }
+
+        if (!targetDeviceId) {
+            try {
+                let devices = await navigator.mediaDevices.enumerateDevices();
+                let videoDevices = devices.filter(d => d.kind === 'videoinput');
+                if (videoDevices.length > 0 && !videoDevices[0].label) {
+                    // 已有存活流可用来换取权限枚举，不额外打开一次摄像头
+                    stream = (state.cameraStream && stream_track_info(state.cameraStream).live)
+                        ? state.cameraStream
+                        : await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
+                    devices = await navigator.mediaDevices.enumerateDevices();
+                    videoDevices = devices.filter(d => d.kind === 'videoinput');
+                }
+                for (const d of videoDevices) {
+                    // 展台摄像头设备标签匹配：OS 上报的设备名含厂牌名，此处按原文匹配（必要设备名，保留）
+                    if (d.label.toLowerCase().includes('seewo')) {
+                        targetDeviceId = d.deviceId;
+                        break;
+                    }
+                }
+                // 只有一个视频设备时直接锁定它，切前后摄像头不再重复打开同一硬件
+                if (!targetDeviceId && videoDevices.length === 1) {
+                    targetDeviceId = videoDevices[0].deviceId || stream_track_info(stream).deviceId || null;
+                }
+            } catch (_) {
+                if (stream && stream !== state.cameraStream) stream.getTracks().forEach(t => t.stop());
+                stream = null;
+            }
+        }
+
+        // 临时权限流不是目标设备则丢弃（不误停正在使用的 state.cameraStream）
+        if (stream && targetDeviceId) {
+            const curId = stream_track_info(stream).deviceId;
+            if (curId && curId !== targetDeviceId) {
+                if (stream !== state.cameraStream) stream.getTracks().forEach(t => t.stop());
+                stream = null;
+            }
+        }
+        return { targetDeviceId, stream };
+    }
+
+    _apply_mirror_from_track(videoTrack) {
+        if (!videoTrack) return;
+        const { state } = this.d;
+        const settings = videoTrack.getSettings?.() || {};
+        const label = (videoTrack.label || '').toLowerCase();
+        state.isMirrored = label.includes('front') || label.includes('user') || label.includes('前置')
+            || settings.facingMode === 'user';
+    }
+
     async open() {
         const { state } = this.d;
         if (state.isCameraOpen) return;
 
         this.d.saveCurrentSourceData();
 
-        // 如果没有保存的分辨率，探测摄像头能力以获取最高分辨率
-        let maxW = state.cameraWidth;
-        let maxH = state.cameraHeight;
-
-        // 确定目标设备 ID
-        let targetDeviceId = state.defaultCameraId;
-        if (!targetDeviceId) {
+        // 1-2. 确定目标设备并获取流：同一设备直接复用已有流 / 权限临时流，不重复 getUserMedia
+        const { targetDeviceId, stream: acquired } = await this._resolve_camera_stream();
+        let stream = acquired;
+        if (!stream) {
+            // 不带分辨率约束，避免无效组合触发 OverconstrainedError 后直接落到 640×480
+            const videoConstraints = targetDeviceId
+                ? { deviceId: { exact: targetDeviceId } }
+                : { facingMode: state.useFrontCamera ? 'user' : 'environment' };
             try {
-                let devices = await navigator.mediaDevices.enumerateDevices();
-                let videoDevices = devices.filter(d => d.kind === 'videoinput');
-                if (videoDevices.length > 0 && !videoDevices[0].label) {
-                    const temp = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
-                    temp.getTracks().forEach(t => t.stop());
-                    devices = await navigator.mediaDevices.enumerateDevices();
-                    videoDevices = devices.filter(d => d.kind === 'videoinput');
+                stream = await navigator.mediaDevices.getUserMedia({ video: videoConstraints, audio: false });
+            } catch (err) {
+                if (targetDeviceId && (err?.name === 'OverconstrainedError' || err?.name === 'NotFoundError')) {
+                    // 指定设备失效：退回默认设备，但不放弃后续分辨率协商
+                    try {
+                        stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
+                    } catch (_) { throw err; }
+                } else {
+                    throw err;
                 }
-                for (const d of videoDevices) {
-                    if (d.label.toLowerCase().includes('seewo')) {
-                        targetDeviceId = d.deviceId;
-                        break;
-                    }
-                }
-            } catch (_) {}
+            }
         }
 
-        // 探测目标摄像头的最高分辨率
-        if (!maxW && targetDeviceId) {
-            try {
-                const probe = await navigator.mediaDevices.getUserMedia({
-                    video: { deviceId: { exact: targetDeviceId } },
-                    audio: false
-                });
-                const track = probe.getVideoTracks()[0];
-                const caps = track.getCapabilities();
-                probe.getTracks().forEach(t => t.stop());
-                if (caps.width?.max) maxW = caps.width.max;
-                if (caps.height?.max) maxH = caps.height.max;
-            } catch (_) {}
+        const videoTrack = stream.getVideoTracks()[0];
+        if (!videoTrack) {
+            stream.getTracks().forEach(t => t.stop());
+            throw new Error('摄像头未返回视频轨道');
         }
 
-        let constraints;
-        if (targetDeviceId) {
-            const vc = { deviceId: { exact: targetDeviceId } };
-            if (maxW) vc.width = { ideal: maxW };
-            if (maxH) vc.height = { ideal: maxH };
-            constraints = { video: vc, audio: false };
-        } else if (maxW && maxH) {
-            constraints = {
-                video: {
-                    width: { ideal: maxW },
-                    height: { ideal: maxH },
-                    facingMode: state.useFrontCamera ? 'user' : 'environment'
-                },
-                audio: false
-            };
-        } else {
-            constraints = {
-                video: { facingMode: state.useFrontCamera ? 'user' : 'environment' },
-                audio: false
-            };
-        }
-
+        // 3. 分辨率协商：自动模式忽略默认 1280×720，取设备实际支持的最高档；
+        //    手动模式优先命中用户选择，失败再降级到最高有效档
+        const auto = state.cameraResolutionAuto !== false;
+        let negotiated;
         try {
-            state.cameraStream = await navigator.mediaDevices.getUserMedia(constraints);
-        } catch (constraintError) {
-            if (constraintError.name === 'OverconstrainedError') {
-                console.warn('指定摄像头不可用，使用默认摄像头');
-                state.cameraStream = await navigator.mediaDevices.getUserMedia({
-                    video: true,
-                    audio: false
-                });
-            } else {
-                throw constraintError;
+            negotiated = await negotiate_camera_resolution(videoTrack, {
+                targetWidth: state.cameraWidth,
+                targetHeight: state.cameraHeight,
+                auto,
+            });
+        } catch (err) {
+            stream.getTracks().forEach(t => t.stop());
+            throw err;
+        }
+        state.cameraStream = stream;
+        state.cameraActualWidth = negotiated.width || null;
+        state.cameraActualHeight = negotiated.height || null;
+
+        // 自动协商拿到更高/不同分辨率时写回配置，防止下次启动再用偏低的默认档重复降级
+        if (auto && negotiated.width && negotiated.height
+            && (negotiated.width !== state.cameraWidth || negotiated.height !== state.cameraHeight)) {
+            state.cameraWidth = negotiated.width;
+            state.cameraHeight = negotiated.height;
+            try {
+                await this.d.saveCameraResolution?.(negotiated.width, negotiated.height);
+            } catch (err) {
+                console.warn('保存摄像头实际分辨率失败:', err);
             }
         }
 
@@ -189,8 +236,17 @@ export class CameraManager {
         const { state } = this.d;
         state.useFrontCamera = !state.useFrontCamera;
         if (state.isCameraOpen) {
-            await this.close();
-            await this.open();
+            const { targetDeviceId } = await this._resolve_camera_stream();
+            const curId = stream_track_info(state.cameraStream).deviceId;
+            if (targetDeviceId && curId && targetDeviceId === curId) {
+                // 同一摄像头：复用现有流，只同步镜像与显示样式，不 stop / 不重新打开
+                this._apply_mirror_from_track(stream_track_info(state.cameraStream).track);
+                this.updateVideoStyle();
+                this.d.updateSettingsControlsState();
+            } else {
+                await this.close();
+                await this.open();
+            }
         }
         console.log(state.useFrontCamera ? '已切换到前置摄像头' : '已切换到后置摄像头');
     }

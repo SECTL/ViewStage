@@ -23,6 +23,7 @@ import {
 import { InputSource, DragTapSource, PinchZoomSourceV2, ZoomWallDamper, TOLERANCE, PINCH_IGNORE_NEW_FINGER_AFTER_MS, PINCH_ANNOTATE_SCALE_ARM_PX } from './modules/gesture/index.js';
 import { MOMENTUM_MAX_SPEED, momentum_friction_base, momentum_clamp_factor } from './modules/gesture/momentum.js';
 import { CameraManager } from './modules/camera/camera.js'; // camera_format_blob_to_data_url 为死导入，已移除
+import { stream_track_info, stream_resolution } from './modules/camera/camera-stream.js';
 import { resetContextState } from './modules/canvas/context-state.js'; // updateContextState 包装器已死，随其移除导入
 import { renderStrokesToContext, getPenEffectMode } from './modules/canvas/stroke-renderer.js';
 import { create_render_backend_scheduler } from './modules/canvas/render-backend/index.js'; // 渲染后端调度（Canvas2D / WebGPU 隔离层）
@@ -1224,6 +1225,9 @@ let state = {
     defaultCameraId: null,
     cameraWidth: null,
     cameraHeight: null,
+    cameraResolutionAuto: true,
+    cameraActualWidth: null,
+    cameraActualHeight: null,
     wasCameraOpenBeforeMinimize: false,
     currentImage: null,
     imageList: [],
@@ -1399,6 +1403,16 @@ const cameraManager = new CameraManager({
     // 摄像头关闭（无图片）清空画布后同步常驻 GPU 表面：deleteDrawCanvas 对
     // GPU 画布无效，空历史走全量渲染入口隐藏表面（见 camera.js close()）
     renderAllStrokes: () => main_render_all_strokes(),
+    // 自动协商出实际生效分辨率后静默落盘，避免下次启动再用偏低的默认档
+    saveCameraResolution: async (w, h) => {
+        if (!window.__TAURI__) return;
+        try {
+            await window.__TAURI__.core.invoke('settings_save_all', { settings: { cameraWidth: w, cameraHeight: h } });
+            await window.__TAURI__.event.emit('settings-changed', { cameraWidth: w, cameraHeight: h });
+        } catch (e) {
+            console.warn('[camera] 保存实际分辨率失败:', e);
+        }
+    },
     showErrorDialog: (t, d) => main_show_error_dialog(t, d),
     showSidebarIfHidden: () => main_show_sidebar_if_hidden(),
     saveImageToList: (img, name, filter) => main_save_image_to_list_no_highlight(img, name, filter),
@@ -1553,16 +1567,31 @@ function main_setup_app_events() {
         let needRestartCamera = false;
         
         if (settings.defaultCamera !== undefined) {
+            const curId = stream_track_info(state.cameraStream).deviceId;
+            const sameCamera = Boolean(settings.defaultCamera)
+                && Boolean(curId) && settings.defaultCamera === curId;
             state.defaultCameraId = settings.defaultCamera;
             console.log('默认摄像头已更改:', settings.defaultCamera);
-            needRestartCamera = true;
+            // 目标设备就是当前正在使用的摄像头：直接复用流，不 stop / 不重新 getUserMedia
+            if (!sameCamera) needRestartCamera = true;
         }
         
+        if (settings.cameraResolutionAuto !== undefined) {
+            state.cameraResolutionAuto = settings.cameraResolutionAuto !== false;
+        }
         if (settings.cameraWidth !== undefined && settings.cameraHeight !== undefined) {
+            const changed = settings.cameraWidth !== state.cameraWidth
+                || settings.cameraHeight !== state.cameraHeight;
             state.cameraWidth = settings.cameraWidth;
             state.cameraHeight = settings.cameraHeight;
-            console.log('摄像头分辨率已更改:', settings.cameraWidth, 'x', settings.cameraHeight);
-            needRestartCamera = true;
+            // 同值不重启；当前流已处于目标分辨率时也直接复用（含自动协商写回）
+            if (changed) {
+                const actualRes = stream_resolution(state.cameraStream);
+                const alreadyApplied = actualRes
+                    && actualRes.w === settings.cameraWidth && actualRes.h === settings.cameraHeight;
+                console.log('摄像头分辨率已更改:', settings.cameraWidth, 'x', settings.cameraHeight);
+                if (!alreadyApplied) needRestartCamera = true;
+            }
         }
         
         if (settings.dprMin !== undefined) {

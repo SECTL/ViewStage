@@ -161,6 +161,9 @@ async function settings_load_camera_config() {
                 state.cameraWidth = Number(settings.cameraWidth) || null;
                 state.cameraHeight = Number(settings.cameraHeight) || null;
             }
+            if (settings.cameraResolutionAuto !== undefined) {
+                state.cameraResolutionAuto = settings.cameraResolutionAuto !== false;
+            }
 
             if (settings.defaultRotation !== undefined) {
                 state.cameraRotation = Number(settings.defaultRotation) || 0;

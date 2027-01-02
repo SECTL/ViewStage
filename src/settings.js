@@ -9,6 +9,7 @@
  */
 
 import { checkForUpdate, startDownload, installDownload, onProgress, offProgress } from './modules/update/update.js';
+import { probe_supported_resolutions } from './modules/camera/camera-resolution.js';
 
 // ==================== 批注渲染后端默认值解析 ====================
 
@@ -670,73 +671,44 @@ document.addEventListener('DOMContentLoaded', async () => {
         return false;
     }
 
+    // 按设备缓存已验证的分辨率列表 + 并发去重：同一摄像头在设置窗生命周期内只 getUserMedia 一次
+    const _cameraResolutionsCache = new Map();
+    const _cameraResolutionsInflight = new Map();
+
     async function settings_fetch_supported_resolutions(deviceId) {
-        const commonResolutions = [
-            { w: 640, h: 480, label: '640 x 480 (VGA)', aspectRatio: '4:3' },
-            { w: 800, h: 600, label: '800 x 600 (SVGA)', aspectRatio: '4:3' },
-            { w: 1280, h: 720, label: '1280 x 720 (720p)', aspectRatio: '16:9' },
-            { w: 1280, h: 960, label: '1280 x 960', aspectRatio: '4:3' },
-            { w: 1600, h: 1200, label: '1600 x 1200', aspectRatio: '4:3' },
-            { w: 1920, h: 1080, label: '1920 x 1080 (1080p)', aspectRatio: '16:9' },
-            { w: 2560, h: 1440, label: '2560 x 1440 (2K)', aspectRatio: '16:9' },
-            { w: 3840, h: 2160, label: '3840 x 2160 (4K)', aspectRatio: '16:9' }
-        ];
-        
-        let stream = null;
-        let track = null;
-        const supportedResolutions = [];
-        
+        const key = deviceId || '__default__';
+        if (_cameraResolutionsCache.has(key)) return _cameraResolutionsCache.get(key);
+        if (_cameraResolutionsInflight.has(key)) return _cameraResolutionsInflight.get(key);
+
+        const task = (async () => {
+            let stream = null;
+            try {
+                const constraints = deviceId
+                    ? { video: { deviceId: { exact: deviceId } }, audio: false }
+                    : { video: true, audio: false };
+                stream = await navigator.mediaDevices.getUserMedia(constraints);
+                const track = stream.getVideoTracks()[0];
+                if (!track) return [];
+                let caps = {};
+                try { caps = track.getCapabilities?.() || {}; } catch (_) {}
+                // 只保留 applyConstraints 真实验证通过的档位；旧实现把 width.max 与
+                // height.max 独立拼出「最大分辨率」，经常选中设备根本不支持的组合
+                return await probe_supported_resolutions(track, caps);
+            } catch (error) {
+                console.error('检测摄像头分辨率失败:', error);
+                return [];
+            } finally {
+                if (stream) stream.getTracks().forEach(t => t.stop());
+            }
+        })();
+        _cameraResolutionsInflight.set(key, task);
         try {
-            let constraints;
-            if (deviceId && deviceId !== '') {
-                constraints = { video: { deviceId: { exact: deviceId } } };
-            } else {
-                constraints = { video: true };
-            }
-            
-            stream = await navigator.mediaDevices.getUserMedia(constraints);
-            track = stream.getVideoTracks()[0];
-            
-            const capabilities = track.getCapabilities();
-            const maxWidth = capabilities.width?.max || 1920;
-            const maxHeight = capabilities.height?.max || 1080;
-            
-            for (const res of commonResolutions) {
-                if (res.w <= maxWidth && res.h <= maxHeight) {
-                    supportedResolutions.push({ ...res, actual: true });
-                }
-            }
-            
-            const maxText = window.i18n?.format_translate('settings.maximum') || '最大';
-            supportedResolutions.push({
-                w: maxWidth,
-                h: maxHeight,
-                label: `${maxWidth} x ${maxHeight} (${maxText})`,
-                actual: true
-            });
-            
-        } catch (error) {
-            console.error('检测摄像头分辨率失败:', error);
+            const res = await task;
+            if (res.length) _cameraResolutionsCache.set(key, res);
+            return res;
         } finally {
-            if (track) {
-                track.stop();
-            }
-            if (stream) {
-                stream.getTracks().forEach(t => t.stop());
-            }
+            _cameraResolutionsInflight.delete(key);
         }
-        
-        const uniqueResolutions = [];
-        const seen = new Set();
-        for (const res of supportedResolutions) {
-            const key = `${res.w}x${res.h}`;
-            if (!seen.has(key)) {
-                seen.add(key);
-                uniqueResolutions.push(res);
-            }
-        }
-        
-        return uniqueResolutions.sort((a, b) => (b.w * b.h) - (a.w * a.h));
     }
     
     async function settings_update_camera_resolution_options(deviceId, savedWidth, savedHeight) {
@@ -783,6 +755,12 @@ document.addEventListener('DOMContentLoaded', async () => {
             const defaultOption = resOptions[0];
             cameraResolutionSelected.textContent = defaultOption.textContent;
             defaultOption.classList.add('selected');
+            // 已保存的分辨率不在设备实际支持列表里：回写最高有效档，避免主窗口继续降级
+            if (savedWidth || savedHeight) {
+                const w = parseInt(defaultOption.dataset.width);
+                const h = parseInt(defaultOption.dataset.height);
+                if (w && h) await settings_save_all_local({ cameraWidth: w, cameraHeight: h });
+            }
         }
         
         return true;
@@ -986,7 +964,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             option.classList.add('selected');
             closeSelect(cameraResolutionSelect);
             try {
-                await settings_save_all_local({ cameraWidth: width, cameraHeight: height });
+                await settings_save_all_local({ cameraWidth: width, cameraHeight: height, cameraResolutionAuto: false });
             } catch (error) {
                 console.error('保存分辨率设置失败:', error);
             }
