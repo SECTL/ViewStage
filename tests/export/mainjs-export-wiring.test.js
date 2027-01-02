@@ -8,9 +8,9 @@
  *  - WebGPU 接管（bypass）：批注层走 GPU 读回合成——draw 段经调度器 export_image
  *    （opts 含 strokes/width/height/renderOptions），读回 PNG 以 Image → drawImage
  *    叠放，瓦片零触达；
- *  - 交错历史按 run 分段：erase 段走旧算法 destination-out（只擦本层笔迹），
- *    draw 段仍走 GPU 读回，收尾恢复 source-over；
- *  - 读回失败（null / 抛错 / 图片解码失败）→ 该段回落旧算法栅格化，拍照仍产出；
+ *  - 交错历史：整表一次性导出（保留 draw/erase 交错顺序，erase 只在透明离屏层
+ *    生效，不穿透底图），收尾恢复 source-over；
+ *  - 读回失败（null / 抛错 / 图片解码失败）→ 逐 run 回落旧算法栅格化，拍照仍产出；
  *  - 尺寸 / DPR 传递：export_image 的 width/height 取离屏层物理像素；
  *  - 源码契约：readbackPng 注入点、无静态 wgpu 导入、瓦片循环体逐字保留。
  *
@@ -347,28 +347,24 @@ describe('拍照合成 — WebGPU 接管走读回 PNG 路径', () => {
         assert.equal(env.links.clicked.length, 1);
     });
 
-    test('交错历史按 run 分段：erase 段 destination-out 只擦本层，draw 段仍走 GPU 读回', async () => {
+    test('交错历史整表一次性导出：保留 draw/erase 顺序，透明层叠放不穿透底图', async () => {
         const strokes = [drawStroke(), eraseStroke(), drawStroke({ color: '#22c55e' })];
         const env = buildPhotoEnv({ bypass: true, strokes });
         await env.api.main_save_merged_canvas();
 
-        // 3 个 run：draw → erase → draw；erase 段不经调度器（语义不等价）
-        assert.equal(env.schedulerCalls.length, 2);
-        assert.deepEqual(env.schedulerCalls[0].strokes, [strokes[0]]);
-        assert.deepEqual(env.schedulerCalls[1].strokes, [strokes[2]]);
+        // 一次性导出完整交错历史（而非按 run 拆散导致 erase 错序）
+        assert.equal(env.schedulerCalls.length, 1);
+        assert.deepEqual(env.schedulerCalls[0].strokes, strokes);
+        assert.deepEqual(FakeImage.loaded, ['data:image/png;base64,RB-PNG']);
 
-        // erase 段由旧算法栅格化落到透明层：出现 destination-out 状态的 stroke 调用
-        const eraseOps = env.layer.calls.filter((c) => c.name === 'stroke'
-            && c.state.globalCompositeOperation === 'destination-out');
-        assert.ok(eraseOps.length > 0, 'erase 段必须 destination-out');
-        // 交错保序：erase 段之后又有 drawImage（PNG 叠放），且合成模式已恢复
-        const afterErase = env.layer.calls.slice(
-            env.layer.calls.findIndex((c) => c.name === 'stroke'
-                && c.state.globalCompositeOperation === 'destination-out'));
-        assert.ok(afterErase.some((c) => c.name === 'drawImage'
-            && c.state.globalCompositeOperation === 'source-over'), 'draw 段必须 source-over 叠放');
+        // 透明层仅 source-over 叠放 PNG，不出现 destination-out（擦除在离屏读回内完成，不擦底图）
+        const layerOps = env.layer.calls;
+        assert.ok(layerOps.some((c) => c.name === 'drawImage'
+            && c.state.globalCompositeOperation === 'source-over'), '读回 PNG 以 source-over 叠放');
+        assert.ok(!layerOps.some((c) => c.name === 'stroke'
+            && c.state.globalCompositeOperation === 'destination-out'), '整表成功时不得回落旧算法擦除');
         // 收尾：层与 mergedCtx 的合成模式都还原 source-over（离屏池复用安全）
-        const lastLayer = env.layer.calls[env.layer.calls.length - 1];
+        const lastLayer = layerOps[layerOps.length - 1];
         assert.equal(lastLayer.state.globalCompositeOperation, 'source-over');
         const lastMerged = env.merged.calls[env.merged.calls.length - 1];
         assert.equal(lastMerged.state.globalCompositeOperation, 'source-over');
@@ -383,10 +379,10 @@ describe('拍照合成 — WebGPU 接管走读回 PNG 路径', () => {
         assert.equal(env.links.clicked.length, 1);
     });
 
-    test('读回返回 null → 该段回落旧算法栅格化，拍照仍产出', async () => {
-        const env = buildPhotoEnv({ bypass: true, exportResults: [null] });
+    test('读回返回 null → 逐 run 重试后回落旧算法栅格化，拍照仍产出', async () => {
+        const env = buildPhotoEnv({ bypass: true, exportResults: [null, null] });
         await env.api.main_save_merged_canvas();
-        assert.equal(env.schedulerCalls.length, 1);
+        assert.equal(env.schedulerCalls.length, 2, '一次性导出失败后逐 run 再试一次');
         assert.equal(FakeImage.loaded.length, 0, '读回失败不得叠放 PNG');
         assert.ok(env.layer.calls.some((c) => c.name === 'stroke'), '回落旧算法栅格化');
         assert.equal(env.merged.calls[env.merged.calls.length - 1].args[0], env.layer.canvas,
@@ -408,11 +404,11 @@ describe('拍照合成 — WebGPU 接管走读回 PNG 路径', () => {
         assert.equal(FakeImage.loaded.length, 0, '抛错不得尝试叠放 PNG');
     });
 
-    test('读回 PNG 解码失败 → 回落旧算法栅格化', async () => {
+    test('读回 PNG 解码失败 → 逐 run 重试后回落旧算法栅格化', async () => {
         FakeImage.failUrls = ['data:image/png;base64,RB-PNG'];
         const env = buildPhotoEnv({ bypass: true });
         await env.api.main_save_merged_canvas();
-        assert.equal(env.schedulerCalls.length, 1);
+        assert.equal(env.schedulerCalls.length, 2, '一次性导出解码失败后逐 run 再试一次');
         assert.ok(env.layer.calls.some((c) => c.name === 'stroke'), '解码失败 → 旧算法栅格化');
         assert.equal(env.links.clicked.length, 1);
     });
