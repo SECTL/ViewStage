@@ -432,6 +432,54 @@ describe('跨渲染器笔画几何缓存', () => {
             probe_set_enabled(false);
         }
     });
+
+    test('共享层缓存保护跨瓦片笔画不被单瓦片笔画洪泛淘汰', async () => {
+        probe_set_enabled(true);
+        probe_reset();
+        const zig = (i, n = 12) => {
+            const points = [];
+            let x = 0;
+            const y0 = (i % 5) * 8;
+            let y = y0;
+            for (let k = 0; k < n; k++) {
+                const nx = x + 9;
+                const ny = y0 + Math.sin((k + i) * 0.6) * 7;
+                points.push({ fromX: x, fromY: y, toX: nx, toY: ny });
+                x = nx;
+                y = ny;
+            }
+            return { type: 'draw', color: '#3498db', lineWidth: 4 + (i % 4), points };
+        };
+        const crossing = zig(3);
+        const reusable = new Set([crossing]);
+        const renderers = [];
+        try {
+            const first = setup();
+            renderers.push(first.renderer);
+            await first.renderer.render_document([crossing], view, { reusableStrokes: reusable });
+            assert.equal(probe_snapshot().counts.geometry_cache_misses.total, 1, '跨瓦片笔画首次镶嵌');
+
+            // 240 笔单瓦片笔画合计 >8MB（无复用提示）：不得把共享层条目挤出去
+            const second = setup();
+            renderers.push(second.renderer);
+            const churn = Array.from({ length: 240 }, (_, i) => zig(i));
+            await second.renderer.render_document(churn, view);
+            assert.equal(probe_snapshot().counts.geometry_cache_misses.total, 241);
+            assert.ok(second.renderer.document_stats().geometryCacheBytes <= 8 * 1024 * 1024,
+                '两层合计仍受 8MB 上限约束');
+
+            const third = setup();
+            renderers.push(third.renderer);
+            await third.renderer.render_document([crossing], view, { reusableStrokes: reusable });
+            const counts = probe_snapshot().counts;
+            assert.equal(counts.geometry_cache_misses.total, 241,
+                '共享几何未被单瓦片笔画淘汰（重复请求零重建）');
+            assert.equal(counts.geometry_cache_hits.total, 1);
+        } finally {
+            for (const r of renderers) r.destroy();
+            probe_set_enabled(false);
+        }
+    });
 });
 
 describe('驻留式文档管线 — 绘制期剔除与区间合并', () => {

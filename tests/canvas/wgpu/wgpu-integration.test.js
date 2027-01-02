@@ -657,6 +657,57 @@ describe('render_all — fake GPU 提交形状', () => {
             cap.restore();
         }
     });
+
+    test('跨瓦片笔画几何走共享缓存层，单瓦片笔画洪泛后仍跨块复用', async () => {
+        setupGpu();
+        globalThis.window.DRAW_CONFIG.canvasW = 400;
+        globalThis.window.DRAW_CONFIG.canvasH = 100;
+        globalThis.window.DRAW_CONFIG.wgpuTileCols = 2;
+        globalThis.window.DRAW_CONFIG.wgpuTileRows = 1;
+        const zig = (i, x0, n = 12) => {
+            const points = [];
+            let x = x0;
+            const y0 = (i % 5) * 8;
+            let y = y0;
+            for (let k = 0; k < n; k++) {
+                const nx = x + 9;
+                const ny = y0 + Math.sin((k + i) * 0.6) * 7;
+                points.push({ fromX: x, fromY: y, toX: nx, toY: ny });
+                x = nx;
+                y = ny;
+            }
+            return { type: 'draw', color: '#3498db', lineWidth: 4 + (i % 4), points };
+        };
+        // 跨 x=200 瓦片边界的两笔（12 段 × 9px = 108px 宽）
+        const crossingA = zig(3, 150);
+        const crossingB = zig(7, 150);
+        // 240 笔全部落在左瓦片 [0,200) 内，几何合计 >8MB
+        const churn = Array.from({ length: 240 }, (_, i) => zig(i, 0));
+        let list = [crossingA];
+        const integration = create_wgpu_integration({
+            container: makeContainer(), getConfig: cfg, getState: () => ({ scale: 1 }), getStrokes: () => list,
+        });
+        probe_set_enabled(true);
+        probe_reset();
+        try {
+            assert.equal(await integration.render_all(list, { dpr: 1 }), true);
+            let counts = probe_snapshot().counts;
+            assert.equal(counts.geometry_cache_misses.total, 1, '跨瓦片笔画只镶嵌一次');
+            assert.equal(counts.geometry_cache_hits.total, 1, '右瓦片命中共享层');
+
+            // 追加：crossingB 先建，随后 240 笔单瓦片笔画洪泛，右瓦片之后才请求 crossingB
+            probe_reset();
+            list = [crossingA, crossingB, ...churn];
+            assert.equal(await integration.render_all(list, { dpr: 1 }), true);
+            counts = probe_snapshot().counts;
+            assert.equal(counts.geometry_cache_misses.total, 1 + 240,
+                '单瓦片洪泛不挤出共享层 crossingB');
+            assert.equal(counts.geometry_cache_hits.total, 1, '右瓦片复用 crossingB 几何');
+        } finally {
+            integration.destroy();
+            probe_set_enabled(false);
+        }
+    });
 });
 
 // ==================== sync_view ====================

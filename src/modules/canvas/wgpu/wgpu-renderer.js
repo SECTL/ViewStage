@@ -110,6 +110,8 @@ const RESIDENT_GROWTH = 1.5;
 /** 驻留缓冲初始容量（顶点 / 索引），按需 1.5× 增长 */
 const RESIDENT_MIN_VERTICES = 1024;
 const RESIDENT_MIN_INDICES = 4096;
+/** 驻留写入批大小：每批先算总需求再一次性扩容，避免逐笔重分配（实测 grow 占新瓦片构建 60%+） */
+const RESIDENT_BATCH = 64;
 
 // ---- GPU 读回（导出）常量 ----
 // 规范（webgpu §11.2 GPUTexelCopyBufferInfo 验证）：copyTextureToBuffer 的
@@ -125,9 +127,21 @@ const READBACK_FORMATS = ['rgba8unorm', 'bgra8unorm'];
 /** 管线缓存：device →（format → 管线组）。同 device 同格式命中缓存，不同格式各建一套 */
 const PIPELINE_CACHE = new WeakMap();
 
-/** 跨瓦片共享的有界笔画几何缓存；LRU 容量按 typed-array 字节数计。 */
-const STROKE_GEOMETRY_CACHE = new Map();
-const STROKE_GEOMETRY_CACHE_MAX_BYTES = 32 * 1024 * 1024;
+/** 跨瓦片共享的有界笔画几何缓存；总容量按 typed-array 字节数计（硬上限 8MB）。
+ *  两层结构：
+ *  - 共享层（可复用）：跨多块瓦片的笔画（bounds 落在 >1 瓦片）——相邻瓦片构建时会
+ *    再次请求同一笔的几何，必须尽量留住；
+ *  - 单瓦片层（可牺牲）：只属于一块瓦片的笔画——正常渲染只镶嵌一次，但在撤销/中段
+ *    改写触发瓦片整表重建时可能复用，仅在共享层未占满的剩余空间里机会性缓存。
+ *  插入共享层时优先淘汰单瓦片条目；插入单瓦片条目不会挤掉共享层（放不下就跳过）。
+ *  旧实现单一 LRU 把 700+ 笔一次性几何和跨瓦片边界几何一起排，8MB 只能容纳 ~224 笔，
+ *  跨瓦片边界笔画在邻块构建前就被冲掉（1000 笔 / 16 瓦片实测 120 次重复镶嵌）。
+ */
+const STROKE_GEOMETRY_SHARED_CACHE = new Map();
+const STROKE_GEOMETRY_SINGLE_CACHE = new Map();
+const STROKE_GEOMETRY_CACHE_MAX_BYTES = 8 * 1024 * 1024;
+let strokeGeometrySharedBytes = 0;
+let strokeGeometrySingleBytes = 0;
 let strokeGeometryCacheBytes = 0;
 
 function strokeGeometryCacheKey(opts) {
@@ -149,31 +163,93 @@ function strokeGeometryByteLength(geometry) {
     return bytes;
 }
 
-function buildCachedStrokeGeometry(stroke, opts, signature, optionsKey) {
-    const cached = STROKE_GEOMETRY_CACHE.get(stroke);
+function _strokeGeometryCacheDrop(stroke) {
+    const shared = STROKE_GEOMETRY_SHARED_CACHE.get(stroke);
+    if (shared) {
+        STROKE_GEOMETRY_SHARED_CACHE.delete(stroke);
+        strokeGeometrySharedBytes -= shared.cost;
+        strokeGeometryCacheBytes -= shared.cost;
+        return true;
+    }
+    const single = STROKE_GEOMETRY_SINGLE_CACHE.get(stroke);
+    if (single) {
+        STROKE_GEOMETRY_SINGLE_CACHE.delete(stroke);
+        strokeGeometrySingleBytes -= single.cost;
+        strokeGeometryCacheBytes -= single.cost;
+        return true;
+    }
+    return false;
+}
+
+function _strokeGeometryCacheEvictOldestSingle() {
+    const oldest = STROKE_GEOMETRY_SINGLE_CACHE.entries().next().value;
+    if (!oldest) return false;
+    STROKE_GEOMETRY_SINGLE_CACHE.delete(oldest[0]);
+    strokeGeometrySingleBytes -= oldest[1].cost;
+    strokeGeometryCacheBytes -= oldest[1].cost;
+    return true;
+}
+
+function _strokeGeometryCacheEvictOldestShared() {
+    const oldest = STROKE_GEOMETRY_SHARED_CACHE.entries().next().value;
+    if (!oldest) return false;
+    STROKE_GEOMETRY_SHARED_CACHE.delete(oldest[0]);
+    strokeGeometrySharedBytes -= oldest[1].cost;
+    strokeGeometryCacheBytes -= oldest[1].cost;
+    return true;
+}
+
+function _strokeGeometryCacheInsert(stroke, entry, reusable) {
+    const cost = entry.cost;
+    if (cost > STROKE_GEOMETRY_CACHE_MAX_BYTES) return;
+    _strokeGeometryCacheDrop(stroke);
+    if (reusable) {
+        // 共享层优先：先清单瓦片条目，仍不够再按 LRU 淘汰共享条目
+        while (strokeGeometryCacheBytes + cost > STROKE_GEOMETRY_CACHE_MAX_BYTES) {
+            if (_strokeGeometryCacheEvictOldestSingle()) continue;
+            if (_strokeGeometryCacheEvictOldestShared()) continue;
+            break;
+        }
+        STROKE_GEOMETRY_SHARED_CACHE.set(stroke, entry);
+        strokeGeometrySharedBytes += cost;
+        strokeGeometryCacheBytes += cost;
+        return;
+    }
+    // 单瓦片条目：不动共享层；剩余空间不足就放弃缓存（下次仍可重建）
+    const sharedBudget = STROKE_GEOMETRY_CACHE_MAX_BYTES - strokeGeometrySharedBytes;
+    if (cost > sharedBudget) return;
+    while (strokeGeometrySingleBytes + cost > sharedBudget) {
+        if (!_strokeGeometryCacheEvictOldestSingle()) return;
+    }
+    STROKE_GEOMETRY_SINGLE_CACHE.set(stroke, entry);
+    strokeGeometrySingleBytes += cost;
+    strokeGeometryCacheBytes += cost;
+}
+
+function buildCachedStrokeGeometry(stroke, opts, signature, optionsKey, reusable = false) {
+    const sharedEntry = STROKE_GEOMETRY_SHARED_CACHE.get(stroke);
+    const singleEntry = sharedEntry ? undefined : STROKE_GEOMETRY_SINGLE_CACHE.get(stroke);
+    const cached = sharedEntry || singleEntry;
     if (cached && cached.signature === signature && cached.optionsKey === optionsKey) {
-        STROKE_GEOMETRY_CACHE.delete(stroke);
-        STROKE_GEOMETRY_CACHE.set(stroke, cached);
+        if (sharedEntry) {
+            STROKE_GEOMETRY_SHARED_CACHE.delete(stroke);
+            STROKE_GEOMETRY_SHARED_CACHE.set(stroke, cached);
+        } else if (reusable) {
+            // 单瓦片层命中但本次是复用请求：升级到共享层，避免之后被淘汰
+            _strokeGeometryCacheDrop(stroke);
+            _strokeGeometryCacheInsert(stroke, cached, true);
+        } else {
+            STROKE_GEOMETRY_SINGLE_CACHE.delete(stroke);
+            STROKE_GEOMETRY_SINGLE_CACHE.set(stroke, cached);
+        }
         if (probe_enabled()) probe_count('geometry_cache_hits');
         return cached.geometry;
     }
-    if (cached) {
-        STROKE_GEOMETRY_CACHE.delete(stroke);
-        strokeGeometryCacheBytes -= cached.cost;
-    }
+    if (cached) _strokeGeometryCacheDrop(stroke);
 
     const geometry = probe_measure('geometry_build', build_stroke_geometry, [stroke], opts);
     const cost = Math.max(256, strokeGeometryByteLength(geometry));
-    if (cost <= STROKE_GEOMETRY_CACHE_MAX_BYTES) {
-        while (strokeGeometryCacheBytes + cost > STROKE_GEOMETRY_CACHE_MAX_BYTES) {
-            const oldest = STROKE_GEOMETRY_CACHE.entries().next().value;
-            if (!oldest) break;
-            STROKE_GEOMETRY_CACHE.delete(oldest[0]);
-            strokeGeometryCacheBytes -= oldest[1].cost;
-        }
-        STROKE_GEOMETRY_CACHE.set(stroke, { signature, optionsKey, geometry, cost });
-        strokeGeometryCacheBytes += cost;
-    }
+    _strokeGeometryCacheInsert(stroke, { signature, optionsKey, geometry, cost }, reusable);
     if (probe_enabled()) probe_count('geometry_cache_misses');
     return geometry;
 }
@@ -214,8 +290,98 @@ function png_adler32(bytes) {
 }
 
 /**
- * 直通 RGBA8 像素 → PNG 字节流（8bit RGBA、filter 0、无交错、zlib stored block）。
- * 有效性优先于体积：每行一个 filter 字节 + stored deflate（块头 5B，≤64KB/块）。
+ * deflate 固定 Huffman + 距离 1 游程（RFC 1951 BTYPE=01）。
+ * 批注读回图绝大多数是透明底（连续 0）和纯色笔画，RLE 压缩率极高；
+ * 逐位编码无需 Huffman 树构建，确定性且零依赖。
+ * @param {Uint8Array} raw - PNG 扫描行字节（含每行 filter 字节）
+ * @returns {Uint8Array} zlib 流（CMF/FLG + 固定 Huffman deflate + adler32）
+ */
+const DEFLATE_LEN_BASE = [3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258];
+const DEFLATE_LEN_EXTRA = [0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0];
+
+function deflate_fixed_rle(raw) {
+    const cap = 2 + raw.length + (raw.length >>> 3) + 64;
+    const out = new Uint8Array(cap);
+    let p = 0;
+    let bitBuf = 0, bitCount = 0;
+    // zlib 头：CMF=0x78 / FLG=0x01（30721 % 31 == 0）
+    out[p++] = 0x78; out[p++] = 0x01;
+    // deflate 块头：BFINAL=1, BTYPE=01 → 0b011 = 3（LSB-first）
+    bitBuf = 3; bitCount = 3;
+    const push = (code, nbits) => {
+        for (let i = nbits - 1; i >= 0; i--) {
+            bitBuf |= ((code >>> i) & 1) << bitCount;
+            bitCount++;
+            if (bitCount === 8) { out[p++] = bitBuf; bitBuf = 0; bitCount = 0; }
+        }
+    };
+    const literal = (b) => {
+        if (b < 144) push(0x30 + b, 8);
+        else push(0x190 + (b - 144), 9);
+    };
+    // 距离 1（距离码 0 = 5bit 零）的长度匹配，len ∈ [3,258]
+    const match = (len) => {
+        let idx = 28;
+        for (let k = 0; k < 28; k++) {
+            if (len < DEFLATE_LEN_BASE[k + 1]) { idx = k; break; }
+        }
+        const sym = 257 + idx;
+        if (sym <= 279) push(sym - 256, 7);
+        else push(0xc0 + (sym - 280), 8);
+        const extra = DEFLATE_LEN_EXTRA[idx];
+        if (extra) push(len - DEFLATE_LEN_BASE[idx], extra);
+        push(0, 5); // distance code 0 → distance 1
+    };
+    let i = 0;
+    while (i < raw.length) {
+        const b = raw[i];
+        if (i > 0 && b === raw[i - 1]) {
+            let run = 1;
+            while (run < 258 && i + run < raw.length && raw[i + run] === b) run++;
+            if (run >= 3) { match(run); i += run; continue; }
+        }
+        literal(b);
+        i++;
+    }
+    push(0, 7); // EOB (256) = 0000000
+    if (bitCount) { out[p++] = bitBuf; bitBuf = 0; bitCount = 0; }
+    const adler = png_adler32(raw);
+    out[p++] = (adler >>> 24) & 0xff;
+    out[p++] = (adler >>> 16) & 0xff;
+    out[p++] = (adler >>> 8) & 0xff;
+    out[p++] = adler & 0xff;
+    return out.subarray(0, p);
+}
+
+/** zlib stored block（无压缩兜底：数据不可压缩时不膨胀） */
+function zlib_stored(raw) {
+    const blocks = Math.max(1, Math.ceil(raw.length / 65535));
+    const idatLen = 2 + blocks * 5 + raw.length + 4;
+    const out = new Uint8Array(idatLen);
+    let q = 0;
+    out[q++] = 0x78; out[q++] = 0x01;
+    let offset = 0;
+    for (;;) {
+        const len = Math.min(65535, raw.length - offset);
+        const final = (offset + len >= raw.length) ? 1 : 0;
+        out[q++] = final;
+        out[q++] = len & 0xff; out[q++] = (len >>> 8) & 0xff;
+        const nlen = (~len) & 0xffff;
+        out[q++] = nlen & 0xff; out[q++] = (nlen >>> 8) & 0xff;
+        out.set(raw.subarray(offset, offset + len), q); q += len;
+        offset += len;
+        if (final) break;
+    }
+    const adler = png_adler32(raw);
+    out[q++] = (adler >>> 24) & 0xff; out[q++] = (adler >>> 16) & 0xff;
+    out[q++] = (adler >>> 8) & 0xff; out[q++] = adler & 0xff;
+    return out;
+}
+
+/**
+ * 直通 RGBA8 像素 → PNG 字节流（8bit RGBA、filter 0、无交错、zlib 压缩）。
+ * 优先固定 Huffman RLE（透明批注图可从 33MB 压到 ~100KB），不可压缩数据回落
+ * stored block；CRC32 / adler32 / 无第三方依赖，离线确定性生成。
  * @param {number} width @param {number} height
  * @param {Uint8Array} rgba - width*height*4，直通（非预乘）RGBA8
  * @returns {Uint8Array}
@@ -227,9 +393,9 @@ function encode_png(width, height, rgba) {
         raw[y * (rowLen + 1)] = 0; // filter type: None
         raw.set(rgba.subarray(y * rowLen, (y + 1) * rowLen), y * (rowLen + 1) + 1);
     }
-    const blocks = Math.max(1, Math.ceil(raw.length / 65535));
-    const idatLen = 2 + blocks * 5 + raw.length + 4;   // zlib 头 + stored 块头 ×N + 数据 + adler
-    const total = 8 + 25 + (12 + idatLen) + 12;        // 签名 + IHDR + IDAT + IEND
+    const compressed = deflate_fixed_rle(raw);
+    const idat = compressed.length <= raw.length + 11 ? compressed : zlib_stored(raw);
+    const total = 8 + 25 + (12 + idat.length) + 12;   // 签名 + IHDR + IDAT + IEND
     const out = new Uint8Array(total);
     let p = 0;
     const u8 = (v) => { out[p++] = v & 0xff; };
@@ -251,25 +417,6 @@ function encode_png(width, height, rgba) {
         6,  // color type: RGBA
         0, 0, 0,
     ]));
-    // IDAT：zlib（CMF=0x78 / FLG=0x01，30721 % 31 == 0）+ stored blocks + adler32
-    const idat = new Uint8Array(idatLen);
-    let q = 0;
-    idat[q++] = 0x78; idat[q++] = 0x01;
-    let offset = 0;
-    for (;;) {
-        const len = Math.min(65535, raw.length - offset);
-        const final = (offset + len >= raw.length) ? 1 : 0;
-        idat[q++] = final;                       // BFINAL=1 + BTYPE=00（stored）
-        idat[q++] = len & 0xff; idat[q++] = (len >>> 8) & 0xff;
-        const nlen = (~len) & 0xffff;
-        idat[q++] = nlen & 0xff; idat[q++] = (nlen >>> 8) & 0xff;
-        idat.set(raw.subarray(offset, offset + len), q); q += len;
-        offset += len;
-        if (final) break;
-    }
-    const adler = png_adler32(raw);
-    idat[q++] = (adler >>> 24) & 0xff; idat[q++] = (adler >>> 16) & 0xff;
-    idat[q++] = (adler >>> 8) & 0xff; idat[q++] = adler & 0xff;
     chunk('IDAT', idat);
     chunk('IEND', new Uint8Array(0));
     return out;
@@ -716,16 +863,20 @@ export function create_wgpu_renderer(canvas, options = {}) {
         return { minX, minY, maxX, maxY };
     }
 
-    /** CPU 驻留缓冲容量（按需 1.5× 增长；只增不减） */
+    /**
+     * CPU 驻留缓冲容量（按需增长）：直接跳到 need×RESIDENT_GROWTH，
+     * 不再逐笔 1.5× 累乘——批量写入时由调用方先汇总本批需求后一次性分配，
+     * 避免每笔追加都重新分配并拷贝整份 CPU 缓冲（O(N²) 拷贝）。
+     */
     function _ensure_resident_cpu(extraV, extraI) {
         const r = state.resident;
         const needV = r.used.vertices + extraV;
         const needI = r.used.indices + extraI;
         if (r.cpu && r.cap.vertices >= needV && r.cap.indices >= needI) return;
         let capV = r.cap.vertices || RESIDENT_MIN_VERTICES;
-        while (capV < needV) capV = Math.ceil(capV * RESIDENT_GROWTH);
+        if (capV < needV) capV = Math.max(needV, Math.ceil(needV * RESIDENT_GROWTH));
         let capI = r.cap.indices || RESIDENT_MIN_INDICES;
-        while (capI < needI) capI = Math.ceil(capI * RESIDENT_GROWTH);
+        if (capI < needI) capI = Math.max(needI, Math.ceil(needI * RESIDENT_GROWTH));
         const grow = (Ctor, old, n) => {
             const a = new Ctor(n);
             if (old) a.set(old);
@@ -814,10 +965,15 @@ export function create_wgpu_renderer(canvas, options = {}) {
     }
 
     /** 追加一笔：镶嵌 → 写入 CPU 驻留缓冲 → 记账区段（不碰 GPU） */
-    function _append_stroke_resident(stroke, opts, geometryCacheKey) {
-        const r = state.resident;
+    function _append_stroke_resident(stroke, opts, geometryCacheKey, reusable = false) {
         const signature = _stroke_signature(stroke);
-        const geometry = buildCachedStrokeGeometry(stroke, opts, signature, geometryCacheKey);
+        const geometry = buildCachedStrokeGeometry(stroke, opts, signature, geometryCacheKey, reusable);
+        _append_built_resident(stroke, signature, geometry, opts);
+    }
+
+    /** 写入已镶嵌好的笔画（容量由调用方预先确保） */
+    function _append_built_resident(stroke, signature, geometry, opts) {
+        const r = state.resident;
         const v0 = r.used.vertices;
         const i0 = r.used.indices;
         if (!geometry) {
@@ -828,7 +984,6 @@ export function create_wgpu_renderer(canvas, options = {}) {
             const kind = geometry.draw ? 'draw' : 'erase';
             const vCount = group.vertexCount;
             const iCount = group.indexCount;
-            _ensure_resident_cpu(vCount, iCount);
             r.cpu.position.set(group.positions, v0 * 2);
             r.cpu.normal.set(group.normals, v0 * 2);
             r.cpu.width.set(group.lineWidths, v0);
@@ -850,6 +1005,46 @@ export function create_wgpu_renderer(canvas, options = {}) {
         r.signatures.push(signature);
     }
 
+    /**
+     * 批量追加 [from, to) 区间的笔画：按 RESIDENT_BATCH 分块，
+     * 每块先镶嵌并汇总顶点/索引需求 → 一次性扩容 → 再写入。
+     *
+     * 旧实现逐笔调用 _ensure_resident_cpu：新瓦片从 1024 容量起步，逐笔 1.5×
+     * 重分配并整份拷贝 6 个 typed array（1000 笔 / 16 瓦片实测 grow 占 244ms）。
+     * 分块后单块只扩容一次；后续块沿用已留出的 1.5× 余量，稳态零重分配。
+     * 分块同时限制整表重建时的几何暂存峰值（不一次性持有整篇文档的镶嵌结果）。
+     */
+    function _append_resident_batch(list, from, to, opts, reusableStrokes = null) {
+        let geometryCacheKey;
+        for (let start = from; start < to; start += RESIDENT_BATCH) {
+            const end = Math.min(to, start + RESIDENT_BATCH);
+            const built = [];
+            let addV = 0;
+            let addI = 0;
+            for (let i = start; i < end; i++) {
+                if (geometryCacheKey === undefined) {
+                    geometryCacheKey = strokeGeometryCacheKey(opts);
+                    if (probe_enabled()) probe_count('geometry_cache_key_builds');
+                }
+                const stroke = list[i];
+                const signature = _stroke_signature(stroke);
+                const reusable = !!(reusableStrokes && reusableStrokes.has(stroke));
+                const geometry = buildCachedStrokeGeometry(stroke, opts, signature, geometryCacheKey, reusable);
+                const group = geometry ? (geometry.draw || geometry.erase) : null;
+                if (group) {
+                    addV += group.vertexCount;
+                    addI += group.indexCount;
+                }
+                built.push({ stroke, signature, geometry });
+            }
+            if (addV > 0 || addI > 0) _ensure_resident_cpu(addV, addI);
+            for (let i = 0; i < built.length; i++) {
+                const b = built[i];
+                _append_built_resident(b.stroke, b.signature, b.geometry, opts);
+            }
+        }
+    }
+
     /** 收缩到前 n 笔：区段/快照截断、水位回退、上传水位收紧（GPU 旧字节不再被读） */
     function _resident_truncate_to(n) {
         const r = state.resident;
@@ -863,8 +1058,76 @@ export function create_wgpu_renderer(canvas, options = {}) {
         r.uploaded.indices = Math.min(r.uploaded.indices, r.used.indices);
     }
 
+    /**
+     * 驻留缓冲滞回收缩：撤销大量笔画 / 清空后，CPU/GPU 容量仍停在历史峰值。
+     * 使用量低于容量 25% 时收缩到 used×1.5（滞回：收缩后需再降 83% 才会二次收缩，
+     * 不会在连续撤销中抖动）；销毁旧 GPU 缓冲并归零上传水位，下一帧随 rebuild 整表重传。
+     */
+    function _resident_shrink_if_sparse() {
+        const r = state.resident;
+        if (r.cap.vertices <= RESIDENT_MIN_VERTICES * 2) return;
+        if (r.used.vertices > r.cap.vertices * 0.25) return;
+        const capV = Math.max(RESIDENT_MIN_VERTICES, Math.ceil(r.used.vertices * 1.5));
+        const capI = Math.max(RESIDENT_MIN_INDICES, Math.ceil(r.used.indices * 1.5));
+        if (capV >= r.cap.vertices && capI >= r.cap.indices) return;
+        const old = r.cpu || {};
+        r.cpu = {
+            position: old.position.slice(0, capV * 2),
+            normal: old.normal.slice(0, capV * 2),
+            width: old.width.slice(0, capV),
+            side: old.side.slice(0, capV),
+            color: old.color.slice(0, capV),
+            index: old.index.slice(0, capI),
+        };
+        r.cap = { vertices: capV, indices: capI };
+        if (r.gpu) {
+            for (const key of ['position', 'normal', 'width', 'side', 'color', 'index']) {
+                r.gpu[key].buffer.destroy?.();
+            }
+            r.gpu = null;
+        }
+        r.uploaded.vertices = 0;
+        r.uploaded.indices = 0;
+    }
+
+    /**
+     * 驻留缓冲按实际占用收缩（缩放收尾 / 空闲时由接入层调度）：
+     * 批量追加后容量 = need×1.5，稳定文档会长期带着这部分余量（16 瓦片合计 ~15MB）。
+     * 收缩到 used×1.1（保留少量追加余量），GPU 缓冲同步重建并整表重传，
+     * 避免「缩容后首笔再触发扩容整表重传」的延迟落到书写路径上。
+     * @returns {boolean} 是否发生收缩
+     */
+    function compact_resident() {
+        if (state.destroyed) return false;
+        const r = state.resident;
+        if (!r.cpu || r.used.vertices === 0) return false;
+        const capV = Math.max(RESIDENT_MIN_VERTICES, Math.ceil(r.used.vertices * 1.1));
+        const capI = Math.max(RESIDENT_MIN_INDICES, Math.ceil(r.used.indices * 1.1));
+        if (capV >= r.cap.vertices && capI >= r.cap.indices) return false;
+        const old = r.cpu;
+        r.cpu = {
+            position: old.position.slice(0, capV * 2),
+            normal: old.normal.slice(0, capV * 2),
+            width: old.width.slice(0, capV),
+            side: old.side.slice(0, capV),
+            color: old.color.slice(0, capV),
+            index: old.index.slice(0, capI),
+        };
+        r.cap = { vertices: capV, indices: capI };
+        if (r.gpu) {
+            for (const key of ['position', 'normal', 'width', 'side', 'color', 'index']) {
+                r.gpu[key].buffer.destroy?.();
+            }
+            r.gpu = null;
+        }
+        r.uploaded.vertices = 0;
+        r.uploaded.indices = 0;
+        if (state.device) _upload_resident(true);
+        return true;
+    }
+
     /** 整表重建（中段改写）：CPU 原地从零重写，GPU 水位归零等待整表重传 */
-    function _resident_rebuild(strokes, opts) {
+    function _resident_rebuild(strokes, opts, reusableStrokes = null) {
         const r = state.resident;
         // 原地清空（保留容量）：整表重建在撤销/橡皮擦/预览每笔都会发生，换新数组
         // 等于每事件重新增长一遍 O(N) 的底层存储。外部不持有这三个数组的引用。
@@ -876,14 +1139,7 @@ export function create_wgpu_renderer(canvas, options = {}) {
         r.used.indices = 0;
         r.uploaded.vertices = 0;
         r.uploaded.indices = 0;
-        let geometryCacheKey;
-        for (let i = 0; i < strokes.length; i++) {
-            if (geometryCacheKey === undefined) {
-                geometryCacheKey = strokeGeometryCacheKey(opts);
-                if (probe_enabled()) probe_count('geometry_cache_key_builds');
-            }
-            _append_stroke_resident(strokes[i], opts, geometryCacheKey);
-        }
+        _append_resident_batch(strokes, 0, strokes.length, opts, reusableStrokes);
     }
 
     /**
@@ -894,6 +1150,8 @@ export function create_wgpu_renderer(canvas, options = {}) {
      */
     function _resident_sync(strokes, opts, syncHints = {}) {
         const r = state.resident;
+        // 跨瓦片复用提示：只有落在 >1 瓦片的笔画几何值得占共享缓存层
+        const reusableStrokes = syncHints.reusableStrokes || null;
         // 复用暂存：大文档下每事件一条 O(N) 数组分配（800 笔 ≈ 6.4KB）被摊掉；
         // 语义不变（只按顺序收有效笔画），reset 时清空以释放旧笔画引用。
         const next = r.syncScratch;
@@ -933,19 +1191,13 @@ export function create_wgpu_renderer(canvas, options = {}) {
         }
         if (lcp === next.length && next.length === prev.length) return 'none';
         if (lcp === prev.length) {
-            let geometryCacheKey;
-            for (let i = prev.length; i < next.length; i++) {
-                if (geometryCacheKey === undefined) {
-                    geometryCacheKey = strokeGeometryCacheKey(opts);
-                    if (probe_enabled()) probe_count('geometry_cache_key_builds');
-                }
-                _append_stroke_resident(next[i], opts, geometryCacheKey);
-            }
+            _append_resident_batch(next, prev.length, next.length, opts, reusableStrokes);
             return 'append';
         }
         if (lcp === next.length) {
             // 纯截断（undo）：丢弃尾部区段；GPU 旧字节保留（水位收紧后不会再被绘制/读取）
             _resident_truncate_to(lcp);
+            _resident_shrink_if_sparse();
             return 'rebuild';
         }
         if (lcp === next.length - 1) {
@@ -967,7 +1219,8 @@ export function create_wgpu_renderer(canvas, options = {}) {
             // PERF-PROBE(P7)：后缀复用命中（O1 后 erase 稳态每笔 +1、rebuilds 不再增长）
             if (probe_enabled()) probe_count('resident_suffix_reuses');
             _resident_truncate_to(lcp);
-            _append_stroke_resident(next[lcp], opts, strokeGeometryCacheKey(opts));
+            _append_stroke_resident(next[lcp], opts, strokeGeometryCacheKey(opts),
+                !!(reusableStrokes && reusableStrokes.has(next[lcp])));
             if (probe_enabled()) probe_count('geometry_cache_key_builds');
             return 'rebuild';
         }
@@ -975,7 +1228,8 @@ export function create_wgpu_renderer(canvas, options = {}) {
         // PERF-PROBE(P7)：整表重建次数（稳态书写 append 流应为 0 增长；corpus
         // redundant_upload_ratio p95 放大即来自此路径的整表重传）
         if (probe_enabled()) probe_count('resident_rebuilds');
-        _resident_rebuild(next, opts);
+        _resident_rebuild(next, opts, reusableStrokes);
+        _resident_shrink_if_sparse();
         return 'rebuild';
     }
 
@@ -1748,18 +2002,59 @@ export function create_wgpu_renderer(canvas, options = {}) {
      * existingEncoder：一次性路径传入已编码好渲染 pass 的 encoder（渲染 + 复制一次
      * 提交，保证渲染命令在复制前执行）；缺省时新建纯复制 encoder。
      */
-    async function copyTextureToPixels(texture, w, h, format, raw, label, existingEncoder) {
-        const { bytesPerRow, size } = readbackLayout(w, h);
+    /** 读回 MAP_READ buffer 池：最多 1 块 + 空闲回收，避免 4K 级 buffer 长期常驻 */
+    const readbackPool = [];
+    const READBACK_POOL_MAX = 1;
+    const READBACK_POOL_IDLE_MS = 30000;
+    let readbackPoolTimer = null;
+    function _clear_readback_pool() {
+        if (readbackPoolTimer !== null) {
+            clearTimeout(readbackPoolTimer);
+            readbackPoolTimer = null;
+        }
+        for (const entry of readbackPool) entry.buffer.destroy?.();
+        readbackPool.length = 0;
+    }
+    function _schedule_readback_pool_evict() {
+        if (readbackPoolTimer !== null) clearTimeout(readbackPoolTimer);
+        readbackPoolTimer = setTimeout(() => {
+            readbackPoolTimer = null;
+            _clear_readback_pool();
+        }, READBACK_POOL_IDLE_MS);
+        // 浏览器无 unref；Node 测试桩下不阻塞进程退出
+        if (readbackPoolTimer && typeof readbackPoolTimer.unref === 'function') {
+            readbackPoolTimer.unref();
+        }
+    }
+    function _acquire_readback_buffer(size, label) {
+        if (readbackPoolTimer !== null) {
+            clearTimeout(readbackPoolTimer);
+            readbackPoolTimer = null;
+        }
+        for (let i = readbackPool.length - 1; i >= 0; i--) {
+            if (readbackPool[i].size === size) return readbackPool.splice(i, 1)[0].buffer;
+        }
         const buffer = state.device.createBuffer({
             size,
             usage: GPU_BUFFER_USAGE.MAP_READ | GPU_BUFFER_USAGE.COPY_DST,
             label: `wgpu-annotation-readback-${label}`,
         });
-        // PERF-PROBE: 读回 buffer 分配与搬运字节（拍照 / 历史压缩路径的重度指标）
-        if (probe_enabled()) {
-            probe_count('readback_buffers_created');
-            probe_count('readback_bytes', size);
-        }
+        if (probe_enabled()) probe_count('readback_buffers_created');
+        return buffer;
+    }
+    function _release_readback_buffer(buffer, size) {
+        if (readbackPool.length < READBACK_POOL_MAX) {
+            readbackPool.push({ buffer, size });
+            _schedule_readback_pool_evict();
+        } else buffer.destroy?.();
+    }
+
+    async function copyTextureToPixels(texture, w, h, format, raw, label, existingEncoder) {
+        const { bytesPerRow, size } = readbackLayout(w, h);
+        const buffer = _acquire_readback_buffer(size, label);
+        // PERF-PROBE: 读回搬运字节（拍照 / 历史压缩路径的重度指标）
+        if (probe_enabled()) probe_count('readback_bytes', size);
+        let reusable = false;
         try {
             const encoder = existingEncoder
                 || state.device.createCommandEncoder({ label: 'wgpu-annotation-readback-copy' });
@@ -1774,6 +2069,7 @@ export function create_wgpu_renderer(canvas, options = {}) {
             const mapped = new Uint8Array(buffer.getMappedRange());
             const pixels = extractPixels(mapped, w, h, bytesPerRow, format, raw);
             buffer.unmap();
+            reusable = true;
             return {
                 width: w,
                 height: h,
@@ -1787,7 +2083,8 @@ export function create_wgpu_renderer(canvas, options = {}) {
             console.warn(`[wgpu-renderer] GPU 读回失败（${label}）：`, err);
             return null;
         } finally {
-            buffer.destroy?.();
+            if (reusable) _release_readback_buffer(buffer, size);
+            else buffer.destroy?.();
         }
     }
 
@@ -2036,6 +2333,8 @@ export function create_wgpu_renderer(canvas, options = {}) {
             lastUploadBytes: r.lastUploadBytes,
             lastDelta: r.lastDelta,
             residentBytes: r.cap.vertices * 28 + r.cap.indices * 4,
+            readbackPoolBytes: readbackPool.reduce((sum, entry) => sum + entry.size, 0),
+            geometryCacheBytes: strokeGeometryCacheBytes,
         };
     }
 
@@ -2045,6 +2344,7 @@ export function create_wgpu_renderer(canvas, options = {}) {
         state.destroyed = true;
         for (const entry of state.buffers.values()) entry.buffer.destroy?.();
         state.buffers.clear();
+        _clear_readback_pool();
         if (state.resident.gpu) {
             for (const key of ['position', 'normal', 'width', 'side', 'color', 'index']) {
                 state.resident.gpu[key].buffer.destroy?.();
@@ -2087,6 +2387,7 @@ export function create_wgpu_renderer(canvas, options = {}) {
         reset_surface,
         set_present_rect,
         present_surface,
+        compact_resident,
         document_stats,
         readback_pixels,
         readback_png,

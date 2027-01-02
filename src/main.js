@@ -1578,8 +1578,8 @@ let cachedVisibleRectX = null;
 let cachedVisibleRectY = null;
 
 const OFFSCREEN_MAX_PHYSICAL = 3840;
-const OFFSCREEN_POOL_MAX = 2;
-const OFFSCREEN_POOL_IDLE_MS = 30000;
+const OFFSCREEN_POOL_MAX = 1;
+const OFFSCREEN_POOL_IDLE_MS = 15000;
 const _offscreenPool = [];
 let _offscreenPoolTimer = null;
 

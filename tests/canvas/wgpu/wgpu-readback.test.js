@@ -10,7 +10,7 @@
  *   4. 对齐 / stride：bytesPerRow 256 倍数、buffer 大小公式、padding 剔除；
  *   5. 异步失败：mapAsync 拒绝 → null（不抛错、buffer 已销毁）；
  *   6. 边界：空 strokes 全透明、erase 透明底无对象可擦、destroy 后 null；
- *   7. PNG：data URL 前缀 / 签名 / IHDR / IDAT stored-deflate 解码往返；
+ *   7. PNG：data URL 前缀 / 签名 / IHDR / IDAT（固定 Huffman RLE + stored 兜底）解码往返；
  *   8. 不可用渲染器（无 navigator.gpu）读回 null。
  *
  * fake-gpu 基建（tests/helpers/fake-gpu.js）+ 本文件局部读回增强：
@@ -19,6 +19,7 @@
  */
 import { test, describe, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
+import { inflateSync } from 'node:zlib';
 import { installBrowserEnv, installNavigator } from '../../helpers/env.js';
 import { createFakeAnnotationCanvas, createFakeGpu } from '../../helpers/fake-gpu.js';
 import { create_wgpu_renderer } from '../../../src/modules/canvas/wgpu/wgpu-renderer.js';
@@ -54,7 +55,8 @@ function installReadbackSupport(fake, hooks = {}) {
                 hooks.fill?.(buf, copies.length ? copies[copies.length - 1] : null);
             };
             buf.getMappedRange = () => buf.__readbackData.buffer;
-            buf.unmap = () => { buf.__readbackData = null; };
+            // 与真实 WebGPU 一致：unmap 后 buffer 可再次 map（读回池复用同一 buffer）
+            buf.unmap = () => {};
         }
         return buf;
     };
@@ -474,7 +476,7 @@ describe('GPU 读回 — PNG data URL', () => {
             const ihdrLen = be32(8);
             assert.equal(ihdrLen, 13);
             assert.equal(be32(8 + 4 + 4 + ihdrLen), crc32(bytes.subarray(12, 12 + 4 + ihdrLen)), 'IHDR CRC');
-            // IDAT：zlib stored block 解码 → 扫描行（filter 0 + RGBA）与归一化像素一致
+            // IDAT：zlib 解压（固定 Huffman RLE 或 stored 兜底）→ 扫描行（filter 0 + RGBA）
             let p = 8 + 8 + 4 + ihdrLen + 4; // 跳过 IHDR 块
             assert.equal(bytes[p], 0x49); // 'I'（IDAT）
             const idatLen = be32(p - 4);
@@ -482,22 +484,7 @@ describe('GPU 读回 — PNG data URL', () => {
             const zlib = bytes.subarray(p + 4, p + 4 + idatLen);
             assert.equal(zlib[0], 0x78, 'zlib CMF');
             assert.equal(zlib[1], 0x01, 'zlib FLG');
-            let q = 2;
-            const raw = [];
-            for (;;) {
-                const header = zlib[q++];
-                const len = zlib[q] | (zlib[q + 1] << 8); q += 2;
-                const nlen = zlib[q] | (zlib[q + 1] << 8); q += 2;
-                assert.equal(nlen, (~len) & 0xffff, 'NLEN = ~LEN（stored block）');
-                for (let i = 0; i < len; i++) raw.push(zlib[q + i]);
-                q += len;
-                if (header & 1) break;
-            }
-            // adler32 trailer
-            const adler = ((zlib[q] << 24) | (zlib[q + 1] << 16) | (zlib[q + 2] << 8) | zlib[q + 3]) >>> 0;
-            let s1 = 1, s2 = 0;
-            for (const b of raw) { s1 = (s1 + b) % 65521; s2 = (s2 + s1) % 65521; }
-            assert.equal(adler, ((s2 << 16) | s1) >>> 0, 'adler32 trailer');
+            const raw = inflateSync(zlib);
             // 扫描行还原
             const rowLen = 2 * 4 + 1;
             assert.equal(raw.length, rowLen * 2, '2 行 × (1 filter + 8B)');
@@ -523,9 +510,13 @@ describe('GPU 读回 — PNG data URL', () => {
                 strokes: [drawStroke(HLINE(2))], width: 1, height: 1, format: 'rgba8unorm',
             });
             const bytes = new Uint8Array(Buffer.from(url.slice(url.indexOf(',') + 1), 'base64'));
-            // IDAT data 起点：8 签名 + 25 IHCR 块 + 8 IDAT 块头 + 2 zlib 头 + 5 stored 块头 + 1 filter
-            const off = 8 + 25 + 8 + 2 + 5 + 1;
-            assert.deepEqual([bytes[off], bytes[off + 1], bytes[off + 2], bytes[off + 3]],
+            // IDAT：zlib 解压后为 1 行（filter 0 + 直通 RGBA）
+            const be32 = (o) => (bytes[o] << 24) | (bytes[o + 1] << 16) | (bytes[o + 2] << 8) | bytes[o + 3];
+            const idatLen = be32(8 + 25);
+            const raw = inflateSync(bytes.subarray(8 + 25 + 8, 8 + 25 + 8 + idatLen));
+            assert.equal(raw[0], 0, 'filter = None');
+            const off = 1;
+            assert.deepEqual([raw[off], raw[off + 1], raw[off + 2], raw[off + 3]],
                 [Math.min(255, Math.round(100 * 255 / 128)), Math.min(255, Math.round(50 * 255 / 128)),
                 Math.min(255, Math.round(25 * 255 / 128)), 128],
                 'PNG 数据为直通 RGBA（与 Canvas2D toDataURL 一致）');
@@ -582,6 +573,31 @@ describe('GPU 读回 — PNG data URL', () => {
                 }
             }
             assert.equal(mismatches, 0, 'PNG 数据与读回像素逐字节一致');
+        } finally { restore(); }
+    });
+
+    test('透明大图 PNG 真实压缩：IDAT 远小于 raw，且 inflateSync 往返逐字节一致', async () => {
+        const W = 512, H = 512;
+        const rawLen = (W * 4 + 1) * H;
+        const { fake, renderer, restore } = setup();
+        try {
+            // 全透明（批注读回的典型形态）
+            const hooksTransparent = { fill: fillImage(W, H, 2048, () => [0, 0, 0, 0]) };
+            installReadbackSupport(fake, hooksTransparent);
+            const url = await renderer.readback_png({ strokes: [drawStroke(HLINE(2))], width: W, height: H });
+            const bytes = new Uint8Array(Buffer.from(url.slice(url.indexOf(',') + 1), 'base64'));
+            const be32 = (o) => (bytes[o] << 24) | (bytes[o + 1] << 16) | (bytes[o + 2] << 8) | bytes[o + 3];
+            const idatLen = be32(8 + 25);
+            const raw = inflateSync(bytes.subarray(8 + 25 + 8, 8 + 25 + 8 + idatLen));
+            assert.equal(raw.length, rawLen, '解压后扫描行长度一致');
+            assert.ok(idatLen < rawLen / 50, `透明大图 IDAT 应压缩 50× 以上（${idatLen} vs ${rawLen}）`);
+            let bad = 0;
+            for (let y = 0; y < H; y++) {
+                const rowOff = y * (W * 4 + 1);
+                if (raw[rowOff] !== 0) bad++;
+                for (let i = 1; i < W * 4 + 1; i++) if (raw[rowOff + i] !== 0) bad++;
+            }
+            assert.equal(bad, 0, '解压像素全透明');
         } finally { restore(); }
     });
 });

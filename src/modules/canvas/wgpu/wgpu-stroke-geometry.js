@@ -918,6 +918,7 @@ function _per_point_widths_into(stroke, base, count) {
 // 偏移已知 → 直接写进合并 buffer；每笔边界同样少 1 个 quad（索引恒等式不变）。
 let _planCap = 0;
 let _planSamples = new Int32Array(0);   // 每笔的采样点数（0 = 无效笔画，跳过发射）
+let _lastStripCount = 0;                 // 最近一次 _stroke_geometry 的条带采样点数（单笔直发入口复用 scratch）
 
 function _ensure_plan_scratch(count) {
     if (count <= _planCap) return;
@@ -1029,6 +1030,7 @@ function _stroke_geometry(stroke, options, sink) {
 
     const stripCount = _sample_ribbon_into(nodeCount, segCount, { tail });
     if (stripCount < 2) return 0;
+    _lastStripCount = stripCount;
 
     const stripOptions = {
         lineCap: options.lineCap,
@@ -1070,6 +1072,45 @@ function _stroke_geometry(stroke, options, sink) {
 export function build_stroke_geometry(strokes, options = {}) {
     if (!Array.isArray(strokes) || strokes.length === 0) return null;
     const opts = { ...WGPU_GEOMETRY_DEFAULTS, ...options };
+
+    // 单笔直发快路径：驻留管线逐笔构建几何（每瓦片命中缓存时也是单笔调用）。
+    // 旧两趟实现会把同一笔的采样 / 规划完整跑两遍；单笔时趟 1 结束后 scratch
+    // 仍是本笔结果，直接分配并发射即可（输出逐字节一致），省掉一整趟镶嵌与规划。
+    if (strokes.length === 1) {
+        const stroke = strokes[0];
+        if (!stroke || !Array.isArray(stroke.points) || stroke.points.length < 1) return null;
+        const n = _stroke_geometry(stroke, opts, null);
+        if (n <= 0) return null;
+        const isErase = stroke.type === 'erase';
+        const group = _alloc_group(n, (n - 1) * 6, (n - 1) * 2, 1, isErase, opts);
+        const sink = _make_sink(group);
+        sink.group = group;
+        const color = isErase
+            ? 0xff000000
+            : parse_color(stroke.color || opts.penColor || WGPU_GEOMETRY_DEFAULTS.penColor);
+        const stripOptions = {
+            lineCap: opts.lineCap,
+            lineJoin: opts.lineJoin,
+            capSegments: opts.capSegments,
+        };
+        _emit_strip(_lastStripCount, n, color, stripOptions, sink);
+        if (isErase) {
+            const base = _resolve_base_width(stroke, opts);
+            group.eraserSizes.push(base);
+            if (base > group.eraserSize) group.eraserSize = base;
+        }
+        return {
+            draw: isErase ? null : group,
+            erase: isErase ? group : null,
+            total: {
+                strokes: 1,
+                samples: n,
+                vertices: group.vertexCount,
+                triangles: group.triangleCount,
+            },
+        };
+    }
+
     _ensure_plan_scratch(strokes.length);
 
     // ---- pass 1: plan ----

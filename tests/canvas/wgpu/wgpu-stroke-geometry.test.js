@@ -1724,4 +1724,24 @@ describe('R2 — 几何性能优化等价性（位模式级）', () => {
         assert.equal(onlyErase.total.triangles, onlyErase.erase.triangleCount);
         assertBufferShape(onlyErase.erase);
     });
+
+    test('单笔直发快路径与多笔合并路径逐字节一致（draw / erase）', () => {
+        const draw = { type: 'draw', color: '#3498db', lineWidth: 6, points: HORIZONTAL(6) };
+        const eraser = { type: 'erase', eraserSize: 24, points: HORIZONTAL(4) };
+        const opts = { lineCap: 'round', lineJoin: 'round', penEffectMode: 'off' };
+        const singleD = build_stroke_geometry([draw], opts);
+        const singleE = build_stroke_geometry([eraser], opts);
+        const batch = build_stroke_geometry([draw, eraser], opts);
+        assert.ok(singleD.draw && singleE.erase && batch.draw && batch.erase);
+        for (const k of ['positions', 'normals', 'lineWidths', 'sides', 'colors', 'indices']) {
+            assert.deepEqual(Array.from(singleD.draw[k]), Array.from(batch.draw[k]), `draw.${k} 逐字节一致`);
+            assert.deepEqual(Array.from(singleE.erase[k]), Array.from(batch.erase[k]), `erase.${k} 逐字节一致`);
+        }
+        assert.equal(singleD.draw.vertexCount, batch.draw.vertexCount);
+        assert.equal(singleD.draw.indexCount, batch.draw.indexCount);
+        assert.equal(singleD.total.samples, singleD.draw.sampleCount);
+        assert.equal(singleE.total.triangles, singleE.erase.triangleCount);
+        assert.deepEqual(singleE.erase.eraserSizes, batch.erase.eraserSizes);
+        assert.equal(singleE.erase.eraserSize, batch.erase.eraserSize);
+    });
 });
