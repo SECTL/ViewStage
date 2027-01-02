@@ -19,7 +19,7 @@ Frontend lives in `src/` and is served directly (no bundler). No `package.json`.
 
 - Lib crate is `viewstage_lib` (`_lib` suffix avoids Cargo issue #8519 on Windows, see `Cargo.toml:10-14`).
 - `main.rs` calls `viewstage_lib::run()`.
-- All Tauri commands registered in the `invoke_handler` list near the end of `lib.rs` (around line 2898) — check there before adding new ones.
+- All Tauri commands registered in the `invoke_handler` list near the end of `lib.rs` (line 2619) — check there before adding new ones.
 - Logging: `simplelog` writes to `%APPDATA%/SECTL/ViewStage/log/viewstage_{date}.log`.
 - Config: `%APPDATA%/SECTL/ViewStage/config.json`, with a config version migration system (`migrate_config`/`get_migrations`).
 - Image save path: `~/Pictures/ViewStage/`.
@@ -48,7 +48,11 @@ Locale files in `src/locales/*.json` (9 languages: zh-CN, zh-TW, en-US, ja-JP, k
 
 ## Tests
 
-None found. No test framework is configured.
+Zero new dependencies: Node built-in `node:test` + `cargo test`.
+
+- Frontend logic: `node --test "tests/**/*.test.js"` (Node ≥ 18; directory form `node --test tests/` requires Node ≥ 26).
+- Rust pure functions: `cargo test --lib --manifest-path src-tauri/Cargo.toml`.
+- Conventions and test-authoring patterns: `tests/README.md`.
 
 ## Key Quirks
 

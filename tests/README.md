@@ -5,13 +5,13 @@
 ## 运行
 
 ```bash
-# 前端逻辑（552 例）
-node --test tests/
+# 前端逻辑（Node ≥ 18；Node ≥ 26 也支持 node --test tests/）
+node --test "tests/**/*.test.js"
 
 # 单个文件
 node --test tests/gesture/pinch-zoom.test.js
 
-# Rust 纯函数（63 例，含 image_processing 与 lib.rs 内联测试）
+# Rust 纯函数（含 image_processing 与 lib.rs 内联测试）
 cargo test --lib --manifest-path src-tauri/Cargo.toml
 ```
 
@@ -56,6 +56,6 @@ tests/
 - 断言「已知行为/记录现状」的用例锁定当前实现语义（含缺陷）；修复后需同步更新测试与 `docs/TEST_SUITE.md` 附录 B。
 - 新模块测试先确认顶层是否触碰 `window/document`；若触碰，把 `browser-prelude` 放在第一条 import。
 
-## 测试集总文档
+## 手工/集成测试集
 
-完整的 150 例手工/集成测试集见 [`../docs/TEST_SUITE.md`](../docs/TEST_SUITE.md)。
+`docs/TEST_SUITE.md`（150 例手工/集成测试集）未入库且全历史无记录，故此处不再保留失效链接。
