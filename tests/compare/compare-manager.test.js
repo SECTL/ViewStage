@@ -154,6 +154,33 @@ describe('进入 / 退出生命周期', () => {
         assert.equal(await manager.handle_photo(), false);
     });
 
+    test('进入时权威重置窗格 DOM（上次会话 img 残留在 enter 被兜住）', async () => {
+        const { manager, fixture } = makeManager();
+        fixture.domElements.comparePaneRightImage.src = 'blob:stale';
+        fixture.domElements.comparePaneRight.classList.add('compare-pane-has-image');
+        await manager.enter();
+        assert.equal(fixture.domElements.comparePaneRightImage.src, '',
+            'enter 重置右窗格残留 img（不依赖上次 destroy）');
+        assert.equal(fixture.domElements.comparePaneRight.classList.contains('compare-pane-has-image'), false,
+            '残留 has-image 类也被摘除（hint 恢复）');
+        assert.equal(fixture.domElements.comparePaneLeftImage.src, 'blob:single',
+            '左窗格由本次 enter 正常加载');
+    });
+
+    test('退出后窗格展示状态清空（静态骨架复用，右窗格不残留上次会话的图）', async () => {
+        const { manager, fixture } = makeManager();
+        await manager.enter();
+        await manager.load_pane_image('right', 'blob:right-pic');
+        const rightImg = fixture.domElements.comparePaneRightImage;
+        assert.equal(rightImg.src, 'blob:right-pic', '前置：右窗格已加载图片');
+        assert.equal(fixture.domElements.comparePaneRight.classList.contains('compare-pane-has-image'), true);
+        await manager.exit();
+        assert.equal(rightImg.src, '',
+            'img src 已清（下次进入右窗格不残留上次图）');
+        assert.equal(fixture.domElements.comparePaneRight.classList.contains('compare-pane-has-image'), false,
+            'has-image 类已移除（hint 恢复空窗格提示）');
+    });
+
     test('退出幂等：第二次为无操作，onExit 只调一次', async () => {
         let count = 0;
         const { manager } = makeManager({ onExit: () => { count += 1; } });

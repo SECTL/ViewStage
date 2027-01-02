@@ -126,6 +126,24 @@ export function create_compare_manager(options = {}) {
 
     // ---------- 窗格 ----------
 
+    /**
+     * 新會話窗格 DOM 權威重置：清 img src/onload/onerror 與窗格類。骨架靜態
+     * 常駐（exit 只隱藏不刪節點），窗格復用同一 <img>；殘留會顯示為上次的圖
+     * 或破損圖標（broken icon）。destroy 是第一道清理，這裡是進入時兜底。
+     */
+    function reset_pane_dom(v) {
+        for (const side of [v.left, v.right]) {
+            if (side.image) {
+                side.image.onload = null;
+                side.image.onerror = null;
+                side.image.removeAttribute('src');
+            }
+            if (side.pane && side.pane.classList) {
+                side.pane.classList.remove('compare-pane-has-image', 'compare-pane-camera');
+            }
+        }
+    }
+
     function create_pane(id) {
         const v = ensure_view();
         const side = id === COMPARE_PANE_RIGHT ? v.right : v.left;
@@ -391,7 +409,15 @@ export function create_compare_manager(options = {}) {
         if (!active) {
             active = true;
             v.set_visible(true);
+            // 新會話權威重置：兩窗格 img 清 src/error 狀態、has-image/camera 類摘除。
+            // 上次退出 destroy 已清，但這裡不依賴上次退出——異常退出或任何路徑
+            // 漏清都在此兜住，保證每次進入都與第一次打開一致（右窗格 enter 不
+            // 加載圖片，殘留會直接顯示為上次的圖/破損圖標）。
+            reset_pane_dom(v);
+            (logger || console).log('[compare] 進入：窗格 DOM 已權威重置（殘留 img/類清空）');
             ensure_splitter();
+            // 新會話不繼承上一次的分割位置：每次進入從默認比例開始
+            ratio = SPLIT_DEFAULT_RATIO;
             splitter.set_ratio(ratio, 'enter');
             attach_resize();
         }

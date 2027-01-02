@@ -761,6 +761,12 @@ export function create_compare_pane(options = {}) {
         // （history 已清、view 已重置——失敗即「空白窗格」語義）
         image.onerror = () => {
             loadFailed = true;
+            // src 一并摘除：不清的话 img 停留在 error 状态，Chromium 会在窗格
+            // 左上角渲染破损图片图标（hint 已恢复但 broken icon 挂屏，很难看）。
+            // 清空后窗格完全空白，语义与「空白窗格」一致（destroy 同款清理）。
+            image.onload = null;
+            image.onerror = null;
+            image.removeAttribute('src');
             if (element && element.classList) {
                 element.classList.remove('compare-pane-has-image');
             }
@@ -1363,6 +1369,20 @@ export function create_compare_pane(options = {}) {
         previewing = false;
         if (wrapper && wrapper.style) wrapper.style.transform = '';
         if (element && element.classList) element.classList.remove('compare-pane-active');
+        // 展示狀態一併清空（新會話乾淨開始）：compare 視圖骨架是靜態常駐的
+        // （exit 只隱藏 #compareView，不刪節點），下次進入復用同一 <img> 建窗格。
+        // 不清 src 的話，右窗格（enter 只 load 左窗格）會殘留上次會話的圖；
+        // has-image 類不清則 hint 不會恢復。窗格攝像頭類同樣摘除（鏡像 <video>
+        // 由 main.js 的 close_all_camera_panes 移除，此處只兜底類名）。
+        if (image) {
+            image.onload = null;
+            image.onerror = null;
+            image.removeAttribute('src');
+        }
+        loadFailed = false;
+        if (element && element.classList) {
+            element.classList.remove('compare-pane-has-image', 'compare-pane-camera');
+        }
     }
 
     // 創建即同步 wrapper 盒尺寸（避免 contain:paint 下 0×0 裁剪）

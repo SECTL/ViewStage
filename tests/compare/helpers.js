@@ -59,6 +59,19 @@ export function makeElement(tag = 'div', rect = { left: 0, top: 0, width: 800, h
         querySelector(sel) { return el._query ? el._query(sel) : null; },
         querySelectorAll(sel) { el._queries = el._queries || []; el._queries.push(sel); return []; },
     };
+    // img 替身：src property 与 attr_src 联动（真实 DOM 中 img.src 反映 src
+    // attribute，removeAttribute('src') 后 .src 为空——compare-pane destroy
+    // 清展示状态、load_image 幂等比较都依赖此语义）
+    if (tag === 'img') {
+        Object.defineProperty(el, 'src', {
+            configurable: true,
+            get() { return el.attr_src || ''; },
+            set(v) {
+                if (v == null || v === '') delete el.attr_src;
+                else el.attr_src = String(v);
+            },
+        });
+    }
     return el;
 }
 

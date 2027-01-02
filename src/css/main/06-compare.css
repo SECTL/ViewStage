@@ -104,6 +104,14 @@
     object-fit: contain;
 }
 
+/* 空窗格不渲染 <img>：WebView2/Chromium 中 img 一旦加載失敗，即使
+   removeAttribute('src') 清掉屬性，破損圖標仍可能滯留左上角；無
+   has-image 類時直接 display:none（與 hint / 攝像頭按鈕反選同一驅動），
+   空窗格與退出重進時徹底無破損圖標。 */
+.compare-pane:not(.compare-pane-has-image) .compare-pane-image {
+    display: none;
+}
+
 /* 窗格自带 2D 回退画布（WebGPU 不可用时的绘制表面） */
 .compare-pane-canvas {
     position: absolute;

@@ -1563,6 +1563,7 @@ const cameraManager = new CameraManager({
     updateSource: (id) => main_update_source(id),
     updateSettingsControlsState: () => main_update_settings_controls_state(),
     deleteSidebarSelection: () => main_delete_sidebar_selection(),
+    updateSidebarSelection: () => main_update_sidebar_selection(),
     renderImageCentered: (img) => main_render_image_centered(img),
     deleteImageLayer: () => main_delete_image_layer(),
     deleteDrawCanvas: () => main_delete_draw_canvas(),
@@ -5075,21 +5076,15 @@ function main_load_image_via_input() {
  */
 async function main_import_images(items) {
     if (!Array.isArray(items) || items.length === 0) return;
+    // 只入庫不自動打開：導入僅追加到 imageList + 刷新側邊欄，不改變當前視圖
+    // （不切 currentImageIndex/currentSourceId、不關攝像頭、不清畫布/歷史）。
+    // 用戶點側邊欄縮略圖才打開對應圖片。
     // 是否显示过加载遮罩：finally 保证任何一步抛错都收回。
     let overlayShown = false;
     try {
-        // 保存当前源数据，确保切换前批注不丢失
-        if (currentSourceId) {
-            main_save_current_source_data();
-        }
-
-        if (state.isCameraOpen) {
-            await main_update_camera_state(false);
-        }
-
         const hasLargeImage = items.some((it) => Number(it.size) > 2.5 * 1024 * 1024);
 
-        // 如果有大图片或者多个文件，显示加载动画
+        // 如果有大图片或者多个文件，显示加载动画（讀尺寸需解碼整圖）
         if (items.length > 1 || hasLargeImage) {
             overlayShown = true;
             main_show_loading_overlay(window.i18n?.format_translate('loading.readingImages') || '正在读取图片...');
@@ -5097,12 +5092,12 @@ async function main_import_images(items) {
 
         for (let i = 0; i < items.length; i++) {
             const imgData = items[i];
-            const isLast = (i === items.length - 1);
 
             if (items.length > 1 || Number(imgData.size) > 2.5 * 1024 * 1024) {
                 main_update_loading_progress(window.i18n?.format_translate('loading.readingImage', { current: i + 1, total: items.length }) || `正在读取图片 ${i + 1}/${items.length}...`);
             }
 
+            // 僅讀尺寸：解碼取 width/height（列表/縮略圖佈局用），不渲染不上屏
             const img = new Image();
             await new Promise((resolve) => {
                 img.onload = () => resolve();
@@ -5113,7 +5108,7 @@ async function main_import_images(items) {
                 img.src = imgData.url;
             });
 
-            const newImgData = {
+            state.imageList.push({
                 full: imgData.url,
                 thumbnail: imgData.url,
                 name: imgData.name,
@@ -5127,39 +5122,11 @@ async function main_import_images(items) {
                     canvasY: -(DRAW_CONFIG.canvasH - DRAW_CONFIG.screenH) / 2
                 },
                 sourceId: main_create_source_id('pic')
-            };
-
-            state.imageList.push(newImgData);
-            state.currentImageIndex = state.imageList.length - 1;
-            state.currentImage = img;
-            // 重绑当前源：否则 currentSourceId 滞留旧值（摄像头关闭路径已置 null），
-            // 下次切换会落入「首源接管」分支（跳过保存/加载/清空/重绘），
-            // 本图上画出的批注笔画被带进下一张图（双模式串源根因）
-            currentSourceId = newImgData.sourceId;
-
-            main_delete_draw_canvas();
-            state.strokeHistory = [];
-            state.baseImageURL = null;
-            state.baseImageObj = null;
-            history_delete_all();
-            state.scale = main_default_scale();
-            state.canvasX = -(DRAW_CONFIG.canvasW - DRAW_CONFIG.screenW) / 2;
-            state.canvasY = -(DRAW_CONFIG.canvasH - DRAW_CONFIG.screenH) / 2;
-            main_update_move_bound();
-            main_update_canvas_transform();
-            main_update_history_button_status();
-            // 清空常驻 GPU 画布：WGPU 下 delete_draw_canvas 对 GPU 表面无效，
-            // 空历史 render_all → 隐藏表面（保留设备/管线热态；无表面时零开销 no-op）
-            await main_render_all_strokes();
-
-            if (isLast) {
-                main_render_image_centered(img);
-                main_update_sidebar_content();
-                main_update_photo_button_state();
-            }
+            });
         }
 
-        console.log(`已导入 ${items.length} 张图片`);
+        main_update_sidebar_content();
+        console.log(`已导入 ${items.length} 张图片（未自动打开）`);
     } catch (err) {
         // 导入流程错误边界：不再以未处理 rejection 静默死亡。
         // 标题复用 common.error 键（专属「导入失败」i18n 键可后续补充）
@@ -5328,7 +5295,16 @@ window.sync_all_overlay_dpr = function () {
 let compareManager = null;   // 對照管理器（惰性創建）
 let main_compareMinimizeCameraPanes = [];  // 最小化前分屏窗格攝像頭模式記錄（恢復用）
 let sidebarImageDrag = null; // 側邊欄圖片拖拽控制器（惰性創建，進入對照時 attach）
-let compareCameraWasOpen = false; // 進對照前攝像頭開啟狀態（退出對照時恢復打開）
+// ===== 分屏會話上下文（打開/退出邏輯的單一權威） =====
+// 進入分屏時一次性採集（main_compare_session_begin），退出時消費後清空
+// （main_compare_session_restore）。null = 無進行中的分屏會話。
+//   origin：從哪來回哪去——{ type:'camera' }=攝像頭來源（退出重開攝像頭）；
+//           { type:'image', index, sourceId }=從某張圖進入（退出重新激活該圖，
+//           載入合併後記錄，分屏新增批注一併顯示）；null=無來源可回。
+//           分屏內打開窗格攝像頭會把 origin 改寫為攝像頭（最近來源生效）。
+//   view：進入時主視圖位置（sourceId+scale+偏移）。退出恢復會以源記錄視圖
+//         字段重載主視圖，與進入時可能不一致；退出按 sourceId 守衛退回進入時位置。
+let main_compareSession = null;
 
 // ===== 分屏窗格攝像頭模式（分屏中直接看攝像頭畫面，不退出對照） =====
 // 鏡像 <video> 復用主路徑 MediaStream（一個流可餵多個 video 元素）；
@@ -5424,8 +5400,9 @@ async function main_compare_open_camera_pane(paneId) {
     if (!state.isCameraOpen) {
         try {
             await main_update_camera_state(true);
-            // 分屏內打開的攝像頭：退出對照後保持打開（回單圖攝像頭視圖）
-            compareCameraWasOpen = true;
+            // 分屏內打開的攝像頭：來源改寫為攝像頭——退出對照後重開攝像頭
+            // （回單圖攝像頭視圖），不再回到進入分屏時的圖片
+            if (main_compareSession) main_compareSession.origin = { type: 'camera' };
         } catch (err) {
             console.error('對照窗格打開攝像頭失敗:', err);
             return false;
@@ -5994,28 +5971,13 @@ async function main_compare_restore_single(snapshot, paneSnapshots = null) {
             ? [paneSnapshots.left, paneSnapshots.right].filter(Boolean)
             : [snapshot];
         main_compare_persist_pane_snapshots(snaps);
-        // 3) 活動窗格恢復到單圖視圖
-        const src = snapshot.imageSrc || null;
-        const resolved = resolve_pane_image_entry(state.imageList, snapshot);
-        if (resolved && resolved.entry) {
-            // 圖片由 imageList 管理：blob URL 所有權已轉交（移出會話登記，退出收回跳過）
-            if (src) compareBlobUrls.delete(src);
-            await main_compare_activate_image_entry(resolved.index, resolved.entry);
-            return;
-        }
-        // fallback：快照圖片不在 imageList（遺留 baseImageURL 路徑）——保留舊行為
-        if (src) compareBlobUrls.delete(src);
-        if (src && src !== state.baseImageURL) {
-            await main_load_base_image(src);
-        }
-        const strokes = Array.isArray(snapshot.strokes) ? snapshot.strokes : [];
-        if (strokes.length > 0) {
-            state.strokeHistory.push(...strokes);
-            await main_render_all_strokes();
-            main_update_history_button_status();
-        }
+        // 3) 主視圖恢復不在本函數：唯一的恢復權威是 main_compare_session_restore
+        //    （由 main_toggle_compare 退出分支調用），按 main_compareSession.origin
+        //    （從哪來回哪去）統一決定——攝像頭來源重開攝像頭、圖片來源重新激活進入
+        //    時的圖。此前本函數激活「活動窗格圖片」會覆蓋主視圖（攝像頭來源會話退出
+        //    後變成導入的圖片即源於此），已移除。
     } catch (err) {
-        console.error('對照退出後恢復單圖失敗:', err);
+        console.error('對照退出後回存失敗:', err);
     } finally {
         // 撤銷按鈕恢復為單圖歷史狀態（對照模式期間由 main_compare_update_undo_button 接管；
         // onExit 被 manager.exit await 時 active 已為 false，守衛恆成立）
@@ -6142,52 +6104,122 @@ function main_get_sidebar_image_drag() {
     return sidebarImageDrag;
 }
 
-/** 切換對照模式（toolbar btnCompare / 退出控件共用） */
-async function main_toggle_compare() {
-    const manager = main_get_compare_manager();
-    if (manager.is_active) {
-        const result = await main_compare_exit_with_revoke();
-        if (result.exited) {
-            console.log('退出雙圖對照，回到單圖模式（活動窗格圖片與批注已保留）');
-            // 摘除窗格攝像頭鏡像與模式類（窗格 DOM 銷毀後視圖為靜態骨架，殘留要清）
-            main_compare_close_all_camera_panes();
-            // 進對照前攝像頭是開的 → 退出後恢復打開（鏡像小黑板 _was_camera_open_before 行為）
-            if (compareCameraWasOpen && !state.isCameraOpen) {
-                compareCameraWasOpen = false;
-                try {
-                    await main_update_camera_state(true);
-                    console.log('退出對照，攝像頭已恢復開啟');
-                } catch (err) {
-                    console.error('退出對照後恢復攝像頭失敗:', err);
-                }
-            }
-        }
-        return;
-    }
-    // 分屏模式下層 canvasWrapper 不需要：攝像頭開著時先關閉（close 會保存 cam 源
-    // 並恢復最後一張圖片），退出對照時按 compareCameraWasOpen 恢復打開。
-    // 必須在讀取 leftSrc 之前關閉——close 恢復圖片後 currentImageIndex 才有效。
-    if (state.isCameraOpen) {
-        compareCameraWasOpen = true;
-        console.log(`[對照] 進分屏：currentSourceId=${currentSourceId}，鏡像 ${main_camera_strokes().length} 筆，live ${state.strokeHistory.length} 筆`);
-        await main_update_camera_state(false);
-    } else {
-        compareCameraWasOpen = false;
-    }
-    // 進分屏前把 live 單圖源落盤：批注後未切源直接進分屏時，sourceDataStore 里的
-    // strokeHistory 還是舊快照（保存只在切源/切圖/拍照/導入時觸發），播種會拿
-    // 不到分屏前的批注。必須在讀 leftMeta 之前保存。
+// ===== 分屏打開/退出（單一權威：上下文採集與恢復都收口在會話函數里） =====
+
+/** 退出對照後按進入前快照退回主視圖位置（縮放+偏移）。
+ * 僅當當前源與快照源一致時應用（來源恢復已按源記錄視圖字段重載主視圖，或
+ * 對照期間換圖後退出恢復了另一張圖——此時快照不適用）。數值非法時跳過對應字段。 */
+function main_compare_restore_view_snapshot(view) {
+    if (!view || view.sourceId !== currentSourceId) return;
+    const s = Number(view.scale);
+    if (Number.isFinite(s) && s > 0) state.scale = s;
+    const x = Number(view.canvasX);
+    const y = Number(view.canvasY);
+    if (Number.isFinite(x)) state.canvasX = x;
+    if (Number.isFinite(y)) state.canvasY = y;
+    main_update_move_bound();
+    main_update_canvas_position();
+    main_update_canvas_transform();
+    console.log(`[對照] 退出後視圖已退回進入前位置（scale=${state.scale.toFixed(2)}, ${Math.round(state.canvasX)},${Math.round(state.canvasY)}）`);
+}
+
+/** 讀當前主視圖來源（採集 origin 用；必須在關攝像頭之前調用——close 會把
+ * currentSourceId 變為 'cam' 並恢復最後一張圖，採集就錯了）。 */
+function main_compare_capture_origin() {
+    if (state.isCameraOpen) return { type: 'camera' };
+    const index = state.currentImageIndex;
+    const entry = (index >= 0 && index < state.imageList.length) ? state.imageList[index] : null;
+    return entry ? { type: 'image', index, sourceId: entry.sourceId || null } : null;
+}
+
+/**
+ * 打開分屏第一步：採集會話上下文 + 收斂單圖路徑，返回左窗格播種素材。
+ * 順序硬約束（不可調換）：
+ *   1) origin/view 必須在關攝像頭之前採集（見 main_compare_capture_origin）；
+ *   2) 關攝像頭必須在讀 leftSrc 之前（close 會保存 cam 源並恢復最後一張圖片，
+ *      之後 currentImageIndex 才有效）；
+ *   3) 落盤 live 源必須在讀 leftMeta 之前（保存只在切源/切圖/拍照/導入時觸發，
+ *      批注後未切源直接進分屏時 store 里還是舊快照，播種拿不到分屏前批注）。
+ * @returns {Promise<{leftSrc:string|null, leftMeta:Object|null}>} enter 參數
+ */
+async function main_compare_session_begin() {
+    main_compareSession = {
+        origin: main_compare_capture_origin(),
+        view: {
+            sourceId: currentSourceId,
+            scale: state.scale,
+            canvasX: state.canvasX,
+            canvasY: state.canvasY,
+        },
+    };
+    if (state.isCameraOpen) await main_update_camera_state(false);
     if (currentSourceId) main_save_current_source_data();
     // 左窗格取當前圖片真實來源：imageList[].full 才是側邊欄圖片/拍照流程的實際
     // 源；baseImageURL 常规流程恒为 null（僅對照退出恢復後才可能有值），留作兜底。
-    // leftMeta：來源條目的索引/sourceId，退出回存時按快照匹配回對應圖片。
+    // camera 會話取 close 恢復的最後一張圖（僅作播種素材，恢復以 origin 為準）。
     const leftIndex = state.currentImageIndex;
     const leftEntry = (leftIndex >= 0 && leftIndex < state.imageList.length) ? state.imageList[leftIndex] : null;
     const leftSrc = state.imageList[state.currentImageIndex]?.full || state.baseImageURL || null;
-    const result = await manager.enter({
+    return {
         leftSrc,
         leftMeta: leftEntry ? { imageIndex: leftIndex, sourceId: leftEntry.sourceId || null } : null,
-    });
+    };
+}
+
+/**
+ * 退出分屏恢復主視圖（唯一權威，從哪來回哪去）：消費會話上下文（先清再恢復，
+ * 恢復過程自身的狀態變更不再受會話影響）。
+ *   - 攝像頭來源 → 重開攝像頭（分屏內開過窗格攝像頭也算，origin 已被改寫）；
+ *   - 圖片來源 → 該圖仍在 imageList 且 sourceId 未變 → 無條件重新激活（主畫布
+ *     停在進入前的舊狀態，必須載入合併後記錄，分屏新增批注才會顯示）；
+ *     圖已被刪除/換源 → 跳過；
+ *   - 最後按 view 快照退回進入時位置（sourceId 守衛，見 restore_view_snapshot）。
+ */
+async function main_compare_session_restore() {
+    const session = main_compareSession;
+    main_compareSession = null;
+    if (!session) return;
+    const origin = session.origin;
+    if (origin && origin.type === 'camera') {
+        try {
+            await main_update_camera_state(true);
+            console.log('退出對照，攝像頭已恢復開啟');
+        } catch (err) {
+            console.error('退出對照後恢復攝像頭失敗:', err);
+        }
+    } else if (origin && origin.type === 'image') {
+        const entry = (origin.index >= 0 && origin.index < state.imageList.length)
+            ? state.imageList[origin.index] : null;
+        if (entry && (entry.sourceId || null) === origin.sourceId) {
+            try {
+                await main_compare_activate_image_entry(origin.index, entry);
+                console.log('退出對照，已回到進入時的圖片');
+            } catch (err) {
+                console.error('退出對照後回到進入圖片失敗:', err);
+            }
+        }
+    }
+    main_compare_restore_view_snapshot(session.view);
+}
+
+/** 切換對照模式（toolbar btnCompare）。打開=採集上下文→enter→接線；
+ * 退出=回存數據→清窗格攝像頭→按會話上下文恢復主視圖。 */
+async function main_toggle_compare() {
+    const manager = main_get_compare_manager();
+    if (manager.is_active) {
+        // 退出：onExit（回存兩窗格批注）由 manager.exit await 完成後才繼續
+        const result = await main_compare_exit_with_revoke();
+        if (!result.exited) return;
+        console.log('退出雙圖對照，回到單圖模式（兩窗格批注已回存對應來源）');
+        // 摘除窗格攝像頭鏡像與模式類（窗格 DOM 銷毀後視圖為靜態骨架，殘留要清）
+        main_compare_close_all_camera_panes();
+        // 唯一恢復權威：從哪來回哪去 + 視圖回位（會話上下文在此消費）
+        await main_compare_session_restore();
+        return;
+    }
+    // 打開：採集會話上下文 + 收斂單圖路徑（關攝像頭/落盤 live 源），再 enter
+    const { leftSrc, leftMeta } = await main_compare_session_begin();
+    const result = await manager.enter({ leftSrc, leftMeta });
     if (result.entered) {
         // 新會話：清掉上一次分屏可能殘留的窗格攝像頭模式
         main_compare_close_all_camera_panes();
@@ -6197,6 +6229,8 @@ async function main_toggle_compare() {
     }
     main_compare_update_button_state();
 }
+
+
 
 window.main_toggle_compare = main_toggle_compare;
 window.main_compare_active = main_compare_active;

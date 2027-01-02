@@ -166,6 +166,12 @@ export class CameraManager {
         await this.d.updateSource('cam');
 
         state.currentImageIndex = -1;
+        // 開攝像頭必清圖片層（互斥收口）：任何路徑（退出對照重開/拍照返回等）
+        // 殘留的圖片層都會遮擋視頻畫面——此前只有部分調用方手動刪，退出分屏
+        // 重開路徑漏刪導致「退出後變成導入的圖片」
+        this.d.deleteImageLayer?.();
+        state.currentImage = null;
+        state.baseImageObj = null;
 
         this.hideNoCameraMessage();
 
@@ -231,6 +237,8 @@ export class CameraManager {
             const imgData = state.imageList[state.currentImageIndex];
             if (imgData?.sourceId) await this.d.updateSource(imgData.sourceId);
             this.d.renderImageCentered(state.currentImage);
+            // 視圖變更收尾統一刷高亮（此前恢復圖片不刷，側邊欄停留攝像頭態）
+            this.d.updateSidebarSelection?.();
         } else {
             this.d.deleteImageLayer();
             this.d.deleteDrawCanvas();

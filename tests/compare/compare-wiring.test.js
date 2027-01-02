@@ -152,19 +152,36 @@ describe('main.js：对照接线且手势区零影响', () => {
         assert.ok(MAIN.includes('function main_get_render_backend()'));
     });
 
-    test('退出恢复回调接回单图路径（回存两窗格 + 激活活动窗格 + fallback 兼容）', () => {
+    test('退出恢复：restore_single 只回存数据，主视图恢复权威在 toggle（从哪来回哪去）', () => {
         assert.ok(/async function main_compare_restore_single\(snapshot, paneSnapshots = null\)/.test(MAIN));
         // 回存：先落盘 live 源 → 两窗格快照合并进 sourceDataStore
         assert.ok(MAIN.includes('function main_compare_persist_pane_snapshots('));
         assert.ok(MAIN.includes('if (currentSourceId) main_save_current_source_data();'));
         assert.ok(MAIN.includes('merge_pane_strokes_record('), '按既有记录追加合并（不覆盖既有批注）');
         assert.ok(MAIN.includes('sourceDataStore[entry.sourceId] = record;'));
-        // 活动窗格激活：镜像 main_update_image_selection 图片分支
+        // restore_single 不再恢复主视图（此前激活活动窗格图会覆盖主视图——
+        // 摄像头来源会话退出后变成导入图片的根因）
+        const at = MAIN.indexOf('async function main_compare_restore_single(');
+        const body = MAIN.slice(at, MAIN.indexOf('\n}', at));
+        assert.ok(!body.includes('main_compare_activate_image_entry'), 'restore_single 不激活图片');
+        // 主视图恢复唯一权威：toggle 退出分支消费 main_compareSession（从哪来回哪去）
+        assert.ok(MAIN.includes('let main_compareSession = null;'),
+            '会话上下文单一权威（打开采集/退出消费）');
+        const tAt = MAIN.indexOf('async function main_toggle_compare(');
+        const tBody = MAIN.slice(tAt, MAIN.indexOf('\n}', tAt));
+        assert.ok(tBody.includes('main_compare_session_restore()'), 'toggle 退出经会话恢复函数');
+        const rAt = MAIN.indexOf('async function main_compare_session_restore(');
+        assert.ok(rAt >= 0, '会话恢复函数存在');
+        const rBody = MAIN.slice(rAt, MAIN.indexOf('\n}', rAt));
+        assert.ok(rBody.includes("origin.type === 'camera'"), '摄像头来源重开摄像头');
+        assert.ok(rBody.includes("origin.type === 'image'"), '图片来源重新激活进入图');
+        assert.ok(rBody.includes('main_compare_activate_image_entry'), '图片来源激活进入图');
+        assert.ok(rBody.includes('main_compare_restore_view_snapshot'), '退出后视图回位');
+        assert.ok(rBody.includes('main_compareSession = null;'), '会话先消费再恢复');
+        // 激活工具仍存在（供 origin 图激活使用）
         assert.ok(MAIN.includes('function main_compare_activate_image_entry('));
         assert.ok(MAIN.includes('main_render_image_centered(img)'));
         assert.ok(MAIN.includes('main_load_source_data(entry.sourceId)'));
-        // 遗留 baseImageURL 兼容 fallback 仍保留（load_base_image + strokeHistory 追加）
-        assert.ok(MAIN.includes('state.strokeHistory.push(...strokes)'));
         assert.ok(/await main_render_all_strokes\(\);/.test(MAIN));
     });
 
@@ -210,8 +227,15 @@ describe('main.js：分屏接线契约（排查报告 C — D1/D2/D5/D6 + 拖拽
     });
 
     test('D2 进入对照 leftSrc 取 imageList[].full（baseImageURL 仅兜底）', () => {
-        assert.ok(toggleBody.includes('state.imageList[state.currentImageIndex]?.full || state.baseImageURL || null'),
+        const at = MAIN.indexOf('async function main_compare_session_begin(');
+        assert.ok(at >= 0, '会话采集函数存在');
+        const body = MAIN.slice(at, MAIN.indexOf('\n}', at));
+        assert.ok(body.includes('state.imageList[state.currentImageIndex]?.full || state.baseImageURL || null'),
             'leftSrc 优先取当前图片真实来源 imageList[].full');
+        assert.ok(body.includes('if (state.isCameraOpen) await main_update_camera_state(false);'),
+            '打开分屏先收敛摄像头（leftSrc 在 close 恢复图片之后读取）');
+        assert.ok(body.includes('if (currentSourceId) main_save_current_source_data();'),
+            '打开分屏先落盘 live 源（播种拿得到分屏前批注）');
     });
 
     test('D5 文件选择器 cancel 兜底：focus 回来且无文件视为取消（防 Promise 永挂）', () => {
@@ -231,8 +255,10 @@ describe('main.js：分屏接线契约（排查报告 C — D1/D2/D5/D6 + 拖拽
         // 两条退出路径（工具栏按钮 / 退出控件）都经公共封装
         assert.ok(toggleBody.includes('main_compare_exit_with_revoke()'), 'main_toggle_compare 退出经公共封装');
         assert.ok(!MAIN.includes('compareExitBtn'), '退出按钮事件绑定已移除');
-        // 活动窗格图片被单图路径接管：移出登记，收回时跳过（防误收致恢复图损坏）
-        assert.ok(MAIN.includes('compareBlobUrls.delete(src)'), '接管 URL 移出登记');
+        // 成功加入 imageList 的 URL 即转交所有权：移出登记，退出收回跳过
+        // （此前 restore_single 激活活动窗格图时的 delete(src) 已随主视图恢复
+        // 权威化一并移除）
+        assert.ok(MAIN.includes('compareBlobUrls.delete(url)'), '接管 URL 移出登记');
     });
 
     test('拖拽接线：create_sidebar_image_drag 惰性创建 + 幂等 attach + enter 分支调用', () => {
@@ -284,7 +310,8 @@ describe('main.js：退出回存接线契约（两窗格批注 → 相应图片�
     });
 
     test('进入对照传 leftMeta；拖拽传 meta（快照可匹配回 imageList 条目）', () => {
-        assert.ok(toggleBody.includes('leftMeta:'), 'enter 传 leftMeta（{ imageIndex, sourceId }）');
+        assert.ok(toggleBody.includes('manager.enter({ leftSrc, leftMeta })'),
+            'enter 传 leftMeta（{ imageIndex, sourceId }）');
         assert.ok(MAIN.includes('sourceId: d.sourceId || null'), '拖拽 payload 带 sourceId');
         assert.ok(MAIN.includes('imageIndex: payload.index,'), 'onDrop 传 meta.imageIndex');
     });
@@ -464,7 +491,10 @@ describe('导入/窗格选图：Tauri 原生对话框优先（WebView2 input[fil
         assert.ok(body.includes('main_show_loading_overlay'), '多文件/大图有遮罩');
         assert.ok(body.includes('main_hide_loading_overlay();'), 'finally 收回遮罩');
         assert.ok(body.includes('main_show_error_dialog'), '错误对话框边界');
-        assert.ok(body.includes('currentSourceId = newImgData.sourceId;'), '重绑当前源（防串源）');
+        // 只入库不自动打开：不切 currentImageIndex/currentSourceId、不清画布
+        assert.ok(!body.includes('currentSourceId = newImgData.sourceId;'), '不重绑当前源');
+        assert.ok(!body.includes('currentImageIndex = state.imageList.length - 1;'), '不切当前图');
+        assert.ok(body.includes('main_update_sidebar_content();'), '刷新侧边栏列表');
     });
 
     test('input 回退路径保留（浏览器 dev / 原生失败）：挂载式 input + focus 取消兜底', () => {
@@ -593,6 +623,13 @@ describe('css：对照布局与活动高亮', () => {
     test('wrapper 使用 transform-origin 0 0（视图约定：CSS transform 独家承担平移/缩放）', () => {
         const block = CSS.slice(CSS.indexOf('.compare-pane-wrapper'), CSS.indexOf('}', CSS.indexOf('.compare-pane-wrapper')));
         assert.ok(block.includes('transform-origin: 0 0'));
+    });
+
+    test('空窗格隐藏 img（WebView2 加载失败破损图标不残留，与 hint 同一类驱动）', () => {
+        const at = CSS.indexOf('.compare-pane:not(.compare-pane-has-image) .compare-pane-image {');
+        assert.ok(at >= 0, '空窗格 img 隐藏规则存在');
+        assert.ok(CSS.slice(at, at + 160).includes('display: none'),
+            '无 has-image 类时 img 不渲染（杜绝 broken icon 挂屏）');
     });
 
     test('退出按钮样式已移除', () => {

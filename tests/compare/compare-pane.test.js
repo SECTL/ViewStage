@@ -1036,6 +1036,7 @@ describe('窗格图片层与销毁', () => {
         img.onerror(new Error('blob expired'));
         assert.equal(el.classList.contains('compare-pane-has-image'), false,
             'onerror 移除 class → hint 恢复、窗格空白可重新拖入/点开');
+        assert.equal(img.src, '', 'onerror 清空 src → 不残留破损图片图标（broken icon）');
         assert.equal(pane.has_image, false, '加载失败后 has_image 为 false（点击重开不被挡）');
         assert.equal(warns.length, 1);
         assert.ok(String(warns[0]).includes('blob:broken'), 'warn 含 src 摘要');
