@@ -921,6 +921,10 @@ fn config_fetch_default() -> serde_json::Value {
         "defaultCamera": "",
         "cameraWidth": 1280,
         "cameraHeight": 720,
+        // 默认自动协商设备真正支持的最高分辨率；用户在设置里显式选档后置 false
+        "cameraResolutionAuto": true,
+        // 梯形校正渲染后端：false 默认零拷贝 CSS 合成，true 使用 WebGL 渲染
+        "trapezoidWebGL": false,
         "frameRateMode": "adaptive",
         "defaultRotation": 0,
         "dprLimit": 2,
@@ -1164,6 +1168,9 @@ fn config_sanitize_value(key: &str, value: &serde_json::Value) -> bool {
         "cameraWidth" | "cameraHeight" => {
             value.as_f64().is_some_and(|n| n >= 16.0 && n <= 7680.0)
         }
+        "cameraResolutionAuto" => value.as_bool().is_some(),
+        "trapezoidWebGL" => value.as_bool().is_some(),
+        "trapezoidProfiles" => value.is_null() || value.is_object(),
         "dprLimit" | "dprMin" | "dprMax" => {
             value.as_f64().is_some_and(|n| n >= 0.5 && n <= 16.0)
         }
@@ -2453,43 +2460,82 @@ fn dirs_data_dir() -> Option<std::path::PathBuf> {
 
 
 
+
+
+// ==================== 梯形校正标定态命令 ====================
+
+#[cfg(target_os = "windows")]
+#[tauri::command]
+fn camera_calibrate_prepare(app: tauri::AppHandle) -> Result<(), String> {
+    camera_light::camera_calibrate_prepare(&app)?;
+    Ok(())
+}
+
+#[cfg(not(target_os = "windows"))]
+#[tauri::command]
+fn camera_calibrate_prepare(_app: tauri::AppHandle) -> Result<(), String> {
+    Err("梯形校正标定仅支持 Windows".to_string())
+}
+
+#[cfg(target_os = "windows")]
+#[tauri::command]
+fn camera_calibrate_finish(app: tauri::AppHandle) -> Result<(), String> {
+    camera_light::camera_calibrate_finish(&app)?;
+    Ok(())
+}
+
+#[cfg(not(target_os = "windows"))]
+#[tauri::command]
+fn camera_calibrate_finish(_app: tauri::AppHandle) -> Result<(), String> {
+    Err("梯形校正标定仅支持 Windows".to_string())
+}
+
+#[cfg(target_os = "windows")]
+#[tauri::command]
+fn camera_light_pid() -> Option<u16> {
+    camera_light::camera_light_pid()
+}
+
+#[cfg(not(target_os = "windows"))]
+#[tauri::command]
+fn camera_light_pid() -> Option<u16> {
+    None
+}
 // ==================== 展台灯控制命令 ====================
 
 #[cfg(target_os = "windows")]
 #[tauri::command]
-fn camera_light_on(app: tauri::AppHandle) -> Result<(), String> {
-    camera_light::camera_light_set_on(&app)?;
-    Ok(())
+fn camera_light_on(app: tauri::AppHandle) -> Result<(bool, u8), String> {
+    camera_light::camera_light_set_on(&app)
 }
 
 #[cfg(not(target_os = "windows"))]
 #[tauri::command]
-fn camera_light_on(_app: tauri::AppHandle) -> Result<(), String> {
+fn camera_light_on(_app: tauri::AppHandle) -> Result<(bool, u8), String> {
     Err("展台灯控制仅支持 Windows".to_string())
 }
 
 #[cfg(target_os = "windows")]
 #[tauri::command]
-fn camera_light_off(app: tauri::AppHandle) -> Result<(), String> {
-    camera_light::camera_light_set_off(&app)?;
-    Ok(())
+fn camera_light_off(app: tauri::AppHandle) -> Result<(bool, u8), String> {
+    camera_light::camera_light_set_off(&app)
 }
 
 #[cfg(not(target_os = "windows"))]
 #[tauri::command]
-fn camera_light_off(_app: tauri::AppHandle) -> Result<(), String> {
+fn camera_light_off(_app: tauri::AppHandle) -> Result<(bool, u8), String> {
     Err("展台灯控制仅支持 Windows".to_string())
 }
 
 #[cfg(target_os = "windows")]
 #[tauri::command]
-fn camera_light_get_state() -> Result<(bool, u8), String> {
-    camera_light::camera_light_get_state()
+fn camera_light_get_state(app: tauri::AppHandle) -> Result<(bool, u8), String> {
+    camera_light::camera_light_get_state(&app)
 }
 
 #[cfg(not(target_os = "windows"))]
 #[tauri::command]
-fn camera_light_get_state() -> Result<(bool, u8), String> {
+fn camera_light_get_state(_app: tauri::AppHandle) -> Result<(bool, u8), String> {
     Err("展台灯控制仅支持 Windows".to_string())
 }
 
@@ -2503,16 +2549,16 @@ async fn camera_light_detect_and_save(app: tauri::AppHandle) -> bool {
         if device_path.exists() {
             if let Ok(content) = std::fs::read_to_string(&device_path) {
                 if let Ok(val) = serde_json::from_str::<serde_json::Value>(&content) {
-                    if val.get("seewoDetected").and_then(|v| v.as_bool()) == Some(true) {
+                    if val.get("cameraDetected").and_then(|v| v.as_bool()) == Some(true) {
                         return true;
                     }
                 }
             }
-            // seewoDetected 非 true（设备曾未检测到），重新检测以应对热插拔
+            // cameraDetected 非 true（设备曾未检测到），重新检测以应对热插拔
         }
 
         let detected = camera_light::camera_light_detect();
-        let data = serde_json::json!({ "seewoDetected": detected });
+        let data = serde_json::json!({ "cameraDetected": detected });
         if let Some(parent) = device_path.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
@@ -2564,6 +2610,8 @@ pub fn app_init_run() {
             }
         }))
         .setup(|app| {
+            #[cfg(target_os = "windows")]
+            camera_light::init_app(app.handle());
             let window = match app.get_webview_window("main") {
                 Some(w) => w,
                 None => {
@@ -2663,7 +2711,10 @@ pub fn app_init_run() {
             camera_light_on,
             camera_light_off,
             camera_light_get_state,
-            camera_light_detect_and_save
+            camera_light_detect_and_save,
+            camera_calibrate_prepare,
+            camera_calibrate_finish,
+            camera_light_pid
         ])
         .run(tauri::generate_context!())
         .unwrap_or_else(|e| {
@@ -2808,6 +2859,8 @@ mod tests {
         assert_eq!(d["language"], "zh-CN");
         assert_eq!(d["cameraWidth"], 1280);
         assert_eq!(d["cameraHeight"], 720);
+        assert_eq!(d["cameraResolutionAuto"], true);
+        assert_eq!(d["trapezoidWebGL"], false);
         assert_eq!(d["dprLimit"], 2);
         assert_eq!(d["dprMin"], 1);
         assert_eq!(d["dprMax"], 4);
@@ -3064,6 +3117,12 @@ mod tests {
         assert!(!config_sanitize_value("cameraWidth", &json!(8)));
         assert!(!config_sanitize_value("cameraWidth", &json!(8000)));
         assert!(config_sanitize_value("cameraHeight", &json!(720)));
+        assert!(config_sanitize_value("cameraResolutionAuto", &json!(true)));
+        assert!(!config_sanitize_value("cameraResolutionAuto", &json!("yes")));
+        assert!(config_sanitize_value("trapezoidProfiles", &json!({})));
+        assert!(!config_sanitize_value("trapezoidProfiles", &json!("bad")));
+        assert!(config_sanitize_value("trapezoidWebGL", &json!(true)));
+        assert!(!config_sanitize_value("trapezoidWebGL", &json!("yes")));
 
         assert!(config_sanitize_value("dprLimit", &json!(2)));
         assert!(!config_sanitize_value("dprLimit", &json!(0.1)));
