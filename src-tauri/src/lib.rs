@@ -486,6 +486,11 @@ async fn window_show_settings(app: tauri::AppHandle) -> Result<(), String> {
     use tauri::WebviewWindowBuilder;
     
     if let Some(window) = app.get_webview_window("settings") {
+        // 已打开但可能被最小化或隐藏：仅 set_focus() 在 Windows 上不会恢复最小化窗口
+        window.unminimize().map_err(|e| format!("Failed to unminimize settings window: {}", e))?;
+        window.show().map_err(|e| format!("Failed to show settings window: {}", e))?;
+        // 显式置顶，确保提到主窗口（全屏）之上
+        window.set_always_on_top(true).map_err(|e| format!("Failed to bring settings window to front: {}", e))?;
         window.set_focus().map_err(|e| format!("Failed to focus settings window: {}", e))?;
         return Ok(());
     }
