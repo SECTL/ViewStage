@@ -300,6 +300,22 @@ describe('驻留式文档管线 — 增量上传与快照 LCP', () => {
         assert.equal(midBytes, midFull, '真中段改写仍整表重建（全量重传，O1 不适用）');
     });
 
+    test('O1 分支容量保障：截断后新尾笔大于剩余容量 → 先扩容再写入（不 RangeError）', async () => {
+        const { fake, renderer } = setup();
+        // 预览稳态快照形状：小前缀 a + 三条小预览段（容量停在 MIN 基线 1024 顶点）
+        const a = line(4, 0, 0);
+        const b1 = line(4, 16, 0), b2 = line(4, 32, 0), b3 = line(4, 48, 0);
+        await renderer.render_document([a, b1, b2, b3], view);
+        // O1 尾部包含：committed 大尾笔（几何远超剩余容量）。修复前该分支
+        // truncate 后不做 _ensure_resident_cpu 直接写驻留缓冲 →
+        // RangeError: offset is out of bounds（真机 erase 提交路径已触发）。
+        const B = line(1200, 0, 0);
+        assert.equal(await renderer.render_document([a, B], view), true);
+        assert.equal(renderer.document_stats().lastDelta, 'rebuild', '尾部包含走 suffix rebuild 分支');
+        assert.equal(renderer.document_stats().strokes, 2, '终态快照 = a + B');
+        assert.equal(renderer.document_stats().sections, 2);
+    });
+
     test('forceFull：快照不变也清空重绘全部可见区段，且不重新镶嵌/上传', async () => {
         const { fake, renderer } = setup();
         const passes = capturePasses(fake);

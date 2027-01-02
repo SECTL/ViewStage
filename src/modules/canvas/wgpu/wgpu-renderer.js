@@ -1219,9 +1219,19 @@ export function create_wgpu_renderer(canvas, options = {}) {
             // PERF-PROBE(P7)：后缀复用命中（O1 后 erase 稳态每笔 +1、rebuilds 不再增长）
             if (probe_enabled()) probe_count('resident_suffix_reuses');
             _resident_truncate_to(lcp);
-            _append_stroke_resident(next[lcp], opts, strokeGeometryCacheKey(opts),
-                !!(reusableStrokes && reusableStrokes.has(next[lcp])));
+            // 容量必須先確保再寫入：新尾筆幾何可能大於被截斷的舊尾（進行中筆原地
+            // 增長 / erase 預覽段合併成 committed 完整筆），而 compact（used×1.1）/
+            // shrink（×1.5）後餘量極小——直接 set 越界即 RangeError
+            // （Float32Array.set offset out of bounds）。批量追加/整表重建路徑
+            // 均經 _ensure_resident_cpu，唯獨本分支缺保護（真機 erase 提交已觸發）。
+            const tailKey = strokeGeometryCacheKey(opts);
             if (probe_enabled()) probe_count('geometry_cache_key_builds');
+            const tailSignature = _stroke_signature(next[lcp]);
+            const tailGeometry = buildCachedStrokeGeometry(next[lcp], opts, tailSignature, tailKey,
+                !!(reusableStrokes && reusableStrokes.has(next[lcp])));
+            const tailGroup = tailGeometry ? (tailGeometry.draw || tailGeometry.erase) : null;
+            if (tailGroup) _ensure_resident_cpu(tailGroup.vertexCount, tailGroup.indexCount);
+            _append_built_resident(next[lcp], tailSignature, tailGeometry, opts);
             return 'rebuild';
         }
         // 兜底：真「中段改写」（前缀只匹配到中间）→ 整表重建（重镶嵌 + 上传水位归零）。
