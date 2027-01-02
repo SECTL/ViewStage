@@ -67,12 +67,6 @@ export function create_webgpu_backend(options = {}) {
                     getConfig,
                     getState,
                     getStrokes,
-                    getSharedGpuResources: options.getSharedGpuResources,
-                    getSharedGpuResources: options.getSharedGpuResources,
-                    getSharedGpuResources: options.getSharedGpuResources,
-                    getSharedGpuResources: options.getSharedGpuResources,
-                    getSharedGpuResources: options.getSharedGpuResources,
-                    getSharedGpuResources: options.getSharedGpuResources,
                     // 运行期失败唯一汇聚点（integration.render_all 的 catch，含
                     // sync_view fire-and-forget 的异步失败）：置 failed 后通知调度器
                     // （onFailure）触发 sticky 回退。钩子异常不反噬。
@@ -109,34 +103,6 @@ export function create_webgpu_backend(options = {}) {
         get fail_reason() { return failReason; },
         get destroyed() { return destroyed; },
         get core() { return integration; },
-        /** Expose shared GPU device/pipelines so preview stage can reuse them. */
-        get_shared_gpu_resources() {
-            if (integration && typeof integration.get_shared_gpu_resources === 'function') {
-                return integration.get_shared_gpu_resources();
-            }
-            return { device: null, pipelines: null, maxTexDim: 0 };
-        },
-        /** Expose shared GPU device/pipelines so preview stage can reuse them. */
-        get_shared_gpu_resources() {
-            if (integration && typeof integration.get_shared_gpu_resources === 'function') {
-                return integration.get_shared_gpu_resources();
-            }
-            return { device: null, pipelines: null, maxTexDim: 0 };
-        },
-        /** Expose shared GPU device/pipelines so preview stage can reuse them. */
-        get_shared_gpu_resources() {
-            if (integration && typeof integration.get_shared_gpu_resources === 'function') {
-                return integration.get_shared_gpu_resources();
-            }
-            return { device: null, pipelines: null, maxTexDim: 0 };
-        },
-        /** Expose shared GPU device/pipelines so preview stage can reuse them. */
-        get_shared_gpu_resources() {
-            if (integration && typeof integration.get_shared_gpu_resources === 'function') {
-                return integration.get_shared_gpu_resources();
-            }
-            return { device: null, pipelines: null, maxTexDim: 0 };
-        },
         /** Expose shared GPU device/pipelines so preview stage can reuse them. */
         get_shared_gpu_resources() {
             if (integration && typeof integration.get_shared_gpu_resources === 'function') {
@@ -191,11 +157,11 @@ export function create_webgpu_backend(options = {}) {
             }
         },
 
-        /** 视图同步（缩放/平移收尾） */
-        sync_view(view = {}) {
+        /** 视图同步（缩放/平移收尾，或缩放中即时补齐） */
+        sync_view(view = {}, opts = {}) {
             if (destroyed || failed || !api.available || !integration) return false;
             try {
-                return integration.sync_view(view);
+                return integration.sync_view(view, opts);
             } catch (err) {
                 failed = true;
                 failReason = err && err.message ? err.message : String(err);

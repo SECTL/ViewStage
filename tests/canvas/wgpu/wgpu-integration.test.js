@@ -487,7 +487,7 @@ describe('render_all — fake GPU 提交形状', () => {
         assert.equal(integration.sync_view({
             dpr: 1, visibleRect: { x: 0, y: 0, width: 50, height: 25 },
         }), true);
-        await flush();
+        await integration.when_idle();
         assert.equal(canvas.width, 50, '呈现交换链恢复为完整瓦片');
         assert.equal(canvas.height, 25);
         assert.equal(canvas.style.left, '0px');
@@ -684,7 +684,7 @@ describe('sync_view — 视图同步', () => {
         const before = submitCount(fake);
 
         assert.equal(integration.sync_view(view), true);
-        await flush();
+        await integration.when_idle();
         assert.equal(submitCount(fake), before, '视图未变化不得重绘');
     });
 
@@ -698,7 +698,7 @@ describe('sync_view — 视图同步', () => {
         const before = submitCount(fake);
 
         assert.equal(integration.sync_view({ canvasX: 0, canvasY: 0, scale: 1, dpr: 2 }), true);
-        await flush();
+        await integration.when_idle();
         assert.ok(submitCount(fake) > before, 'DPR 变化应重新提交');
         assert.ok(integration.canvas.width > 0, '物理像素随新 DPR 更新');
         assert.equal(integration.stats.surface.dpr, 2);
@@ -719,7 +719,7 @@ describe('sync_view — 视图同步', () => {
             canvasX: 0, canvasY: 0, scale: 2, dpr: 2,
             visibleRect: { x: 10, y: 5, width: 20, height: 10 },
         }), true);
-        await flush();
+        await integration.when_idle();
         const visibleCanvas = created.find((canvas) => canvas.tileKey === '0_0');
         assert.equal(visibleCanvas.width, 40, '可见子矩形而不是整块瓦片作为交换链');
         assert.equal(visibleCanvas.height, 20);
@@ -730,7 +730,7 @@ describe('sync_view — 视图同步', () => {
             canvasX: 0, canvasY: 0, scale: 2, dpr: 2,
             visibleRect: { x: 60, y: 5, width: 20, height: 10 },
         }), true);
-        await flush();
+        await integration.when_idle();
         const newlyVisibleCanvas = created.find((canvas) => canvas.tileKey === '1_0');
         assert.equal(newlyVisibleCanvas.width, 40, '瓦片进入视口后以当前 DPR 呈现可见子矩形');
         assert.equal(newlyVisibleCanvas.height, 20);
@@ -820,11 +820,13 @@ describe('设置开关读写 — settings.js load/change（源码提取求值）
 });
 
 describe('设置开关 — settings.html / locale 静态检查', () => {
-    test('settings.html：pageCanvas 内含开关、两个 data-i18n 键与实验性徽章', () => {
+    test('settings.html：pageRender 内含开关、两个 data-i18n 键与实验性徽章', () => {
         const html = readFileSync(join(repoRoot, 'src', 'settings.html'), 'utf8');
-        const pageCanvasIdx = html.indexOf('id="pageCanvas"');
+        const pageIdx = html.indexOf('id="pageRender"');
         const toggleIdx = html.indexOf('id="webgpuAnnotationToggle"');
-        assert.ok(pageCanvasIdx >= 0 && toggleIdx > pageCanvasIdx, '开关应位于 pageCanvas 内');
+        const nextPageIdx = html.indexOf('id="page', pageIdx + 1);
+        assert.ok(pageIdx >= 0 && toggleIdx > pageIdx
+            && (nextPageIdx < 0 || toggleIdx < nextPageIdx), '开关应位于 pageRender 页内');
         assert.ok(html.includes('data-i18n="settings.webgpuAnnotation"'));
         assert.ok(html.includes('data-i18n="settings.webgpuAnnotationHint"'));
         assert.ok(/<span class="setting-label">\s*<span data-i18n="settings\.webgpuAnnotation">[^<]*<\/span>\s*<span class="experimental-badge" data-i18n="settings\.experimentalBadge">[^<]*<\/span>\s*<\/span>/.test(html), '标签应用独立实验性徽章');

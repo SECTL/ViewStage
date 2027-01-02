@@ -1922,8 +1922,18 @@ export function create_wgpu_renderer(canvas, options = {}) {
         return `data:image/png;base64,${base64_encode(encode_png(result.width, result.height, result.pixels))}`;
     }
 
-    /** 调整画布尺寸（CSS 像素 × dpr → 物理像素） */
-    function resize(w, h, dpr = 1) {
+    /**
+     * 调整画布尺寸（CSS 像素 × dpr → 物理像素）。
+     *
+     * 可选第 4 参数 presentRect（物理像素，相对新表面）：在同一次调用里直接
+     * 应用呈现子矩形，避免「先按整表面设一次交换链、随后再收缩」的二次
+     * ResizeBuffers（D3D12 需等在途 Present，是新建/降档瓦片卡顿的高风险点）。
+     * 不传时维持旧语义（沿用 state.presentRect，尺寸未变则不动交换链）。
+     * @returns {{width:number, height:number, dpr:number,
+     *            presentRect:({x:number,y:number,w:number,h:number}|null)}}
+     *          新表面物理尺寸、实际生效 dpr（可能被纹理上限钳制）、归一化呈现矩形
+     */
+    function resize(w, h, dpr = 1, presentRect) {
         const nw = Number.isFinite(w) ? w : 0;
         const nh = Number.isFinite(h) ? h : 0;
         const nd = Number.isFinite(dpr) && dpr > 0 ? dpr : 1;
@@ -1943,7 +1953,19 @@ export function create_wgpu_renderer(canvas, options = {}) {
         // 尺寸未变时**不动交换链**：预览每笔 begin 都会 resize，旧实现按上一笔的
         // 呈现矩形重设一次交换链（随后又被本笔的矩形覆盖）= 每笔多一次
         // ResizeBuffers（D3D12 需等在途 Present，是卡顿的高风险点）。
-        if (changed) set_present_rect(state.presentRect);
+        if (changed) {
+            // 物理尺寸不变但映射（dpr / 逻辑尺寸）变了（窗口表面跨 DPR 档位复用同一
+            // 物理纹理）：旧像素对应的世界区域已变 → 下一帧必须清空重画（不重建纹理）。
+            const [pw0, ph0] = surfacePixelSize();
+            if (state.offscreen && state.offscreenW === pw0 && state.offscreenH === ph0) {
+                state.offscreenFresh = true;
+            }
+        }
+        if (changed || presentRect !== undefined) {
+            set_present_rect(presentRect !== undefined ? presentRect : state.presentRect);
+        }
+        const [pw, ph] = surfacePixelSize();
+        return { width: pw, height: ph, dpr: state.dpr, presentRect: state.presentRect };
     }
 
     /**

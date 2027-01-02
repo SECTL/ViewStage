@@ -383,3 +383,173 @@ export async function run_gpu_corpus(options = {}) {
     };
     return { cases, summary, adapter, probeEnabled: probe_enabled() };
 }
+
+
+/**
+ * 真机 GPU「缩放中途降 DPR 缓冲」探针。
+ *
+ * 与 Node 版 tests/canvas/wgpu/bench/zoom-buffer-probe.mjs 同场景：
+ * 4K 画布、N 笔、从 scaleFrom 连续缩放到 scaleTo，最后收尾。
+ * 区别：这里跑在真实 WebGPU 设备上，wall/CPU 时间包含真实纹理创建/销毁、
+ * 交换链 ResizeBuffers 与真实像素渲染；GPU pass 读数来自探针 timestamp-query
+ * （本机 Intel/D3D12 可能为 0 或陈旧值，读数为 null/0 时以 wallMs 为准）。
+ *
+ * @param {Object} [options]
+ * @param {number} [options.canvasW] @param {number} [options.canvasH]
+ * @param {number} [options.strokes] 笔画数
+ * @param {number} [options.frames] 缩放采样帧数
+ * @param {number} [options.scaleFrom] @param {number} [options.scaleTo]
+ * @param {boolean} [options.buffer] 是否开启缩放降 DPR 缓冲
+ */
+export async function run_zoom_buffer_probe(options = {}) {
+    const {
+        canvasW = 3840, canvasH = 2160, strokes: strokeCount = 1000, frames = 20,
+        scaleFrom = 4, scaleTo = 0.5, buffer = true,
+        tileCols = 4, tileRows = 4, screenW = 1280, screenH = 800,
+    } = options;
+    await install_timestamp_query();
+    probe_set_enabled(true);
+    const cfg = {
+        annotationBackend: 'webgpu', canvasW, canvasH,
+        tileCols, tileRows, screenW, screenH,
+        baseDpr: 1, dprMin: 1, dprMax: 4, wgpuDprMax: 4, dprStep: 0.25,
+        wgpuZoomDprBuffer: !!buffer,
+        penColor: '#3498db', penWidth: 5, eraserSize: 20, penEffectMode: 'off',
+    };
+    const palette = ['#3498db', '#e74c3c', '#2ecc71', '#9b59b6', '#e67e22', '#111111'];
+    const strokes = [];
+    const cols = Math.max(1, Math.round(Math.sqrt(strokeCount * canvasW / canvasH)));
+    const rowsN = Math.ceil(strokeCount / cols);
+    for (let i = 0; i < strokeCount; i++) {
+        const x0 = 30 + (i % cols) * ((canvasW - 60) / cols);
+        const y0 = 30 + Math.floor(i / cols) * ((canvasH - 60) / rowsN);
+        const points = [];
+        let x = x0;
+        for (let k = 0; k < 12; k++) {
+            const nx = x + 9;
+            const ny = y0 + Math.sin((k + i) * 0.6) * 7;
+            points.push({ fromX: x, fromY: y0, toX: nx, toY: ny });
+            x = nx;
+        }
+        strokes.push({ type: 'draw', color: palette[i % palette.length], lineWidth: 4 + (i % 4), points });
+    }
+    const state = { scale: scaleFrom, canvasX: 0, canvasY: 0 };
+    const focusX = canvasW / 2, focusY = canvasH / 2;
+    const place = (scale) => {
+        state.scale = scale;
+        state.canvasX = screenW / 2 - focusX * scale;
+        state.canvasY = screenH / 2 - focusY * scale;
+    };
+    const viewOf = (scale) => {
+        const s = Math.max(0.01, scale);
+        return {
+            canvasX: state.canvasX, canvasY: state.canvasY, scale,
+            visibleRect: {
+                x: Math.max(0, -state.canvasX / s),
+                y: Math.max(0, -state.canvasY / s),
+                width: Math.min(canvasW, screenW / s),
+                height: Math.min(canvasH, screenH / s),
+                padding: 0,
+            },
+            space: 'canvas',
+        };
+    };
+    const countOf = (snap, name) => {
+        const entry = snap.counts && snap.counts[name];
+        return entry ? entry.total : 0;
+    };
+    const snapshotRow = (step, scale, wallMs, syncMs, snap, mem) => ({
+        step, scale,
+        targetDpr: calc_annotation_dpr(scale, cfg),
+        wallMs, syncMs, renderMs: wallMs - syncMs,
+        gpuMs: gpuMsOf(snap),
+        mem: { tileBytes: mem.tileBytes, swapchainBytes: mem.swapchainBytes, residentBytes: mem.residentBytes, geometryCacheBytes: mem.geometryCacheBytes, totalBytes: mem.totalBytes, readyTiles: mem.readyTiles },
+        visibleTiles: mem.readyTiles,
+        counters: {
+            downgrades: countOf(snap, 'zoom_dpr_downgrades'),
+            offscreenEvicted: countOf(snap, 'zoom_offscreen_evicted'),
+            settleEvicted: countOf(snap, 'settle_offscreen_evicted'),
+            newTiles: countOf(snap, 'sync_new_tiles'),
+            texturesCreated: countOf(snap, 'textures_created'),
+            swapchainResizes: countOf(snap, 'swapchain_resizes'),
+            buffersCreated: countOf(snap, 'buffers_created'),
+            bytesUploaded: countOf(snap, 'bytes_uploaded'),
+            geometryCacheMisses: countOf(snap, 'geometry_cache_misses'),
+            residentRebuilds: countOf(snap, 'resident_rebuilds'),
+            tilesRendered: countOf(snap, 'tiles_rendered'),
+            renderPasses: countOf(snap, 'render_passes'),
+            drawCalls: countOf(snap, 'draw_indexed_calls'),
+        },
+    });
+
+    const host = document.createElement('div');
+    host.style.cssText = 'position:fixed;left:0;top:0;width:100vw;height:100vh;overflow:hidden;opacity:0;pointer-events:none;';
+    document.body.appendChild(host);
+    const integ = create_wgpu_integration({
+        container: host,
+        getConfig: () => cfg,
+        getState: () => state,
+        getStrokes: () => strokes,
+    });
+    const rows = [];
+    try {
+        place(scaleFrom);
+        probe_reset();
+        let t0 = performance.now();
+        await integ.render_all(strokes, viewOf(scaleFrom));
+        let wall = performance.now() - t0;
+        rows.push(snapshotRow('cold', scaleFrom, wall, 0, probe_snapshot(), integ.memory_stats()));
+
+        const logRatio = Math.log(scaleTo / scaleFrom);
+        for (let k = 1; k <= frames; k++) {
+            const scale = scaleFrom * Math.exp(logRatio * (k / frames));
+            place(scale);
+            probe_reset();
+            t0 = performance.now();
+            integ.sync_view(viewOf(scale), { deferDpr: true });
+            const tAfterSync = performance.now();
+            await integ.when_idle();
+            wall = performance.now() - t0;
+            rows.push(snapshotRow(`defer#${k}`, scale, wall, tAfterSync - t0,
+                probe_snapshot(), integ.memory_stats()));
+        }
+
+        place(scaleTo);
+        probe_reset();
+        t0 = performance.now();
+        integ.sync_view(viewOf(scaleTo));
+        const tAfterSync = performance.now();
+        await integ.when_idle();
+        wall = performance.now() - t0;
+        rows.push(snapshotRow('settle', scaleTo, wall, tAfterSync - t0,
+            probe_snapshot(), integ.memory_stats()));
+    } finally {
+        integ.destroy();
+        try { host.remove(); } catch { /* noop */ }
+    }
+    const sum = (field) => rows.reduce((acc, r) => acc + (Number(r.counters[field]) || 0), 0);
+    const peak = (field) => rows.reduce((acc, r) => Math.max(acc, r.mem[field] || 0), 0);
+    const zoomRows = rows.filter((r) => r.step.startsWith('defer#'));
+    return {
+        ok: true,
+        config: { canvasW, canvasH, strokes: strokeCount, frames, scaleFrom, scaleTo, buffer: !!buffer },
+        rows,
+        summary: {
+            zoomWallMs: zoomRows.reduce((acc, r) => acc + r.wallMs, 0),
+            zoomSyncMs: zoomRows.reduce((acc, r) => acc + r.syncMs, 0),
+            settleWallMs: rows.find((r) => r.step === 'settle')?.wallMs || 0,
+            peakTileMB: peak('tileBytes') / 1048576,
+            peakSwapchainMB: peak('swapchainBytes') / 1048576,
+            peakResidentMB: peak('residentBytes') / 1048576,
+            peakTotalMB: peak('totalBytes') / 1048576,
+            totalDowngrades: sum('downgrades'),
+            totalOffscreenEvicted: sum('offscreenEvicted') + sum('settleEvicted'),
+            totalTexturesCreated: sum('texturesCreated'),
+            totalSwapchainResizes: sum('swapchainResizes'),
+            totalBytesUploaded: sum('bytesUploaded'),
+            totalGeometryCacheMisses: sum('geometryCacheMisses'),
+            totalResidentRebuilds: sum('residentRebuilds'),
+            totalTilesRendered: sum('tilesRendered'),
+        },
+    };
+}

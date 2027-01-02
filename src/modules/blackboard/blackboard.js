@@ -553,10 +553,10 @@ class BlackboardManager {
             const h = this.bb_height || 0;
             const surface = this._get_render_backend().stats && this._get_render_backend().stats.surface;
             const same = surface && surface.w === w && surface.h === h && surface.dpr === dpr;
-            if (same) return;
+            if (same) return true;
             this._bbLastWgpuDprSyncScale = scale;
             const vr = (typeof this._fetch_visible_rect === 'function') ? this._fetch_visible_rect() : null;
-            this._get_render_backend().sync_view({
+            return this._get_render_backend().sync_view({
                 canvasX: this.bb_state.canvas_x,
                 canvasY: this.bb_state.canvas_y,
                 scale,
@@ -564,7 +564,7 @@ class BlackboardManager {
                 space: 'canvas',
             });
         };
-        if (force) { run(); return true; }
+        if (force) return run();
         const prev = this._bbLastWgpuDprSyncScale || 0;
         const cfg = window.DRAW_CONFIG || {};
         const hysteresis = Math.max(0.15, (cfg.dprStep || 0.25) / Math.max(0.5, cfg.baseDpr || window.devicePixelRatio || 1));

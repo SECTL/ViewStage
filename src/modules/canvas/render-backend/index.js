@@ -322,13 +322,13 @@ export function create_render_backend_scheduler(options = {}) {
      * 调用点（tile-renderer / overlay）负责，本层不重复触发同一更新。
      * @returns {boolean} 是否由 WebGPU 后端处理
      */
-    function sync_view(view = {}) {
+    function sync_view(view = {}, opts = {}) {
         if (destroyed) return false;
         if (phase === SCHEDULER_PHASES.UNDECIDED) return false;   // 未决策：零副作用
         if (phase === SCHEDULER_PHASES.WEBGPU && backendWebgpu) {
             let ok = false;
             let threw = null;
-            try { ok = backendWebgpu.sync_view(view); }
+            try { ok = backendWebgpu.sync_view(view, opts); }
             catch (err) { threw = err; ok = false; }
             if (ok) return true;
             // 「尚未渲染 → 无表面」不是失败（wgpu-integration.sync_view 在 !canvas 时返回 false），

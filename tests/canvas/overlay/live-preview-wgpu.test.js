@@ -6,10 +6,10 @@
  *     - 可用性探测（开关 / navigator.gpu，零副作用）；
  *     - begin 懒化：只记录状态，零 GPU 工作，画布保持隐藏；
  *     - 首批提交才建表面：首帧即呈现子矩形（不再整屏 present）；
- *     - draw 跳过历史铺底；erase 按包络盒铺历史（scissor=子矩形）并在
- *       包络盒增长时整表重建；draw 增长按整笔累积重绘（与最终提交同几何）；
- *     - submit_segments：增量段只累积、每帧按整笔全部段重建一条 stroke
- *       （draw/erase 分组与全量路径一致）、串行化、历史不被重绘（双绘防线）、
+ *     - draw 跳过历史铺底、按增量脏区追加（首帧 clear，后续 load 保留既有像素）；
+ *       erase 按包络盒铺历史（scissor=子矩形）并在包络盒增长时整表重建；
+ *     - submit_segments：draw 每批只画本批增量段、items 累积完整段表；
+ *       erase 仍按整笔重建；串行化、历史不被重绘（双绘防线）、
  *       预览不写历史、视图整笔固定；
  *     - end：整笔几何已含终点收尾（不追加合成尾段）+ 预览表面复位；
  *       提交后主表面全量渲染不重不漏；
@@ -324,7 +324,7 @@ describe('预览 stage — draw 跳过历史铺底 / erase 按包络盒铺底', 
         assert.ok(sw <= 200 * 2 && sh <= 100 * 2, '夹取到离屏表面范围');
     });
 
-    test('draw 包络盒增长：整笔累积重绘（clear 全量），不再按批叠加导致边界错位', async () => {
+    test('draw 包络盒增长：首帧 clear + 后续 load 增量脏区（保留既有像素）', async () => {
         const stage = makeStage();
         await stage.begin([drawStroke()]);
         await stage.submit_segments([seg(0, 0, 10, 0)]);
@@ -332,18 +332,18 @@ describe('预览 stage — draw 跳过历史铺底 / erase 按包络盒铺底', 
         const drawsBefore = logCount(fake.log, 'drawIndexed');
         assert.equal(await stage.submit_segments([seg(10, 0, 150, 0)]), true);
         const passes = fake.log.filter((e) => e[0] === 'beginRenderPass');
-        assert.equal(passes.length, passesBefore + 2, '重建帧：累积（clear 重绘）+ 呈现');
-        assert.deepEqual(passes.slice(-2).map((e) => e[1]), ['clear', 'clear']);
+        assert.equal(passes.length, passesBefore + 2, '增量帧：累积（load 脏区）+ 呈现');
+        assert.deepEqual(passes.slice(-2).map((e) => e[1]), ['load', 'clear']);
         assert.equal(logCount(fake.log, 'drawIndexed'), drawsBefore + 1,
-            '只画一条完整笔画（历史不重绘、无前导段叠加）');
+            '只画新增段（历史与前段不重绘）');
         const stroke = stage.last_submit.stroke;
-        assert.equal(stroke.points.length, 2, '第二次提交包含前批 + 新批全部段');
-        assert.deepEqual(stroke.points[0], { fromX: 0, fromY: 0, toX: 10, toY: 0 });
-        assert.deepEqual(stroke.points[1], { fromX: 10, fromY: 0, toX: 150, toY: 0 });
+        assert.equal(stroke.points.length, 1, 'last_submit.stroke 为本批增量段');
+        assert.deepEqual(stroke.points[0], { fromX: 10, fromY: 0, toX: 150, toY: 0 });
+        assert.equal(stage.last_submit.items.length, 2, 'items 累积全部段（含前批）');
         assert.equal(stroke.noTail, undefined, '不禁止几何层 tail：与提交后最终笔画同一几何');
     });
 
-    test('多批 6 段累积为同一条完整 stroke：无前导重复、无批边界断点', async () => {
+    test('多批 6 段增量脏区追加：每批只画本批段、items 累积完整且无重复', async () => {
         const stage = makeStage();
         await stage.begin([drawStroke()]);
         const batches = [
@@ -355,22 +355,22 @@ describe('预览 stage — draw 跳过历史铺底 / erase 按包络盒铺底', 
             const drawsBefore = logCount(fake.log, 'drawIndexed');
             assert.equal(await stage.submit_segments(batch), true);
             assert.equal(logCount(fake.log, 'drawIndexed'), drawsBefore + 1,
-                '每次提交只画一条完整 stroke（不按批切分/不叠前导段）');
+                '每次提交只画本批增量段（不叠前导段）');
         }
         assert.equal(stage.last_submit.strokes.length, 1, '连续同色 draw 合并为单条 stroke');
-        const stroke = stage.last_submit.stroke;
-        assert.equal(stroke.points.length, 6, '整笔包含全部 6 段');
-        assert.equal(stage.last_submit.items.length, 6, '段表无重复前导节点');
+        assert.equal(stage.last_submit.stroke.points.length, 2, '末批增量含 2 段');
+        assert.equal(stage.last_submit.items.length, 6, '段表累积 6 段、无重复前导节点');
         const expected = [
             [0, 0, 10, 0], [10, 0, 20, 5], [20, 5, 30, 8],
             [30, 8, 40, 6], [40, 6, 50, 2], [50, 2, 60, 0],
         ];
         for (let i = 0; i < expected.length; i++) {
             assert.deepEqual(
-                [stroke.points[i].fromX, stroke.points[i].fromY, stroke.points[i].toX, stroke.points[i].toY],
+                [stage.last_submit.items[i].fromX, stage.last_submit.items[i].fromY,
+                 stage.last_submit.items[i].toX, stage.last_submit.items[i].toY],
                 expected[i], `第 ${i} 段顺序与坐标保持原样`);
         }
-        assert.equal(stroke.noTail, undefined, '与最终提交同走几何 tail 路径');
+        assert.equal(stage.last_submit.stroke.noTail, undefined, '与最终提交同走几何 tail 路径');
     });
 
     // 增长/重放语义需要「历史矩形（512px 摊销余量）装不下新包络盒」的画布，
@@ -508,7 +508,7 @@ describe('预览 stage — submit_segments（增量追加 / 不双绘）', () =>
         assert.deepEqual(pipelines.slice(-2), ['wgpu-annotation-erase', 'wgpu-annotation-composite']);
     });
 
-    test('连续提交串行化：每帧按累积整笔重绘（clear），批边界不叠加不双绘', async () => {
+    test('连续提交串行化：首帧 clear + 后续 load 增量脏区，批边界不叠加不双绘', async () => {
         const stage = makeStage();
         await stage.begin([drawStroke()]);
         const p1 = stage.submit_segments([seg(0, 0, 10, 0)]);
@@ -518,10 +518,10 @@ describe('预览 stage — submit_segments（增量追加 / 不双绘）', () =>
         // 每帧两个 pass：偶数下标 = 离屏累积、奇数下标 = 合成（合成恒 clear 交换链）
         const passes = fake.log.filter((e) => e[0] === 'beginRenderPass');
         const accumulate = passes.filter((_, i) => i % 2 === 0).map((e) => e[1]);
-        // 尾笔原地改写走整表 rebuild：两帧都 clear 后按完整几何重绘
-        assert.deepEqual(accumulate, ['clear', 'clear'], '每帧整笔重绘（无批边界叠加）');
-        assert.equal(logCount(fake.log, 'drawIndexed'), 2, '两次提交各画一条完整笔画（无历史/前导叠加）');
-        assert.equal(stage.last_submit.stroke.points.length, 2, '第二次提交为累积整笔');
+        assert.deepEqual(accumulate, ['clear', 'load'], '首帧 clear 建表面、次帧 load 增量追加');
+        assert.equal(logCount(fake.log, 'drawIndexed'), 2, '两次提交各画本批增量段（无历史/前导叠加）');
+        assert.equal(stage.last_submit.stroke.points.length, 1, '第二次提交只含增量段');
+        assert.equal(stage.last_submit.items.length, 2, '段表累积两批全部段');
     });
 
     test('未激活（begin 前 / end 后）提交一律 false，不触达 GPU', async () => {
@@ -1139,7 +1139,8 @@ describe('预览 stage — prewarm（进入对照时预热，首笔零初始化�
         assert.equal(stage.active, false, '预热不开始笔画会话');
         assert.ok(devices() >= 1, '设备初始化应在预热期完成');
         assert.ok(logCount(fake.log, 'createRenderPipeline') >= 1, '管线应在预热期编译');
-        assert.equal(logCount(fake.log, 'submit'), 0, '预热不得提交任何命令（不渲染不呈现）');
+        // 预热含一次 1x1 隐藏空文档渲染以走通真实管线路径，画布保持 hidden 且随后 reset
+        assert.equal(logCount(fake.log, 'submit'), 1, '预热只做一次隐藏空渲染，不呈现可见像素');
     });
 
     test('首笔复用预热核心：begin/submit 成功且不重付 requestDevice', async () => {

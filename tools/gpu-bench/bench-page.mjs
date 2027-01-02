@@ -722,6 +722,15 @@ const WORKLOADS = {
         segments: Number(params.get('segments') || 20),
         segmentType: params.get('kind') === 'erase' ? 'erase' : 'draw',
     }),
+    'zoom-buffer': async () => (await import('/tests/canvas/wgpu/bench/gpu-workload.mjs')).run_zoom_buffer_probe({
+        canvasW: Number(params.get('w') || 3840),
+        canvasH: Number(params.get('h') || 2160),
+        strokes: Number(params.get('strokes') || 1000),
+        frames: Number(params.get('frames') || 20),
+        scaleFrom: Number(params.get('from') || 4),
+        scaleTo: Number(params.get('to') || 0.5),
+        buffer: params.get('buffer') !== 'off',
+    }),
 };
 
 // ---------------- main ----------------

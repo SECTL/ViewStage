@@ -401,10 +401,12 @@ function _schedule_wgpu_dpr_sync(scale, force = false) {
  */
 function main_wgpu_sync_view() {
     if (!main_wgpu_bypasses_tiles()) return false;
+    const vr = typeof main_fetch_visible_rect === 'function' ? main_fetch_visible_rect() : null;
     const view = {
         canvasX: state.canvasX,
         canvasY: state.canvasY,
         scale: state.scale,
+        visibleRect: vr ? { x: vr.x, y: vr.y, width: vr.width, height: vr.height, padding: 0 } : undefined,
         space: 'canvas',
     };
     if (state.isZooming) {
@@ -412,6 +414,28 @@ function main_wgpu_sync_view() {
         return true;
     }
     return _schedule_wgpu_dpr_sync(view.scale, true);
+}
+
+/**
+ * 缩放/平移进行中即时补齐 WebGPU 可见瓦片。
+ * CSS transform 变小会让原先视口外的瓦片进入视野；若等收尾 300ms 再建，
+ * 新露出区域会先空白一帧再突然出现。这里在写 transform 前同步触发
+ * sync_view({ deferDpr: true })：只补建新进入视口的瓦片、把已有瓦片的
+ * presentRect 按 64px 量化放宽到新可见交集（离屏驻留表面已含整块笔画，
+ * 零重绘），已有瓦片沿用旧 DPR；内部按 need 去重，稳态零开销。
+ */
+function main_wgpu_expand_visible() {
+    if (!main_wgpu_bypasses_tiles()) return false;
+    const backend = main_get_render_backend();
+    if (!backend || typeof backend.sync_view !== 'function') return false;
+    const vr = typeof main_fetch_visible_rect === 'function' ? main_fetch_visible_rect() : null;
+    return backend.sync_view({
+        canvasX: state.canvasX,
+        canvasY: state.canvasY,
+        scale: state.scale,
+        visibleRect: vr ? { x: vr.x, y: vr.y, width: vr.width, height: vr.height, padding: 0 } : undefined,
+        space: 'canvas',
+    }, { deferDpr: true });
 }
 
 // ===== 实时预览接管（Live preview → WGPU 表面，2026-12-14 overlay 迁移） =====
@@ -624,6 +648,8 @@ function main_update_transform_schedule(x, y, scale) {
         transform_raf_id = requestAnimationFrame(() => {
             if (pending_transform) {
                 const pt = pending_transform;
+                // 新进入视口的 GPU 瓦片在 transform 生效前补齐，避免闪空白
+                main_wgpu_expand_visible();
                 dom.canvasWrapper.style.transform = `translate3d(${pt.x}px, ${pt.y}px, 0) scale(${pt.scale})`;
                 last_canvas_transform.x = pt.x;
                 last_canvas_transform.y = pt.y;
@@ -3464,6 +3490,7 @@ function main_update_canvas_transform() {
     last_canvas_transform.y = state.canvasY;
     last_canvas_transform.scale = state.scale;
     
+    main_wgpu_expand_visible();
     dom.canvasWrapper.style.transform = 'translate3d(' + state.canvasX + 'px, ' + state.canvasY + 'px, 0) scale(' + state.scale + ')';
 
     // 仅 scale 变化时更新 tile DPR（平移/惯性期间跳过冗余调用）
@@ -3492,6 +3519,7 @@ function main_update_canvas_transform_smooth(targetX, targetY, targetScale, dura
     last_canvas_transform.y = state.canvasY;
     last_canvas_transform.scale = state.scale;
     
+    main_wgpu_expand_visible();
     dom.canvasWrapper.style.transitionDuration = duration + 'ms';
     dom.canvasWrapper.classList.add('smooth-transform');
     dom.canvasWrapper.style.transform = 'translate3d(' + state.canvasX + 'px, ' + state.canvasY + 'px, 0) scale(' + state.scale + ')';
