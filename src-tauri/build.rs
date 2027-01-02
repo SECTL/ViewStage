@@ -8,7 +8,7 @@ use std::path::PathBuf;
 ///
 /// `prerelease: false` = 正式版，tag 固定 `v{CARGO_PKG_VERSION}`；
 /// `prerelease: true` = 预发布版，`beta` 指明第几个，tag 为
-/// `v{CARGO_PKG_VERSION}-Bata{beta}`。
+/// `v{CARGO_PKG_VERSION}-Beta{beta}`。
 fn emit_build_tag() {
     let manifest_dir =
         PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR 未设置"));
@@ -69,7 +69,7 @@ fn emit_build_tag() {
             "build-info.json 的 `beta` 是第几个预发布，必须 >= 1；\
              想发正式版请把 prerelease 改成 false"
         );
-        format!("v{}-Bata{}", version, beta)
+        format!("v{}-Beta{}", version, beta)
     } else {
         fallback
     };
