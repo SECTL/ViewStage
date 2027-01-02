@@ -91,6 +91,8 @@
         "webgpuAnnotation": "Rendu des annotations WebGPU",
         "webgpuAnnotationHint": "Rendu des annotations via WebGPU ; bascule automatique sur Canvas2D en cas d'échec (effectif après redémarrage)",
         "webgpuAnnotationCanvas2dHint": "Décochez pour revenir au pipeline de rendu Canvas2D (priorité à la compatibilité, effectif après redémarrage)",
+        "trapezoidWebGL": "Rendu WebGL de la correction trapézoïdale",
+        "trapezoidWebGLHint": "Désactivé : composition zéro-copie (recommandée, plus rapide). Activé : rendu WebGL de la correction trapézoïdale (meilleure compatibilité, effet immédiat)",
         "momentum": "Momentum",
         "momentumHint": "La toile continue de glisser après un glissement à un doigt (pas avec un geste à deux doigts)",
         "pinchMomentum": "Inertie du zoom à deux doigts",
@@ -224,7 +226,15 @@
         "updateChannel": "Canal de mise à jour",
         "channelStable": "Stable",
         "channelPrerelease": "Préversion",
-        "retry": "Réessayer"
+        "retry": "Réessayer",
+        "trapezoidCorrection": "Correction trapézoïdale",
+        "trapezoidCalibrate": "Calibration auto",
+        "trapezoidReset": "Réinitialiser la calibration",
+        "trapezoidSupportedDevices": "Appareils pris en charge",
+        "trapezoidDeviceModel": "Modèle",
+        "trapezoidDeviceResolutions": "Résolutions de calibration",
+        "trapezoidCurrentDevice": "Actuel",
+        "trapezoidHint": "Détecte automatiquement les repères imprimés ; sinon glisser manuellement"
     },
     "oobe": {
         "welcome": "Bienvenue sur ViewStage",

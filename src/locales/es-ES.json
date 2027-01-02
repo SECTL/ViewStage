@@ -91,6 +91,8 @@
         "webgpuAnnotation": "Renderizado de anotaciones WebGPU",
         "webgpuAnnotationHint": "Renderiza las anotaciones con WebGPU; alternativa automática a Canvas2D si falla (efectivo tras reiniciar)",
         "webgpuAnnotationCanvas2dHint": "Desmarca la casilla para volver a la canalización de renderizado Canvas2D (máxima compatibilidad, efectivo tras reiniciar)",
+        "trapezoidWebGL": "Renderizado WebGL de corrección trapezoidal",
+        "trapezoidWebGLHint": "Desactivado: composición sin copia (recomendada, más rápida). Activado: renderizado WebGL de la corrección trapezoidal (mejor compatibilidad, efecto inmediato)",
         "momentum": "Momentum",
         "momentumHint": "El lienzo sigue deslizándose tras soltar un arrastre de un dedo (no con gesto de dos dedos)",
         "pinchMomentum": "Inercia del zoom con dos dedos",
@@ -224,7 +226,15 @@
         "updateChannel": "Canal de actualización",
         "channelStable": "Estable",
         "channelPrerelease": "Prelanzamiento",
-        "retry": "Reintentar"
+        "retry": "Reintentar",
+        "trapezoidCorrection": "Corrección trapezoidal",
+        "trapezoidCalibrate": "Calibración automática",
+        "trapezoidReset": "Restablecer calibración",
+        "trapezoidSupportedDevices": "Dispositivos compatibles",
+        "trapezoidDeviceModel": "Modelo",
+        "trapezoidDeviceResolutions": "Resoluciones de calibración",
+        "trapezoidCurrentDevice": "Actual",
+        "trapezoidHint": "Detecta automáticamente las marcas impresas; si falla, arrastre manualmente"
     },
     "oobe": {
         "welcome": "Bienvenido a ViewStage",

@@ -91,6 +91,8 @@
         "webgpuAnnotation": "Отрисовка аннотаций WebGPU",
         "webgpuAnnotationHint": "Отрисовка аннотаций через WebGPU; при сбое — автоматический откат на Canvas2D (применится после перезапуска)",
         "webgpuAnnotationCanvas2dHint": "Снимите флажок, чтобы переключиться на конвейер отрисовки Canvas2D (максимальная совместимость, применяется после перезапуска)",
+        "trapezoidWebGL": "WebGL-рендеринг трапецеидальной коррекции",
+        "trapezoidWebGLHint": "Выкл.: композит без копирования (рекомендуется, быстрее). Вкл.: рендеринг коррекции через WebGL (лучшая совместимость, применяется сразу)",
         "momentum": "Инерция",
         "momentumHint": "Холст продолжает скольжение после одиночного перетаскивания (не при жесте двумя пальцами)",
         "pinchMomentum": "Инерция масштабирования двумя пальцами",
@@ -224,7 +226,15 @@
         "updateChannel": "Канал обновлений",
         "channelStable": "Стабильная",
         "channelPrerelease": "Предварительная",
-        "retry": "Повторить"
+        "retry": "Повторить",
+        "trapezoidCorrection": "Коррекция трапеции",
+        "trapezoidCalibrate": "Автокалибровка",
+        "trapezoidReset": "Сбросить коррекцию",
+        "trapezoidSupportedDevices": "Поддерживаемые устройства",
+        "trapezoidDeviceModel": "Модель",
+        "trapezoidDeviceResolutions": "Разрешения калибровки",
+        "trapezoidCurrentDevice": "Текущее",
+        "trapezoidHint": "Автоматическое распознавание печатных меток; при неудаче перетащите вручную"
     },
     "oobe": {
         "welcome": "Добро пожаловать в ViewStage",

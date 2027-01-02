@@ -96,6 +96,8 @@
         "webgpuAnnotation": "WebGPU 批注渲染",
         "webgpuAnnotationHint": "使用 WebGPU 渲染批注，失败时自动回退 Canvas2D（重启后生效）",
         "webgpuAnnotationCanvas2dHint": "取消勾选则切换回 Canvas2D 渲染管线（兼容性最好，重启后生效）",
+        "trapezoidWebGL": "梯形校正 WebGL 渲染",
+        "trapezoidWebGLHint": "关闭时使用零拷贝合成（推荐，性能更好）；开启时使用 WebGL 渲染梯形校正（兼容性更好，即时生效）",
         "momentum": "惯性移动",
         "momentumHint": "单指拖拽释放后画布继续滑行（双指手势不触发）",
         "pinchMomentum": "双指缩放惯性",
@@ -229,7 +231,15 @@
         "updateChannel": "更新通道",
         "channelStable": "正式版",
         "channelPrerelease": "预发布版",
-        "retry": "重试"
+        "retry": "重试",
+        "trapezoidCorrection": "梯形校正",
+        "trapezoidCalibrate": "自动校正",
+        "trapezoidReset": "重置校正",
+        "trapezoidSupportedDevices": "支持自动校正的设备",
+        "trapezoidDeviceModel": "机型",
+        "trapezoidDeviceResolutions": "自动校正分辨率",
+        "trapezoidCurrentDevice": "当前设备",
+        "trapezoidHint": "自动识别展台丝印角标；失败时可手动拖动四角"
     },
     "oobe": {
         "welcome": "欢迎使用 ViewStage",

@@ -179,6 +179,17 @@
                             </div>
                         </div>
 
+                        <div class="setting-item flex-start" id="trapezoidWebGLItem">
+                            <span class="setting-label" data-i18n="settings.trapezoidWebGL">梯形校正 WebGL 渲染</span>
+                            <div style="display:flex;flex-direction:column;align-items:flex-end;gap:4px;">
+                                <label class="toggle-switch">
+                                    <input type="checkbox" id="trapezoidWebGLToggle">
+                                    <span class="toggle-slider"></span>
+                                </label>
+                                <span class="setting-hint" data-i18n="settings.trapezoidWebGLHint">关闭时使用零拷贝合成（推荐，性能更好）；开启时使用 WebGL 渲染梯形校正（兼容性更好，即时生效）</span>
+                            </div>
+                        </div>
+
                         <div class="setting-item" id="dprRangeItem">
                             <span class="setting-label">DPR <span data-i18n="settings.range">范围</span></span>
                             <div class="range-group">
@@ -503,7 +514,48 @@
                             <span class="setting-hint" data-i18n="settings.cameraLightHint" style="text-align:right;">控制展台补光灯开关</span>
                         </div>
                     </div>
+                    <div class="setting-item setting-entry" id="entryTrapezoid" role="button" tabindex="0">
+                        <span class="setting-label" data-i18n="settings.trapezoidCorrection">梯形校正</span>
+                        <span class="setting-entry-arrow" aria-hidden="true">
+                            <img data-icon="chevron-right" width="14" height="14">
+                        </span>
+                    </div>
 
+                </div>
+
+                <div class="page" id="pageTrapezoid">
+                    <div class="page-header">
+                        <button class="btn-back" id="btnTrapezoidBack" type="button" aria-label="Back">
+                            <img data-icon="arrow-left-short" width="16" height="16">
+                        </button>
+                        <h2 class="page-title" data-i18n="settings.trapezoidCorrection">梯形校正</h2>
+                    </div>
+                    <div class="setting-item" id="trapezoidItem">
+                        <span class="setting-label" data-i18n="settings.trapezoidCorrection">梯形校正</span>
+                        <label class="toggle-switch">
+                            <input type="checkbox" id="trapezoidToggle">
+                            <span class="toggle-slider"></span>
+                        </label>
+                    </div>
+                    <div class="setting-item flex-start">
+                        <div class="setting-action-group">
+                            <button class="setting-action-btn" type="button" id="btnTrapezoidReset" data-i18n="settings.trapezoidReset">重置校正</button>
+                            <button class="setting-action-btn" type="button" id="btnTrapezoidCalibrate" data-i18n="settings.trapezoidCalibrate">自动校正</button>
+                        </div>
+                        <span class="setting-hint" data-i18n="settings.trapezoidHint">自动识别展台丝印角标；失败时可手动拖动四角</span>
+                    </div>
+                    <div class="trapezoid-devices">
+                        <div class="trapezoid-devices-title" data-i18n="settings.trapezoidSupportedDevices">支持自动校正的设备</div>
+                        <table class="trapezoid-device-table">
+                            <thead>
+                                <tr>
+                                    <th data-i18n="settings.trapezoidDeviceModel">机型</th>
+                                    <th data-i18n="settings.trapezoidDeviceResolutions">自动校正分辨率</th>
+                                </tr>
+                            </thead>
+                            <tbody id="trapezoidDeviceRows"></tbody>
+                        </table>
+                    </div>
                 </div>
 
                 <div class="page" id="pageTheme">

@@ -62,3 +62,96 @@
     justify-content: center;
     color: var(--color-muted, #888);
 }
+
+/* 独立操作按钮组（如重置校正 / 自动校正），整组靠右 */
+.setting-action-group {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-left: auto;
+}
+
+/* 独立操作按钮（如自动校正） */
+.setting-action-btn {
+    padding: 7px 18px;
+    border: 1px solid var(--color-hairline, rgba(255, 255, 255, 0.12));
+    border-radius: 6px;
+    background: var(--color-surface-strong, rgba(255, 255, 255, 0.2));
+    color: var(--color-ink, #ffffff);
+    font-size: 12px;
+    font-weight: 500;
+    cursor: pointer;
+    transition: background 0.15s ease;
+}
+
+.setting-action-btn:hover:not(:disabled) {
+    background: var(--color-surface-hover, rgba(255, 255, 255, 0.28));
+}
+
+.setting-action-btn:disabled {
+    opacity: 0.5;
+    cursor: default;
+}
+
+/* ===== 支持自动校正的设备表格（梯形校正页） ===== */
+.trapezoid-devices {
+    margin-top: var(--spacing-sm, 12px);
+}
+
+.trapezoid-devices-title {
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--color-ink, #ffffff);
+    margin-bottom: var(--spacing-xs, 8px);
+}
+
+.trapezoid-device-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 12px;
+    table-layout: fixed;
+}
+
+.trapezoid-device-table th {
+    text-align: left;
+    font-weight: 500;
+    color: var(--color-muted, rgba(255, 255, 255, 0.5));
+    padding: 6px 8px;
+    border-bottom: 1px solid var(--color-hairline, rgba(255, 255, 255, 0.12));
+    white-space: nowrap;
+}
+
+.trapezoid-device-table td {
+    padding: 8px;
+    color: var(--color-body, #ccc);
+    border-bottom: 1px solid var(--color-hairline-soft, rgba(255, 255, 255, 0.08));
+    vertical-align: top;
+    overflow-wrap: break-word;
+}
+
+.trapezoid-device-table tr:last-child td {
+    border-bottom: none;
+}
+
+.trapezoid-device-table .device-model {
+    font-weight: 600;
+    color: var(--color-ink, #ffffff);
+}
+
+/* 当前连接的展台：品牌色底纹 + 「当前设备」徽标 */
+.trapezoid-device-table tr.device-current td {
+    background: rgb(var(--color-brand-accent-rgb) / 0.08);
+}
+
+.trapezoid-device-badge {
+    display: inline-block;
+    margin-left: 6px;
+    padding: 1px 6px;
+    border-radius: 8px;
+    font-size: 10px;
+    font-weight: 500;
+    color: var(--color-on-primary, #ffffff);
+    background: var(--color-brand-accent);
+    vertical-align: middle;
+    white-space: nowrap;
+}

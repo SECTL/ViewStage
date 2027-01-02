@@ -91,6 +91,8 @@
         "webgpuAnnotation": "WebGPU-Annotations-Rendering",
         "webgpuAnnotationHint": "Annotationen mit WebGPU rendern; bei Fehlschlag automatischer Rückfall auf Canvas2D (wirkt nach Neustart)",
         "webgpuAnnotationCanvas2dHint": "Haken entfernen, um zur Canvas2D-Rendering-Pipeline zurückzukehren (beste Kompatibilität, wirkt nach Neustart)",
+        "trapezoidWebGL": "WebGL-Rendering für Trapez-Korrektur",
+        "trapezoidWebGLHint": "Aus: Zero-Copy-Komposition (empfohlen, schneller). Ein: WebGL-Rendering für die Trapez-Korrektur (bessere Kompatibilität, sofort wirksam)",
         "momentum": "Momentum",
         "momentumHint": "Leinwand gleitet nach Ein-Finger-Drag weiter (nicht bei Zwei-Finger-Geste)",
         "pinchMomentum": "Pinch-Zoom-Trägheit",
@@ -224,7 +226,15 @@
         "updateChannel": "Update-Kanal",
         "channelStable": "Stabil",
         "channelPrerelease": "Vorabversion",
-        "retry": "Erneut versuchen"
+        "retry": "Erneut versuchen",
+        "trapezoidCorrection": "Trapezoid-Korrektur",
+        "trapezoidCalibrate": "Auto-Kalibrierung",
+        "trapezoidReset": "Kalibrierung zurücksetzen",
+        "trapezoidSupportedDevices": "Unterstützte Geräte",
+        "trapezoidDeviceModel": "Modell",
+        "trapezoidDeviceResolutions": "Kalibrierungsauflösungen",
+        "trapezoidCurrentDevice": "Aktuell",
+        "trapezoidHint": "Erkennt gedruckte Eckmarken automatisch; sonst manuell ziehen"
     },
     "oobe": {
         "welcome": "Willkommen bei ViewStage",

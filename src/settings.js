@@ -1,3 +1,4 @@
+import { sanitize_trapezoid_profiles, is_trapezoid_active, get_trapezoid_profile, set_trapezoid_profile, remove_trapezoid_profile } from './modules/camera/trapezoid-config.js';
 /**
  * ViewStage 设置窗口脚本
  * 
@@ -10,6 +11,7 @@
 
 import { checkForUpdate, startDownload, installDownload, onProgress, offProgress } from './modules/update/update.js';
 import { probe_supported_resolutions } from './modules/camera/camera-resolution.js';
+import { CAMERA_USB_VID, match_camera_model, list_trapezoid_supported_devices } from './modules/camera/trapezoid-params.js';
 
 // ==================== 批注渲染后端默认值解析 ====================
 
@@ -337,6 +339,11 @@ document.addEventListener('DOMContentLoaded', async () => {
                     window.DRAW_CONFIG.annotationBackend = webgpuAnnotationEnabled ? 'webgpu' : 'canvas2d';
                 }
                 // WebGPU 批注渲染（实验）开关回显 —— 结束
+                // 梯形校正 WebGL 渲染开关回显
+                const trapezoidWebGLToggle = document.getElementById('trapezoidWebGLToggle');
+                if (trapezoidWebGLToggle) {
+                    trapezoidWebGLToggle.checked = settings.trapezoidWebGL === true;
+                }
                 function settings_load_dpr_select(id, key, defaultVal) {
                     const selSelected = document.getElementById(id.replace('Select', 'Selected'));
                     const selOptions = document.getElementById(id.replace('Select', 'Options'));
@@ -766,11 +773,129 @@ document.addEventListener('DOMContentLoaded', async () => {
         return true;
     }
     
+    // === 梯形校正开关与标定入口 ===
+    let settings_sync_trapezoid_ui = null;
+
+    function settings_current_camera_id() {
+        return document.querySelector('#cameraOptions .select-option.selected')?.dataset.value
+            || document.querySelector('#cameraOptions .select-option')?.dataset.value
+            || null;
+    }
+
+    async function settings_init_trapezoid_ui() {
+        const toggle = document.getElementById('trapezoidToggle');
+        const btn = document.getElementById('btnTrapezoidCalibrate');
+        const resetBtn = document.getElementById('btnTrapezoidReset');
+        if (!toggle || !btn || !resetBtn) return;
+        const sync = async () => {
+            try {
+                const res = await window.getSettings?.();
+                const profiles = sanitize_trapezoid_profiles(res?.settings?.trapezoidProfiles);
+                const deviceId = settings_current_camera_id() || res?.settings?.defaultCamera || null;
+                toggle.checked = is_trapezoid_active(profiles, deviceId);
+                // 当前摄像头没有标定记录时禁用「重置校正」
+                resetBtn.disabled = !get_trapezoid_profile(profiles, deviceId);
+            } catch (_) {}
+        };
+        settings_sync_trapezoid_ui = sync;
+        await sync();
+
+        toggle.addEventListener('change', async () => {
+            const res = await window.getSettings?.();
+            const profiles = sanitize_trapezoid_profiles(res?.settings?.trapezoidProfiles) || {};
+            const deviceId = settings_current_camera_id() || res?.settings?.defaultCamera || null;
+            const existing = get_trapezoid_profile(profiles, deviceId);
+            if (toggle.checked && !existing?.corners) {
+                // 尚未标定四角：打开主窗口向导而不是启用空配置
+                toggle.checked = false;
+                btn.click();
+                return;
+            }
+            const next = set_trapezoid_profile(profiles, deviceId, { enabled: toggle.checked });
+            await settings_save_all_local({ trapezoidProfiles: next });
+        });
+
+        btn.addEventListener('click', async () => {
+            try {
+                await window.__TAURI__?.event?.emit('trapezoid-auto-calibrate-request');
+                await window.__TAURI__?.window?.getCurrentWindow?.()?.minimize?.();
+            } catch (e) {
+                console.error('打开梯形校正失败:', e);
+            }
+        });
+
+        resetBtn.addEventListener('click', async () => {
+            try {
+                const res = await window.getSettings?.();
+                const profiles = sanitize_trapezoid_profiles(res?.settings?.trapezoidProfiles) || {};
+                const deviceId = settings_current_camera_id() || res?.settings?.defaultCamera || null;
+                if (!get_trapezoid_profile(profiles, deviceId)) return;
+                // 清除当前摄像头的标定记录；settings-changed 会同步主窗口与本页开关
+                await settings_save_all_local({ trapezoidProfiles: remove_trapezoid_profile(profiles, deviceId) });
+            } catch (e) {
+                console.error('重置校正失败:', e);
+            }
+        });
+
+        try {
+            await window.__TAURI__?.event?.listen('settings-changed', (e) => {
+                if (e.payload?.trapezoidProfiles !== undefined) void sync();
+            });
+        } catch (_) {}
+    }
+
+    /**
+     * 支持自动校正的设备表格（梯形校正页）：数据由 trapezoid-params 真相源渲染；
+     * 当前连接的展台用 HID PID 识别机型（与主窗口 main_ensure_camera_model 同源），命中行高亮。
+     */
+    async function settings_refresh_trapezoid_devices() {
+        const tbody = document.getElementById('trapezoidDeviceRows');
+        if (!tbody) return;
+        const translate = (key, fallback) => {
+            const value = window.i18n?.format_translate?.(key);
+            return value && value !== key ? value : fallback;
+        };
+        let currentModel = null;
+        try {
+            const hidPid = await window.__TAURI__?.core?.invoke('camera_light_pid');
+            if (hidPid) currentModel = match_camera_model({ vid: CAMERA_USB_VID, pid: hidPid });
+        } catch (_) {}
+        tbody.textContent = '';
+        for (const device of list_trapezoid_supported_devices()) {
+            const isCurrent = device.name === currentModel;
+            const tr = document.createElement('tr');
+            if (isCurrent) tr.classList.add('device-current');
+
+            const tdModel = document.createElement('td');
+            const modelName = document.createElement('span');
+            modelName.className = 'device-model';
+            modelName.textContent = device.name;
+            tdModel.appendChild(modelName);
+            if (isCurrent) {
+                const badge = document.createElement('span');
+                badge.className = 'trapezoid-device-badge';
+                badge.textContent = translate('settings.trapezoidCurrentDevice', '当前设备');
+                tdModel.appendChild(badge);
+            }
+
+            const tdRes = document.createElement('td');
+            for (const res of device.resolutions) {
+                const line = document.createElement('div');
+                line.textContent = res;
+                tdRes.appendChild(line);
+            }
+
+            tr.append(tdModel, tdRes);
+            tbody.appendChild(tr);
+        }
+    }
+
     settings_load_version();
     settings_load_all().then(settings => {
         if (settings.developerMode) {
             developer_options_activate();
         }
+        void settings_init_trapezoid_ui();
     });
     
     // 统一接管所有自定义下拉框的展开/关闭（stopPropagation 防止事件冲突）
@@ -929,6 +1054,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                     const currentWidth = currentResolutionOption ? parseInt(currentResolutionOption.dataset.width) : null;
                     const currentHeight = currentResolutionOption ? parseInt(currentResolutionOption.dataset.height) : null;
                     const success = await settings_update_camera_resolution_options(value, currentWidth, currentHeight);
+                    void settings_sync_trapezoid_ui?.();
                     if (success) {
                         const newResolutionOption = document.querySelector('#cameraResolutionOptions .select-option.selected');
                         if (newResolutionOption) {
@@ -1096,6 +1222,13 @@ document.addEventListener('DOMContentLoaded', async () => {
         });
     }
     // WebGPU 批注渲染（实验）开关保存 —— 结束
+    // 梯形校正 WebGL 渲染开关保存（即时生效，无需重启）
+    const trapezoidWebGLToggle = document.getElementById('trapezoidWebGLToggle');
+    if (trapezoidWebGLToggle) {
+        trapezoidWebGLToggle.addEventListener('change', async () => {
+            await settings_save_all_local({ trapezoidWebGL: trapezoidWebGLToggle.checked });
+        });
+    }
     
     // 自定义颜色选择器
     const colorPickerPopup = document.getElementById('colorPickerPopup');
@@ -2122,6 +2255,33 @@ document.addEventListener('DOMContentLoaded', async () => {
             document.querySelectorAll('.sidebar-btn').forEach(b => b.classList.remove('active'));
             document.getElementById('btnUpdatePage')?.classList.add('active');
             settings_show_page('pageUpdate');
+        });
+    }
+
+    // 梯形校正独立页面：摄像头设置页留入口，侧边栏仍高亮「摄像头设置」
+    const entryTrapezoid = document.getElementById('entryTrapezoid');
+    if (entryTrapezoid) {
+        const openTrapezoidPage = () => {
+            document.querySelectorAll('.sidebar-btn').forEach(b => b.classList.remove('active'));
+            document.getElementById('btnSource')?.classList.add('active');
+            settings_show_page('pageTrapezoid');
+            void settings_refresh_trapezoid_devices();
+        };
+        entryTrapezoid.addEventListener('click', openTrapezoidPage);
+        entryTrapezoid.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                openTrapezoidPage();
+            }
+        });
+    }
+
+    const btnTrapezoidBack = document.getElementById('btnTrapezoidBack');
+    if (btnTrapezoidBack) {
+        btnTrapezoidBack.addEventListener('click', () => {
+            document.querySelectorAll('.sidebar-btn').forEach(b => b.classList.remove('active'));
+            document.getElementById('btnSource')?.classList.add('active');
+            settings_show_page('pageSource');
         });
     }
 

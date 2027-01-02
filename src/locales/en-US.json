@@ -96,6 +96,8 @@
         "webgpuAnnotation": "WebGPU Annotation Rendering",
         "webgpuAnnotationHint": "Render annotations with WebGPU; automatically falls back to Canvas2D on failure (takes effect after restart)",
         "webgpuAnnotationCanvas2dHint": "Uncheck to switch to the Canvas2D rendering pipeline (best compatibility, takes effect after restart)",
+        "trapezoidWebGL": "Trapezoid WebGL Rendering",
+        "trapezoidWebGLHint": "Off uses zero-copy compositing (recommended, faster); on uses WebGL rendering for trapezoid correction (better compatibility, applies immediately)",
         "momentum": "Momentum",
         "momentumHint": "Canvas keeps gliding after a single-finger drag release (not for two-finger gestures)",
         "pinchMomentum": "Pinch zoom inertia",
@@ -229,7 +231,15 @@
         "updateChannel": "Update Channel",
         "channelStable": "Stable",
         "channelPrerelease": "Pre-release",
-        "retry": "Retry"
+        "retry": "Retry",
+        "trapezoidCorrection": "Trapezoid Correction",
+        "trapezoidCalibrate": "Auto Calibrate",
+        "trapezoidReset": "Reset Calibration",
+        "trapezoidSupportedDevices": "Devices with Auto-Calibration Support",
+        "trapezoidDeviceModel": "Model",
+        "trapezoidDeviceResolutions": "Auto-Calibration Resolutions",
+        "trapezoidCurrentDevice": "Current",
+        "trapezoidHint": "Detect printed corner marks automatically; manual drag as fallback"
     },
     "oobe": {
         "welcome": "Welcome to ViewStage",

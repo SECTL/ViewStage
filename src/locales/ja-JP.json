@@ -91,6 +91,8 @@
         "webgpuAnnotation": "WebGPU 注釈レンダリング",
         "webgpuAnnotationHint": "WebGPU で注釈をレンダリングします。失敗時は自動的に Canvas2D へフォールバックします（再起動後に有効）",
         "webgpuAnnotationCanvas2dHint": "チェックを外すと Canvas2D レンダリングパイプラインに戻ります（互換性最優先、再起動後に有効）",
+        "trapezoidWebGL": "台形補正 WebGL レンダリング",
+        "trapezoidWebGLHint": "オフはゼロコピー合成（推奨・高速）、オンは WebGL による台形補正レンダリング（互換性重視・即時反映）",
         "momentum": "慣性移動",
         "momentumHint": "単指ドラッグ解放後にキャンバスが滑走（双指ジェスチャーでは無効）",
         "pinchMomentum": "ピンチズームの慣性",
@@ -224,7 +226,15 @@
         "updateChannel": "更新チャネル",
         "channelStable": "安定版",
         "channelPrerelease": "プレリリース",
-        "retry": "再試行"
+        "retry": "再試行",
+        "trapezoidCorrection": "台形補正",
+        "trapezoidCalibrate": "自動補正",
+        "trapezoidReset": "補正をリセット",
+        "trapezoidSupportedDevices": "自動補正対応機種",
+        "trapezoidDeviceModel": "機種",
+        "trapezoidDeviceResolutions": "自動補正解像度",
+        "trapezoidCurrentDevice": "現在の機器",
+        "trapezoidHint": "書画カメラの印刷コーナーを自動検出。失敗時は手動でドラッグ"
     },
     "oobe": {
         "welcome": "ViewStage へようこそ",

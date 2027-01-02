@@ -91,6 +91,8 @@
         "webgpuAnnotation": "WebGPU 주석 렌더링",
         "webgpuAnnotationHint": "WebGPU로 주석을 렌더링하며, 실패 시 자동으로 Canvas2D로 대체됩니다(재시작 후 적용)",
         "webgpuAnnotationCanvas2dHint": "선택을 해제하면 Canvas2D 렌더링 파이프라인으로 돌아갑니다(호환성 우선, 재시작 후 적용)",
+        "trapezoidWebGL": "사다리꼴 보정 WebGL 렌더링",
+        "trapezoidWebGLHint": "끄면 제로카피 합성을 사용합니다(권장, 성능 우수). 켜면 WebGL로 사다리꼴 보정을 렌더링합니다(호환성 우수, 즉시 적용)",
         "momentum": "관성 이동",
         "momentumHint": "한 손가락 드래그 해제 후 캔버스가 계속 슬라이딩 (두 손가락 제스처는 제외)",
         "pinchMomentum": "핀치 줌 관성",
@@ -224,7 +226,15 @@
         "updateChannel": "업데이트 채널",
         "channelStable": "정식 버전",
         "channelPrerelease": "사전 릴리스",
-        "retry": "다시 시도"
+        "retry": "다시 시도",
+        "trapezoidCorrection": "사다리꼴 보정",
+        "trapezoidCalibrate": "자동 보정",
+        "trapezoidReset": "보정 초기화",
+        "trapezoidSupportedDevices": "자동 보정 지원 기기",
+        "trapezoidDeviceModel": "기종",
+        "trapezoidDeviceResolutions": "자동 보정 해상도",
+        "trapezoidCurrentDevice": "현재 기기",
+        "trapezoidHint": "문서카메라의 인쇄 모서리를 자동 인식. 실패 시 수동 드래그"
     },
     "oobe": {
         "welcome": "ViewStage에 오신 것을 환영합니다",
