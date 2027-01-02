@@ -104,6 +104,7 @@ export function create_compare_pane(options = {}) {
         penManager = null,
         exportImage = null,
         readbackPng = null,
+        defaultViewScale = 1,
         createWebgpuBackend = null,
         logger = console,
     } = options;
@@ -119,7 +120,7 @@ export function create_compare_pane(options = {}) {
      * 分隔線拖動改窗格邊界（pane rect），wrapper 本地 transform 以
      * (view.canvasX/Y - paneOffset) 補償：窗格變窄時內容在 root 座標系中固定
      * 不動（只多裁切）；窗格變寬至畫布邊緣抵達分隔線時，sync_layout 會平移
-     * 畫布（或提升 scale）以維持 cover，內容隨分隔線一起移動，不留無法批注的空白。
+     * 畫布讓內容隨分隔線一起移動（縮放不隨佈局變化，與主路徑 resize 行為一致）。
      */
     const rootElement = root || (element && element.parentNode) || null;
 
@@ -148,13 +149,14 @@ export function create_compare_pane(options = {}) {
     let active = false;
     let destroyed = false;
     let savedCount = 0;          // 上次保存時的筆跡數（未保存判定基準）
+    let seededFromRecord = false; // 本窗格會話是否從源記錄播種過既有筆跡（退出回存替換語義標記）
     let loadFailed = false;      // 最近一次圖片加載失敗（同 src 重試不被冪等跳過）
     let imageMeta = null;        // 圖片來源元數據（{ imageIndex, sourceId } 等；退出回存用）
     let strokePointerId = null;
     let currentStroke = null;
     let previewing = false;      // 本筆是否正由預覽 stage 承載
-    let fitScale = 1;            // 最近一次「適應窗格」的基準縮放（pinch 下限參考）
     let wheelTarget = null;      // 滾輪監聽目標（pane 根元素；缺省退化 wrapper）
+    let uiEventBlocker = null;    // 窗格內按鈕 pointer/touch 捕獲攔截器（防 tap 點筆跡）
     let dragActive = false;      // 本次拖拽是否由本窗格接管
     let dragHasStart = false;    // 是否已記錄拖拽起點（顯式旗標，避免 0 值哨兵誤判）
     let dragStartX = 0;
@@ -243,33 +245,28 @@ export function create_compare_pane(options = {}) {
     }
 
     /**
-     * 視圖重置為「邏輯畫布 cover 覆蓋本窗格」。
-     * 座標空間不變（圖片/筆跡/GPU canvas 仍在邏輯畫布座標系），僅 wrapper 的
-     * CSS transform 承擔縮放與居中平移；與主路徑視圖約定一致。
-     * cover（max 而非 min）確保畫布始終鋪滿窗格，窗格內任意點都落在
-     * [0, canvasW] × [0, canvasH] 內，因此整個窗格可見區域均可批注，
-     * 不再有不可落筆的 contain letterbox。
+     * 視圖重置為「邏輯畫布 defaultViewScale 倍居中於本窗格」（座標空間不變，
+     * 僅 wrapper 的 CSS transform 承擔縮放與居中平移）。
+     * defaultViewScale 由主線程按「主畫布默認縮放的倍數」注入（當前 0.5）；
+     * 窗格大於畫布顯示尺寸時允許留白（與主界面畫布居中於屏幕同構），窗格
+     * 小於畫布顯示尺寸時居中即裁切、由夾緊保證畫布覆蓋窗格。
      */
     function _fit_view_to_pane() {
         const cw = Math.max(1, Number(view.canvasW) || 1);
         const ch = Math.max(1, Number(view.canvasH) || 1);
         const { vw, vh } = _pane_viewport();
+        view.scale = Math.max(0.001, Number(defaultViewScale) || 1);
         if (!(vw > 0) || !(vh > 0)) {
-            fitScale = 1;
-            view.scale = 1;
             const fallbackOffset = _pane_offset();
             view.canvasX = fallbackOffset.x;
             view.canvasY = fallbackOffset.y;
             _apply_transform();
             return;
         }
-        const s = Math.max(vw / cw, vh / ch);
-        fitScale = (Number.isFinite(s) && s > 0) ? s : 1;
         const offset = _pane_offset();
-        view.scale = fitScale;
-        // root 座標系：窗格偏移 + 窗格內 cover 居中（超出部分由窗格 overflow 裁剪）
-        view.canvasX = offset.x + (vw - cw * fitScale) / 2;
-        view.canvasY = offset.y + (vh - ch * fitScale) / 2;
+        // root 座標系：窗格內按 view.scale 居中（畫布顯示尺寸大於窗格時居中即裁切）
+        view.canvasX = offset.x + (vw - cw * view.scale) / 2;
+        view.canvasY = offset.y + (vh - ch * view.scale) / 2;
         _apply_transform();
     }
 
@@ -356,11 +353,9 @@ export function create_compare_pane(options = {}) {
 
     /**
      * 佈局變化（如分隔線拖動改變窗格邊界）後同步本窗格：
-     *   1) 重算窗格視口與 cover 下限，維持「畫布完全覆蓋窗格」不變式——
-     *      窗格變窄時只裁切不改 view；窗格變寬時若畫布邊緣已抵達分隔線，
-     *      把畫布平移（夾緊 canvasX/Y）隨分隔線一起移動；若窗格已超過畫布
-     *      當前顯示尺寸，提升 scale 到新的 cover 並居中（否則必然露出無法
-     *      批注的空白）。
+     *   1) 縮放不隨佈局變化（與主路徑一致：resize 不改 scale）；僅夾緊平移——
+     *      畫布顯示尺寸 ≥ 窗格時貼邊跟隨分隔線移動；窗格大於畫布顯示尺寸時
+     *      重新居中（夾緊範圍倒置退化為居中，與主路徑 resize 行為同構）。
      *   2) 只刷新 wrapper 補償變換；不重新 fit 未越界的縮放/平移。
      * @param {{deferRender?: boolean}} [options] deferRender=true 時僅標記待更新，
      *   表面尺寸/DPR 與筆跡重繪由拖動收尾的 finish_resize() 一次性完成。
@@ -370,22 +365,11 @@ export function create_compare_pane(options = {}) {
         const beforeScale = view.scale;
         const beforeX = view.canvasX;
         const beforeY = view.canvasY;
-        const cw = Math.max(1, Number(view.canvasW) || 1);
-        const ch = Math.max(1, Number(view.canvasH) || 1);
         const { vw, vh } = _pane_viewport();
         if (vw > 0 && vh > 0) {
-            const cover = Math.max(vw / cw, vh / ch);
-            if (Number.isFinite(cover) && cover > 0) {
-                fitScale = cover;
-                if (!(Number(view.scale) >= fitScale)) {
-                    view.scale = fitScale;
-                    const off = _pane_offset();
-                    view.canvasX = off.x + (vw - cw * fitScale) / 2;
-                    view.canvasY = off.y + (vh - ch * fitScale) / 2;
-                } else {
-                    _clamp_view_to_pane();
-                }
-            }
+            // 縮放不隨佈局變化（與主路徑一致）：僅夾緊平移——畫布 ≥ 窗格時貼邊
+            // 隨分隔線移動；窗格大於畫布顯示尺寸時夾緊範圍倒置退化為重新居中
+            _clamp_view_to_pane();
         }
         _apply_transform();
         const changed = view.scale !== beforeScale
@@ -405,17 +389,14 @@ export function create_compare_pane(options = {}) {
     }
 
     /**
-     * 縮放上下限。
-     * 下限 = max(config.minScale, fitScale)：fitScale 現在是 cover 基準，
-     * 低於它會縮出窗格邊界暴露無法批注的空白，因此作為硬下限（即使
-     * config.minScale 更小也不得再縮小）。上限對齊主路徑 maxScaleImage，
-     * 保留 cfg.maxScale 回退；若下限高於配置上限則以覆蓋為先抬升上限。
+     * 縮放上下限（與主路徑同款）。
+     * 下限 = config.minScale：視圖基準為 1x 居中，窗格允許留白（與主界面
+     * 畫布居中於屏幕同構），不再以 cover 為硬下限。上限對齊主路徑
+     * maxScaleImage，保留 cfg.maxScale 回退。
      */
     function _zoom_bounds() {
         const cfg = getConfig() || {};
-        const cfgMin = Number(cfg.minScale) || 0.5;
-        const coverMin = (Number.isFinite(fitScale) && fitScale > 0) ? fitScale : 1;
-        const min = Math.max(cfgMin, coverMin);
+        const min = Math.max(0.001, Number(cfg.minScale) || 0.5);
         const cfgMax = Number(cfg.maxScaleImage) || Number(cfg.maxScale) || 4;
         const max = Math.max(min, cfgMax);
         return { min, max };
@@ -426,8 +407,8 @@ export function create_compare_pane(options = {}) {
      * sw = cw*scale、sh = ch*scale，在 root 座標系中
      *   canvasX ∈ [off.x + vw - sw, off.x]，canvasY ∈ [off.y + vh - sh, off.y]。
      * 若因尚未重新 fit 導致 sw < vw（範圍倒置），退化為居中而不產生 NaN/反向夾緊。
-     * 注意：僅在縮放/平移後調用；分隔線拖動 sync_layout() 會重新評估覆蓋並
-     * 在畫布邊緣抵達分隔線時推動畫布（見 sync_layout）。
+     * 注意：僅在縮放/平移後調用；分隔線拖動 sync_layout() / resize 的
+     * handle_resize() 也經由本函數夾緊（範圍倒置時退化為居中）。
      */
     function _clamp_view_to_pane() {
         const cw = Math.max(1, Number(view.canvasW) || 1);
@@ -461,8 +442,8 @@ export function create_compare_pane(options = {}) {
     /**
      * 窗口/窗格尺寸變化（或配置畫布尺寸變化）後重新對齊本窗格：
      * 讀取最新 config 畫布尺寸 → 同步 wrapper 盒尺寸 → 重排圖片 →
-     * 以新窗格視口計算 cover 下限，若當前 scale 不足則提升到 cover 並居中，
-     * 否則夾緊平移，最後刷新 transform。連續 resize 時可延後表面尺寸更新與筆跡
+     * 縮放不變，僅夾緊平移（畫布 ≥ 窗格時貼邊、窗格大於畫布時居中），
+     * 最後刷新 transform。連續 resize 時可延後表面尺寸更新與筆跡
      * 重繪，待管理器防抖收尾時調用 finish_resize() 一次性完成。
      * 不觸碰對側窗格與單圖主路徑 state。
      * @param {{deferRender?: boolean}} [options]
@@ -476,22 +457,11 @@ export function create_compare_pane(options = {}) {
         if (nextW > 0 && nextW !== view.canvasW) { view.canvasW = nextW; canvasChanged = true; }
         if (nextH > 0 && nextH !== view.canvasH) { view.canvasH = nextH; canvasChanged = true; }
         if (canvasChanged) _sync_wrapper_size();
-        const cw = Math.max(1, Number(view.canvasW) || 1);
-        const ch = Math.max(1, Number(view.canvasH) || 1);
         const { vw, vh } = _pane_viewport();
         if (vw > 0 && vh > 0) {
-            const cover = Math.max(vw / cw, vh / ch);
-            if (Number.isFinite(cover) && cover > 0) {
-                fitScale = cover;
-                if (!(Number(view.scale) >= fitScale)) {
-                    view.scale = fitScale;
-                    const off = _pane_offset();
-                    view.canvasX = off.x + (vw - cw * fitScale) / 2;
-                    view.canvasY = off.y + (vh - ch * fitScale) / 2;
-                } else {
-                    _clamp_view_to_pane();
-                }
-            }
+            // 縮放不隨佈局變化（與主路徑一致）：僅夾緊平移——畫布 ≥ 窗格時貼邊
+            // 隨分隔線移動；窗格大於畫布顯示尺寸時夾緊範圍倒置退化為重新居中
+            _clamp_view_to_pane();
         }
         _layout_image();
         _apply_transform();
@@ -602,6 +572,37 @@ export function create_compare_pane(options = {}) {
     // ---------- 筆跡入口（活動窗格路由） ----------
 
     /**
+     * 播種既有筆跡（進對照時由調度層調用）：把該圖片在單圖模式的筆跡
+     * （主線程已深拷貝的 strokeHistory）導入本窗格歷史，窗格內顯示分屏前筆跡。
+     * 播種後 seededFromRecord=true——退出回存時快照筆跡=播種+新增的全量列表，
+     * 主線程按「替換」語義合併（而非追加），避免舊筆跡重複。
+     * @param {Array<Object>} strokes 既有筆跡列表（與主路徑 strokeHistory 同形）
+     */
+    /** 視圖重置為 defaultViewScale 倍居中（攝像頭窗格進入模式時由主線程調用：
+     *  空窗格的 wrapper 變換可能停留在陳舊值，與畫布座標擺位的鏡像視頻對不上） */
+    function fit_view() {
+        if (destroyed) return;
+        _fit_view_to_pane();
+        schedule_render();
+    }
+
+    function import_strokes(strokes) {
+        if (destroyed || !Array.isArray(strokes)) return 0;
+        let count = 0;
+        for (const stroke of strokes) {
+            if (!stroke) continue;
+            history.push(stroke);
+            count += 1;
+        }
+        if (count > 0) {
+            seededFromRecord = true;
+            schedule_render();
+            _notify_history_change();
+        }
+        return count;
+    }
+
+    /**
      * 追加一筆到本窗格歷史（由調度層 route_stroke 調用；對側窗口不可達）。
      * @param {Object} stroke 與主路徑 strokeHistory 同形
      */
@@ -637,6 +638,9 @@ export function create_compare_pane(options = {}) {
     function clear_strokes() {
         if (destroyed) return;
         history.clear();
+        // 清空即不再有播種內容：重置替換語義標記（殘留 true 會讓之後的回存
+        // 以「替換」處理非全量列表，吞掉源記錄既有批注）
+        seededFromRecord = false;
         schedule_render();
         _notify_history_change();
     }
@@ -742,11 +746,12 @@ export function create_compare_pane(options = {}) {
         // ---------- 同步清空舊狀態（重新打開語義） ----------
         history.clear();
         savedCount = 0;
+        seededFromRecord = false;
         loadFailed = false;
         imageMeta = meta ? Object.assign({}, meta) : null;
         _notify_history_change();   // 换图清空笔迹：撤销按钮状态需同步
         _sync_wrapper_size();
-        // 視圖重置為「整畫布 cover 覆蓋本窗格」（canvasW/canvasH/dpr 來自配置，不動）
+        // 視圖重置為主路徑同款 1x 居中（canvasW/canvasH/dpr 來自配置，不動）
         _fit_view_to_pane();
         // 回退表面清空：復用既有收口點——canvas2d 路徑 rasterize_own_surface([]) 同步清
         // 本窗格 2D 畫布；wgpu 路徑經 schedule_render → render_all(空) → teardown。
@@ -1099,6 +1104,23 @@ export function create_compare_pane(options = {}) {
             wheelTarget = target;
             wheelTarget.addEventListener('wheel', _on_wheel, { passive: false });
         }
+        // 窗格內按鈕不產生筆跡：按鈕（打開攝像頭/提示）上的 pointer/touch 事件會
+        // 冒泡到窗格根元素，被 InputSource 當作一次 tap 提交一個點筆跡——點
+        // 「打開攝像頭」的瞬間窗格 stroke_count 變 1，播種檢查 stroke_count===0
+        // 恆假，cam 批注被擋（真機日志實錘：窗格筆跡 1、imageSrc 無、鏡像 3 筆）。
+        // 捕獲階段攔截按下/抬起（capture 先於 InputSource 的冒泡監聽），
+        // stopPropagation 不影響按鈕自身 click 事件與處理器。
+        if (target && typeof target.addEventListener === 'function') {
+            uiEventBlocker = (ev) => {
+                const t = ev.target;
+                if (t && typeof t.closest === 'function' && t.closest('button')) {
+                    ev.stopPropagation();
+                }
+            };
+            for (const type of ['pointerdown', 'pointerup', 'touchstart', 'touchend']) {
+                target.addEventListener(type, uiEventBlocker, true);
+            }
+        }
         // 拖拽平移（移動模式）：事件座標為 client 座標，view.canvasX/Y 為 root 座標
         if (typeof createDragSource === 'function') {
             dragSource = createDragSource(input);
@@ -1264,6 +1286,12 @@ export function create_compare_pane(options = {}) {
             try { wheelTarget.removeEventListener('wheel', _on_wheel, { passive: false }); }
             catch { wheelTarget.removeEventListener('wheel', _on_wheel); }
         }
+        if (uiEventBlocker && wheelTarget && typeof wheelTarget.removeEventListener === 'function') {
+            for (const type of ['pointerdown', 'pointerup', 'touchstart', 'touchend']) {
+                try { wheelTarget.removeEventListener(type, uiEventBlocker, true); } catch { /* 幂等清理 */ }
+            }
+        }
+        uiEventBlocker = null;
         wheelTarget = null;
         input = null;
         dragSource = null;
@@ -1294,6 +1322,7 @@ export function create_compare_pane(options = {}) {
             strokes: history.strokes.slice(),
             imageMeta: imageMeta ? Object.assign({}, imageMeta) : null,
             view: Object.assign({}, view),
+            seededFromRecord,
         };
     }
 
@@ -1362,8 +1391,10 @@ export function create_compare_pane(options = {}) {
         rasterize_own_surface,
         render_strokes,
         schedule_render,
+        fit_view,
         export_image,
         add_stroke,
+        import_strokes,
         undo,
         redo,
         clear_strokes,

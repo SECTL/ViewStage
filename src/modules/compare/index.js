@@ -63,6 +63,8 @@ export {
  * @param {() => void} [options.onHistoryChange] 筆跡/活動窗格變化通知（主線程據此
  *        同步撤銷按鈕狀態：單圖歷史棧在對照模式不可用，按鈕需跟隨活動窗格 can_undo）
  * @param {(snapshot:Object, allSnapshots:{left:?Object, right:?Object}) => void|Promise<void>} [options.onExit] 退出回存+單圖恢復（活動窗格快照 + 兩窗格快照）
+ * @param {number|() => number} [options.defaultViewScale] 窗格默認視圖縮放（主畫布默認縮放的倍數；函數型每次建窗格時求值）
+ * @param {(meta:{imageIndex?:number, sourceId:?string}) => Array<Object>|null} [options.loadStrokesFor] 按來源元數據播種既有筆跡（返回深拷貝列表；null=無）
  * @param {(paneId:'left'|'right') => void} [options.onActiveChange]
  * @param {Object} [options.logger]
  * @returns {Object} 管理器句柄
@@ -89,6 +91,8 @@ export function create_compare_manager(options = {}) {
         penManager = null,
         readbackPng = null,
         exportImage = null,
+        defaultViewScale = null,
+        loadStrokesFor = null,
         createWebgpuBackend = null,
         onHistoryChange = null,
         onExit = null,
@@ -144,6 +148,9 @@ export function create_compare_manager(options = {}) {
             penManager,
             readbackPng,
             exportImage,
+            defaultViewScale: (typeof defaultViewScale === 'function')
+                ? defaultViewScale()
+                : (Number(defaultViewScale) || 1),
             createWebgpuBackend,
             onActivateRequest: () => set_active(id),
             onHistoryChange,
@@ -158,7 +165,24 @@ export function create_compare_manager(options = {}) {
             left: panes.left || create_pane(COMPARE_PANE_LEFT),
             right: panes.right || create_pane(COMPARE_PANE_RIGHT),
         };
+
         return panes;
+    }
+
+    /**
+     * 播種窗格既有筆跡：meta.sourceId 匹配源記錄時，把該圖片在單圖模式的
+     * strokeHistory（loadStrokesFor 已深拷貝）導入窗格，分屏內顯示分屏前筆跡。
+     */
+    function seed_pane_strokes(id, meta) {
+        if (typeof loadStrokesFor !== 'function' || !panes[id]) return;
+        const sid = meta && meta.sourceId;
+        if (!sid) return;
+        try {
+            const strokes = loadStrokesFor(meta);
+            if (Array.isArray(strokes) && strokes.length) panes[id].import_strokes(strokes);
+        } catch (err) {
+            (logger || console).warn(`[compare] 窗格 ${id} 播種既有筆跡失敗:`, err);
+        }
     }
 
     function get_active_pane() {
@@ -267,7 +291,7 @@ export function create_compare_manager(options = {}) {
         return splitter;
     }
 
-    // ---------- 窗口尺寸變化（維持 cover 覆蓋，避免暴露不可批注空白） ----------
+    // ---------- 窗口尺寸變化（縮放不變、夾緊平移對齊窗格，與主路徑一致） ----------
 
     function handle_window_resize(deferRender = false) {
         if (destroyed || !active) return;
@@ -372,7 +396,12 @@ export function create_compare_manager(options = {}) {
             attach_resize();
         }
         const leftSrc = params.leftSrc || (getState() || {}).baseImageURL || null;
-        if (leftSrc && panes.left) panes.left.load_image(leftSrc, params.leftMeta || null);
+        if (leftSrc && panes.left) {
+            panes.left.load_image(leftSrc, params.leftMeta || null);
+            seed_pane_strokes(COMPARE_PANE_LEFT, params.leftMeta);
+        }
+        // 攝像頭批注不在此播種：批注屬於攝像頭畫面，窗格點「打開攝像頭」時
+        // 由 open_camera_pane 從即時鏡像播種（未開攝像頭不顯示批注）。
         const wantActive = params.activePaneId === COMPARE_PANE_RIGHT ? COMPARE_PANE_RIGHT : COMPARE_PANE_LEFT;
         set_active(wantActive);
         // 兩窗格輸入/手勢就緒（各自實例）；GPU 預熱只分配給活動窗格，
@@ -496,6 +525,7 @@ export function create_compare_manager(options = {}) {
         if (destroyed || !active || !panes[id]) return false;
         if (src) {
             panes[id].load_image(src, meta || null);
+            seed_pane_strokes(id, meta);
             set_active(id);
             return true;
         }
@@ -511,6 +541,7 @@ export function create_compare_manager(options = {}) {
         // （此時返回 true 語義不准：窗格已不存在，加載並未發生）
         if (destroyed || !active || !panes[id]) return false;
         panes[id].load_image(pickedSrc, pickedMeta);
+        seed_pane_strokes(id, pickedMeta);
         set_active(id);
         return true;
     }

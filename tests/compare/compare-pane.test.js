@@ -325,9 +325,9 @@ describe('窗格输入手势（每窗格独立实例）', () => {
         assert.equal(pane.stroke_count, 0);
     });
 
-    test('cover fit 后整个窗格均可落笔（四角/边缘不拒绝）；wrapper 映射到画布外才被安全网忽略；move 模式拖拽仍可用', () => {
+    test('1x 居中后整个窗格均可落笔（四角/边缘不拒绝）；wrapper 映射到画布外才被安全网忽略；move 模式拖拽仍可用', () => {
         const drag = createDragRecorder();
-        // 默认窗格 800×600、画布 1000×600：cover scale = max(0.8, 1) = 1
+        // 默认窗格 800×600、画布 1000×600：scale = 1（主路径同款 1x 居中）
         // canvasX = (800 - 1000)/2 = -100，canvasY = 0 → 窗格内任意点映射到画布 [100,900]×[0,600]
         const fixture = createCompareFixture();
         const pane = makePane(fixture, { createDragSource: drag.factory });
@@ -890,7 +890,7 @@ describe('窗格图片层与销毁', () => {
         assert.equal(bad.stroke_count, 1);
     });
 
-    test('load_image 重新打开新图：清空旧笔迹 / 视图重置为 fit 窗格 / 未保存基准重置', () => {
+    test('load_image 重新打开新图：清空旧笔迹 / 视图重置为 1x 居中 / 未保存基准重置', () => {
         const fixture = createCompareFixture();
         const pane = makePane(fixture);
         pane.load_image('blob:old');
@@ -903,14 +903,14 @@ describe('窗格图片层与销毁', () => {
         assert.equal(pane.stroke_count, 0, '旧笔迹清空（不残留盖新图）');
         assert.equal(pane.history.can_undo, false, '撤销栈一并清空');
         assert.equal(pane.history.can_redo, false);
-        // 默认窗格 rect 800×600、画布 1000×600 → cover fit scale=max(0.8,1)=1
+        // 默认窗格 rect 800×600、画布 1000×600 → 1x 居中 scale=1
         // canvasX = (800-1000)/2 = -100, canvasY = 0（左右各溢出 100，铺满窗格）
         approx(pane.view.scale, 1);
         approx(pane.view.canvasX, -100);
         approx(pane.view.canvasY, 0);
         assert.equal(pane.needs_save, false, '未保存基准重置（退出确认不误报）');
         assert.equal(fixture.domElements.comparePaneLeftWrapper.style.transform,
-            'translate3d(-100px, 0px, 0) scale(1)', 'cover fit 视图已应用到 wrapper transform');
+            'translate3d(-100px, 0px, 0) scale(1)', '1x 居中视图已应用到 wrapper transform');
     });
 
     test('wrapper 创建与加载后 CSS 盒尺寸同步为逻辑画布尺寸', () => {
@@ -924,41 +924,37 @@ describe('窗格图片层与销毁', () => {
         assert.equal(wrapper.style.height, '600px');
     });
 
-    test('load_image 按窄窗格 cover fit（高度铺满、宽度溢出居中）', () => {
+    test('load_image 窄高窗格 1x 居中（宽度溢出、高度留白，与主路径同款）', () => {
         const fixture = createCompareFixture();
         fixture.domElements.comparePaneLeft._rect = { left: 0, top: 0, width: 480, height: 1000 };
         const pane = makePane(fixture);
         const wrapper = fixture.domElements.comparePaneLeftWrapper;
         pane.load_image('blob:narrow');
-        // cover = max(480/1000, 1000/600) = 1000/600 = 1.6667
-        // 显示尺寸 1666.7×1000 覆盖 480×1000 窗格；canvasX = (480 - 1666.7)/2 = -593.33，canvasY=0
-        approx(pane.view.scale, 1000 / 600, 1e-9);
-        approx(pane.view.canvasX, (480 - 1000 * pane.view.scale) / 2, 1e-9);
-        approx(pane.view.canvasY, 0, 1e-9);
-        assert.ok(pane.view.canvasW * pane.view.scale >= 480 - 1e-9, '画布显示宽覆盖窗格');
-        assert.ok(pane.view.canvasH * pane.view.scale >= 1000 - 1e-9, '画布显示高覆盖窗格');
+        // scale=1（不随窗格比例缩放）：canvasX = (480-1000)/2 = -260，canvasY = (1000-600)/2 = 200
+        approx(pane.view.scale, 1, 1e-9);
+        approx(pane.view.canvasX, -260, 1e-9);
+        approx(pane.view.canvasY, 200, 1e-9);
         const t = parseTransform(wrapper.style.transform);
-        assert.ok(t, '窄窗格 cover transform 已应用');
+        assert.ok(t, '窄窗格 1x 居中 transform 已应用');
         approx(t.scale, pane.view.scale, 1e-9);
         approx(t.x, pane.view.canvasX, 1e-9);
         approx(t.y, pane.view.canvasY, 1e-9);
     });
 
-    test('load_image 宽窗格 cover fit（宽度铺满、高度溢出居中）', () => {
+    test('load_image 宽窗格 1x 居中（宽度留白、高度贴合，与主路径同款）', () => {
         const fixture = createCompareFixture();
         fixture.domElements.comparePaneLeft._rect = { left: 0, top: 0, width: 1600, height: 600 };
         const pane = makePane(fixture);
         pane.load_image('blob:wide');
-        // cover = max(1600/1000, 600/600) = 1.6
-        // 宽度 1600 正好铺满；高度 960 溢出，canvasY = (600-960)/2 = -180
-        approx(pane.view.scale, 1.6);
-        approx(pane.view.canvasX, 0);
-        approx(pane.view.canvasY, -180);
+        // scale=1：canvasX = (1600-1000)/2 = 300，canvasY = (600-600)/2 = 0
+        approx(pane.view.scale, 1);
+        approx(pane.view.canvasX, 300);
+        approx(pane.view.canvasY, 0);
         assert.equal(fixture.domElements.comparePaneLeftWrapper.style.transform,
-            'translate3d(0px, -180px, 0) scale(1.6)');
+            'translate3d(300px, 0px, 0) scale(1)');
     });
 
-    test('cover fit 为 pinch 下限：低于 fit 被夹紧，放大仍正常', () => {
+    test('缩放上下限与主路径同款：可缩到 minScale=0.5（允许留白），放大仍正常', () => {
         const fixture = createCompareFixture();
         fixture.domElements.comparePaneLeft._rect = { left: 0, top: 0, width: 300, height: 600 };
         let pinchSource = null;
@@ -969,7 +965,7 @@ describe('窗格图片层与销毁', () => {
             },
         });
         pane.load_image('blob:small');
-        // cover = max(300/1000, 600/600) = 1 >= cfg.minScale(0.5)
+        // 1x 居中：canvasX = (300-1000)/2 = -350
         approx(pane.view.scale, 1);
         pane.attach_input();
         assert.ok(pinchSource);
@@ -977,9 +973,9 @@ describe('窗格图片层与销毁', () => {
         pinchSource.onPinchDelta({ scale: 1, centerX: 0, centerY: 0 });
         approx(pane.view.scale, 1, 1e-9);
         pinchSource.onPinchDelta({ scale: 0.5, centerX: 0, centerY: 0 });
-        approx(pane.view.scale, 1, 1e-9);   // 0.5 被 cover 下限 1 夹紧（不暴露空白）
+        approx(pane.view.scale, 0.5, 1e-9);   // 缩到 minScale=0.5（与主路径一致，允许画布外留白）
         pinchSource.onPinchDelta({ scale: 2, centerX: 0, centerY: 0 });
-        approx(pane.view.scale, 2, 1e-9);   // 1*2 正常放大
+        approx(pane.view.scale, 2, 1e-9);     // 1*2 正常放大
     });
 
     test('cover fit 下输入落点经 wrapper rect 换算回正确画布坐标', () => {
@@ -988,7 +984,7 @@ describe('窗格图片层与销毁', () => {
         const pane = makePane(fixture);
         const wrapper = fixture.domElements.comparePaneLeftWrapper;
         pane.load_image('blob:fit');
-        // 画布 1000×600 cover 到 800×600：scale=max(0.8,1)=1
+        // 画布 1000×600 在 800×600 窗格：scale=1（1x 居中）
         // root 坐标 canvasX = offset(12,8) + (800-1000)/2 = -88；canvasY = 8 + 0 = 8
         const fit = Math.max(800 / 1000, 600 / 600);
         const canvasX = 12 + (800 - 1000 * fit) / 2;
@@ -1219,7 +1215,7 @@ describe('滚轮缩放（每窗格独立 + 指针锚点）', () => {
         assert.equal(leftWrap.style.transform, leftTransformBefore, '左窗格 transform 完全不变');
     });
 
-    test('wheel 上下限夹紧（cover fit 为下限，max 回退 config.maxScale）', () => {
+    test('wheel 上下限夹紧（下限 config.minScale，max 回退 config.maxScale）', () => {
         const fixture = createCompareFixture();
         const pane = makePane(fixture, { root: fixture.domElements.compareView });
         fixture.domElements.compareView._rect = DEFAULT_ROOT;
@@ -1227,18 +1223,18 @@ describe('滚轮缩放（每窗格独立 + 指针锚点）', () => {
         fixture.domElements.comparePaneLeftWrapper._rect = DEFAULT_LEFT;
         const el = fixture.domElements.comparePaneLeft;
         pane.load_image('blob:left');
-        // 窗格 800×600、画布 1000×600 → cover fit = max(0.8,1)=1
+        // 窗格 800×600、画布 1000×600 → 1x 居中
         approx(pane.view.scale, 1);
         pane.attach_input();
-        // 向下滚多次 → 夹到 cover 下限 1（低于它暴露不可批注空白）
+        // 向下滚多次 → 夹到 minScale 0.5（与主路径一致，允许画布外留白）
         for (let i = 0; i < 8; i += 1) {
             el.emit('wheel', makeWheelEv({ deltaY: 100, clientX: 100, clientY: 100 }));
         }
-        approx(pane.view.scale, 1, 1e-9);
-        // 向下再滚仍为 1，且锚点不变
+        approx(pane.view.scale, 0.5, 1e-9);
+        // 向下再滚仍为 0.5，且锚点不变
         const cxBefore = pane.view.canvasX;
         el.emit('wheel', makeWheelEv({ deltaY: 100, clientX: 100, clientY: 100 }));
-        approx(pane.view.scale, 1, 1e-9);
+        approx(pane.view.scale, 0.5, 1e-9);
         approx(pane.view.canvasX, cxBefore, 1e-9);
         // 向上滚到 3 封顶
         for (let i = 0; i < 40; i += 1) {
@@ -1249,20 +1245,21 @@ describe('滚轮缩放（每窗格独立 + 指针锚点）', () => {
         approx(pane.view.scale, 3, 1e-9);
     });
 
-    test('小窗格 cover fit = 1 为 wheel 缩小下限，不缩出空白', () => {
+    test('小窗格 wheel 缩小下限为 minScale=0.5（与主路径一致，允许留白）', () => {
         const fixture = createCompareFixture();
         const pane = makePane(fixture, { root: fixture.domElements.compareView });
         fixture.domElements.compareView._rect = { left: 0, top: 0, width: 300, height: 600 };
         fixture.domElements.comparePaneLeft._rect = { left: 0, top: 0, width: 300, height: 600 };
         pane.load_image('blob:small');
-        // cover = max(300/1000, 600/600) = 1
+        // 1x 居中
         approx(pane.view.scale, 1);
         pane.attach_input();
-        fixture.domElements.comparePaneLeft.emit('wheel', makeWheelEv({ deltaY: 100, clientX: 0, clientY: 0 }));
-        approx(pane.view.scale, 1, 1e-9); // cover 为硬下限
-        assert.ok(pane.view.canvasW * pane.view.scale >= 300 - 1e-9, '画布仍覆盖窗格宽');
-        assert.ok(pane.view.canvasH * pane.view.scale >= 600 - 1e-9, '画布仍覆盖窗格高');
-        assert.ok(pane.view.canvasX <= 0 + 1e-9 && pane.view.canvasX + pane.view.canvasW * pane.view.scale >= 300 - 1e-9);
+        for (let i = 0; i < 8; i += 1) {
+            fixture.domElements.comparePaneLeft.emit('wheel', makeWheelEv({ deltaY: 100, clientX: 0, clientY: 0 }));
+        }
+        approx(pane.view.scale, 0.5, 1e-9); // 下限 = config.minScale
+        // 画布显示宽 500 仍覆盖窗格宽 300（纵向允许留白，同主路径）
+        assert.ok(pane.view.canvasW * pane.view.scale >= 300 - 1e-9, '画布显示宽覆盖窗格宽');
     });
 
     test('detach_input 移除 wheel 监听', () => {
@@ -1574,7 +1571,7 @@ function mainImageLayout(naturalWidth, naturalHeight, cfg) {
     };
 }
 
-describe('真实比例 cover fit 与全窗格可批注（1600×900 屏 / 3200×1800 画布 / 800×900 窗格）', () => {
+describe('真实比例 1x 居中与全窗格可批注（1600×900 屏 / 3200×1800 画布 / 800×900 窗格）', () => {
     function makeRealConfig(over = {}) {
         return Object.assign({
             canvasW: 3200, canvasH: 1800,
@@ -1599,7 +1596,7 @@ describe('真实比例 cover fit 与全窗格可批注（1600×900 屏 / 3200×1
             `${label} 下不露白: bottom=${view.canvasY + sh}`);
     }
 
-    test('cover fit 铺满窗格：四角/上下区域识别为画布内并成功落笔', () => {
+    test('1x 居中：四角/上下区域识别为画布内并成功落笔', () => {
         const cfg = makeRealConfig();
         const fixture = createCompareFixture({ getConfig: () => cfg });
         const dom = fixture.domElements;
@@ -1607,19 +1604,17 @@ describe('真实比例 cover fit 与全窗格可批注（1600×900 屏 / 3200×1
         dom.comparePaneLeft._rect = { left: 0, top: 0, width: 800, height: 900 };
         const pane = makePane(fixture, { root: dom.compareView });
         pane.load_image('blob:left');
-        // cover = max(800/3200=0.25, 900/1800=0.5) = 0.5
-        // 显示 1600×900（宽溢出 800，左右各 400 裁剪），纵向正好铺满
-        approx(pane.view.scale, 0.5, 1e-9);
-        approx(pane.view.canvasX, -400, 1e-9);
-        approx(pane.view.canvasY, 0, 1e-9);
-        assertCoversPane(pane.view, { x: 0, y: 0 }, 800, 900, '初始 cover');
+        // 1x 居中（主路径同款）：canvasX = (800-3200)/2 = -1200，canvasY = (900-1800)/2 = -450
+        approx(pane.view.scale, 1, 1e-9);
+        approx(pane.view.canvasX, -1200, 1e-9);
+        approx(pane.view.canvasY, -450, 1e-9);
         // 真实浏览器 wrapper 随 transform 后的 rect：left = pane.left + localX
         const wrapper = dom.comparePaneLeftWrapper;
         const t = parseTransform(wrapper.style.transform);
-        assert.ok(t, 'wrapper cover transform 已应用');
-        approx(t.x, -400, 1e-9);
-        approx(t.y, 0, 1e-9);
-        approx(t.scale, 0.5, 1e-9);
+        assert.ok(t, 'wrapper 1x 居中 transform 已应用');
+        approx(t.x, -1200, 1e-9);
+        approx(t.y, -450, 1e-9);
+        approx(t.scale, 1, 1e-9);
         wrapper._rect = {
             left: t.x,
             top: t.y,
@@ -1628,14 +1623,14 @@ describe('真实比例 cover fit 与全窗格可批注（1600×900 屏 / 3200×1
         };
         pane.attach_input();
         const input = fixture.inputs.instances[0];
-        // 窗格四角 + 上下边缘（旧 contain letterbox 不可批注位置）
+        // 窗格四角 + 上下边缘：画布大于窗格，全部落在画布内
         const probes = [
-            { cx: 799, cy: 0.5, ex: (799 + 400) / 0.5, ey: 0.5 / 0.5 },
-            { cx: 0.5, cy: 0.5, ex: (0.5 + 400) / 0.5, ey: 0.5 / 0.5 },
-            { cx: 799, cy: 899.5, ex: (799 + 400) / 0.5, ey: 899.5 / 0.5 },
-            { cx: 0.5, cy: 899.5, ex: (0.5 + 400) / 0.5, ey: 899.5 / 0.5 },
-            { cx: 400, cy: 20, ex: (400 + 400) / 0.5, ey: 20 / 0.5 },
-            { cx: 400, cy: 880, ex: (400 + 400) / 0.5, ey: 880 / 0.5 },
+            { cx: 799, cy: 0.5, ex: 799 + 1200, ey: 0.5 + 450 },
+            { cx: 0.5, cy: 0.5, ex: 0.5 + 1200, ey: 0.5 + 450 },
+            { cx: 799, cy: 899.5, ex: 799 + 1200, ey: 899.5 + 450 },
+            { cx: 0.5, cy: 899.5, ex: 0.5 + 1200, ey: 899.5 + 450 },
+            { cx: 400, cy: 20, ex: 400 + 1200, ey: 20 + 450 },
+            { cx: 400, cy: 880, ex: 400 + 1200, ey: 880 + 450 },
         ];
         probes.forEach((p, i) => {
             input.emit('inputDown', { id: i + 1, position: { x: p.cx, y: p.cy } });
@@ -1663,15 +1658,17 @@ describe('真实比例 cover fit 与全窗格可批注（1600×900 屏 / 3200×1
         assert.deepEqual(paneN.image_rect(), expectedN);
         assert.deepEqual(paneN.image_rect(), { left: 800, top: 450, width: 1600, height: 900 },
             '主路径语义：图 1600×900 位于 3200×1800 画布中央');
-        // cover 0.5 后图片在窗格内显示 800×450，居中且完整可见（不被裁剪）
-        const scaleN = 0.5;
-        const wrapperLeftN = -400;
-        const imgScreenLeft = wrapperLeftN + 800 * scaleN;
-        const imgScreenTop = 450 * scaleN;
-        assert.ok(imgScreenLeft >= 0 && imgScreenLeft + 1600 * scaleN <= 800 + 1e-9,
-            '图片横向完整位于窗格可视区');
-        assert.ok(imgScreenTop >= 0 && imgScreenTop + 900 * scaleN <= 900 + 1e-9,
-            '图片纵向完整位于窗格可视区且上下有可批注画布');
+        // 1x 居中后（窗格 800×600、画布 3200×1800）：canvasX=(800-3200)/2=-1200，
+        // canvasY=(600-1800)/2=-600；图片中心（=画布中心）对准窗格中心，
+        // 图片 1600×900 宽于窗格 800、高于窗格 600，四边溢出被裁剪（与主路径同语义）
+        const scaleN = 1;
+        const wrapperLeftN = -1200;
+        const imgScreenLeft = wrapperLeftN + 800 * scaleN;   // -400
+        const imgScreenTop = -600 + 450 * scaleN;            // -150
+        assert.ok(Math.abs((imgScreenLeft + 1600 * scaleN / 2) - 400) < 1e-9,
+            '图片横向中心对准窗格中心（与主路径 1x 居中语义一致）');
+        assert.ok(Math.abs((imgScreenTop + 900 * scaleN / 2) - 300) < 1e-9,
+            '图片纵向中心对准窗格中心');
 
         // 4:3 图（1200×900）：按高度铺满 base 1600×900，宽度 1200，居中
         const fxRatio = createCompareFixture({ getConfig: () => cfgNormal });
@@ -1719,12 +1716,12 @@ describe('真实比例 cover fit 与全窗格可批注（1600×900 屏 / 3200×1
             el.emit('wheel', makeWheelEv({ deltaY: 100, clientX: 799, clientY: 899 }));
             assertCoversPane(pane.view, { x: 0, y: 0 }, 800, 900, `wheel 缩小 ${i}`);
         }
-        approx(pane.view.scale, 0.5, 1e-9, 'wheel 缩小下限为 cover fit 0.5');
+        approx(pane.view.scale, 0.5, 1e-9, 'wheel 缩小下限为 minScale 0.5');
         // V2 pinch 继续缩小不得低于 cover，且仍覆盖
         const src = pinch.sources[0];
         src.onPinchStarted({ centerX: 400, centerY: 450 });
         src.onPinchDelta({ scale: 0.5, centerX: 400, centerY: 450 });
-        approx(pane.view.scale, 0.5, 1e-9, 'pinch 缩小下限同样为 cover');
+        approx(pane.view.scale, 0.5, 1e-9, 'pinch 缩小下限同样为 minScale');
         assertCoversPane(pane.view, { x: 0, y: 0 }, 800, 900, 'pinch 缩小后');
         // 结束本次会话（贴墙时阻尼器累积反向余量），新会话从当前 cover 起点放大，
         // 同时把中点拖到角落（试图平移露白）→ clamp 仍覆盖
@@ -1737,7 +1734,7 @@ describe('真实比例 cover fit 与全窗格可批注（1600×900 屏 / 3200×1
         assertCoversPane(pane.view, { x: 0, y: 0 }, 800, 900, 'pinch 平移后');
     });
 
-    test('V1 pinch 缩小被 cover 下限夹紧并保持覆盖；drag 平移被夹紧不露空白', () => {
+    test('V1 pinch 缩小被 minScale 下限夹紧；drag 平移被夹紧不露空白', () => {
         const cfg = makeRealConfig();
         const drag = createDragRecorder();
         const fixture = createCompareFixture({ getConfig: () => cfg, getDrawMode: () => 'move' });
@@ -1755,7 +1752,7 @@ describe('真实比例 cover fit 与全窗格可批注（1600×900 屏 / 3200×1
         const src = pinch.sources[0];
         src.onPinchStarted({ centerX: 400, centerY: 450 });
         src.onPinchDelta({ scale: 0.2, centerX: 400, centerY: 450 });
-        approx(pane.view.scale, 0.5, 1e-9, 'V1 低于 cover 被夹紧');
+        approx(pane.view.scale, 0.5, 1e-9, 'V1 低于下限被夹紧');
         assertCoversPane(pane.view, { x: 0, y: 0 }, 800, 900, 'V1 夹紧后');
         src.onPinchDelta({ scale: 2, centerX: 400, centerY: 450 });
         approx(pane.view.scale, 1, 1e-9);
@@ -1778,7 +1775,7 @@ describe('真实比例 cover fit 与全窗格可批注（1600×900 屏 / 3200×1
         dragSrc.onDragCompleted();
     });
 
-    test('handle_resize：窗格变大提升 cover 并覆盖；两窗格独立；配置画布变化同步 wrapper', () => {
+    test('handle_resize：缩放不变仅夹紧平移；两窗格独立；配置画布变化同步 wrapper', () => {
         const cfg = makeRealConfig();
         const fixture = createCompareFixture({ getConfig: () => cfg });
         const dom = fixture.domElements;
@@ -1792,18 +1789,18 @@ describe('真实比例 cover fit 与全窗格可批注（1600×900 屏 / 3200×1
         });
         left.load_image('blob:left');
         right.load_image('blob:right');
-        approx(left.view.scale, 0.5, 1e-9);
-        approx(right.view.scale, 0.5, 1e-9);
-        approx(right.view.canvasX, 400, 1e-9);
+        // 1x 居中：左 canvasX=(800-3200)/2=-1200，右 canvasX=800+(800-3200)/2=-400
+        approx(left.view.scale, 1, 1e-9);
+        approx(right.view.scale, 1, 1e-9);
+        approx(right.view.canvasX, -400, 1e-9);
         const rightViewBefore = JSON.stringify(right.view);
 
-        // 左窗格变大到 1600×1350：新 cover = max(0.5, 1350/1800=0.75)=0.75 > 当前 0.5
+        // 左窗格变大到 1600×1350：scale 不变；画布显示 3200×1800 仍覆盖窗格 → view 不变
         dom.comparePaneLeft._rect = { left: 0, top: 0, width: 1600, height: 1350 };
         left.handle_resize();
-        approx(left.view.scale, 0.75, 1e-9, '不足 cover 时提升 scale');
-        // 显示 2400×1350 覆盖 1600×1350：宽度溢出 800 → 居中 canvasX=-400, canvasY=0
-        approx(left.view.canvasX, -400, 1e-9);
-        approx(left.view.canvasY, 0, 1e-9);
+        approx(left.view.scale, 1, 1e-9, 'scale 不随布局变化');
+        approx(left.view.canvasX, -1200, 1e-9);
+        approx(left.view.canvasY, -450, 1e-9);
         assertCoversPane(left.view, { x: 0, y: 0 }, 1600, 1350, 'handle_resize 左窗格');
         assert.equal(JSON.stringify(right.view), rightViewBefore, '右窗格完全独立不变');
 
@@ -1822,5 +1819,55 @@ describe('真实比例 cover fit 与全窗格可批注（1600×900 屏 / 3200×1
         assert.ok(left.view.scale >= Math.max(1920 / 3840, 1080 / 2160) - 1e-9);
         assertCoversPane(left.view, { x: 0, y: 0 }, 1920, 1080, '配置变化后左窗格');
         assert.equal(JSON.stringify(right.view), rightViewBefore, '配置变化只作用于被调用的窗格');
+    });
+});
+
+describe('窗格笔迹播种与默认视图缩放（分屏前笔迹带入）', () => {
+    test('import_strokes：既有笔迹进窗格历史，seededFromRecord 置位并随快照带出', () => {
+        const fixture = createCompareFixture();
+        const pane = makePane(fixture);
+        fixture.domElements.comparePaneLeft._rect = DEFAULT_LEFT;
+        pane.load_image('blob:seed');
+        assert.equal(pane.snapshot().seededFromRecord, false, '未播种前为 false');
+        const seeded = [{ type: 'draw', points: [[1, 2]] }, { type: 'draw', points: [[3, 4]] }];
+        const n = pane.import_strokes(seeded);
+        assert.equal(n, 2, '导入 2 笔');
+        assert.equal(pane.snapshot().strokes.length, 2, '窗格历史含播种笔迹');
+        assert.equal(pane.snapshot().seededFromRecord, true, '播种标记置位');
+        assert.equal(pane.snapshot().strokes[0], seeded[0], '元素引用保持');
+        // 重复 load_image（重新打开语义）重置播种标记
+        pane.load_image('blob:seed2');
+        assert.equal(pane.snapshot().strokes.length, 0, '换图清空');
+        assert.equal(pane.snapshot().seededFromRecord, false, '标记重置');
+    });
+
+    test('import_strokes：空数组/非数组/销毁后为幂等 no-op', () => {
+        const fixture = createCompareFixture();
+        const pane = makePane(fixture);
+        assert.equal(pane.import_strokes([]), 0);
+        assert.equal(pane.import_strokes(null), 0);
+        pane.load_image('blob:x');
+        assert.equal(pane.import_strokes([{ type: 'draw' }, null]), 1, 'null 元素跳过');
+        pane.destroy();
+        assert.equal(pane.import_strokes([{ type: 'draw' }]), 0, '销毁后 no-op');
+    });
+
+    test('defaultViewScale：视图按注入倍数缩放并居中（0.5 = 主画布默认缩放的一半）', () => {
+        const fixture = createCompareFixture();
+        fixture.domElements.comparePaneLeft._rect = DEFAULT_LEFT;
+        const pane = makePane(fixture, { defaultViewScale: 0.5 });
+        pane.load_image('blob:v');
+        // 窗格 800×600、画布 1000×600：0.5x 显示 500×300，居中
+        approx(pane.view.scale, 0.5, 1e-9);
+        approx(pane.view.canvasX, (800 - 1000 * 0.5) / 2, 1e-9);
+        approx(pane.view.canvasY, (600 - 600 * 0.5) / 2, 1e-9);
+    });
+
+    test('defaultViewScale 缺省回退 1（旧行为兼容）', () => {
+        const fixture = createCompareFixture();
+        fixture.domElements.comparePaneLeft._rect = DEFAULT_LEFT;
+        const pane = makePane(fixture);
+        pane.load_image('blob:v');
+        approx(pane.view.scale, 1, 1e-9);
     });
 });

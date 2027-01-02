@@ -435,7 +435,7 @@ describe('分隔线拖动：内容屏幕位置不变，只裁剪窗格', () => {
         };
     }
 
-    test('拖动分隔线：未触边时 view 不变；触边后画布随分隔线移动；超出时提升 cover', async () => {
+    test('拖动分隔线：未触边时 view 不变；触边后画布随分隔线移动；窗格超出画布时保持 1x 居中', async () => {
         const { manager, fixture } = makeManager();
         const dom = fixture.domElements;
         dom.compareView._rect = { left: 0, top: 0, width: 1600, height: 600 };
@@ -452,7 +452,7 @@ describe('分隔线拖动：内容屏幕位置不变，只裁剪窗格', () => {
 
         await manager.enter();
         await manager.load_pane_image('right', 'blob:right');
-        // cover fit：窗格 794×600，画布 1000×600 → scale=max(0.794,1)=1，
+        // 1x 居中：窗格 794×600，画布 1000×600 → scale=1，
         // 右窗格 root 坐标 canvasX = 806 + (794-1000)/2 = 703
         const leftView0 = Object.assign({}, manager.panes.left.view);
         const rightView0 = Object.assign({}, manager.panes.right.view);
@@ -526,29 +526,25 @@ describe('分隔线拖动：内容屏幕位置不变，只裁剪窗格', () => {
         assert.deepEqual(dom.comparePaneLeftImage.style, leftImg0, '左图摆位不因拖动改变');
         assertCovered('ratio=0.4');
 
-        // 窗格宽度超过画布显示宽度：提升 scale 到新的 cover 并居中（否则必有区域无法覆盖）
+        // 窗格宽度超过画布显示宽度：缩放保持 1x（与主路径一致，允许留白），画布重新居中
         simulateLayout(dom, 0.25);
         manager.set_split_ratio(0.25);
         const right25 = manager.panes.right.view;
         const roff25 = 0.25 * (1600 - 12) + 12;
         const rw25 = (1 - 0.25) * (1600 - 12);
-        const cover25 = Math.max(rw25 / 1000, 600 / 600);
-        assert.ok(Math.abs(right25.scale - cover25) < 1e-9,
-            `右窗格 cover 提升，scale=${right25.scale} 期望 ${cover25}`);
-        assert.ok(Math.abs(right25.canvasX - (roff25 + (rw25 - 1000 * cover25) / 2)) < 1e-9);
+        assert.ok(Math.abs(right25.scale - 1) < 1e-9,
+            `右窗格 scale 保持 1：${right25.scale}`);
+        assert.ok(Math.abs(right25.canvasX - (roff25 + (rw25 - 1000) / 2)) < 1e-9);
         assert.deepEqual(dom.comparePaneLeftImage.style, leftImg0);
-        assertCovered('ratio=0.25');
 
         simulateLayout(dom, 0.75);
         manager.set_split_ratio(0.75);
         const left75 = manager.panes.left.view;
         const lw75 = 0.75 * (1600 - 12);
-        const cover75 = Math.max(lw75 / 1000, 600 / 600);
-        assert.ok(Math.abs(left75.scale - cover75) < 1e-9,
-            `左窗格 cover 提升，scale=${left75.scale} 期望 ${cover75}`);
-        assert.ok(Math.abs(left75.canvasX - (0 + (lw75 - 1000 * cover75) / 2)) < 1e-9);
+        assert.ok(Math.abs(left75.scale - 1) < 1e-9,
+            `左窗格 scale 保持 1：${left75.scale}`);
+        assert.ok(Math.abs(left75.canvasX - ((lw75 - 1000) / 2)) < 1e-9);
         assert.deepEqual(dom.comparePaneRightImage.style, rightImg0, '右图摆位不变');
-        assertCovered('ratio=0.75');
     });
 
     test('分隔线移动后右窗格落笔坐标仍正确（wrapper 补偿 rect 下）', async () => {
@@ -607,7 +603,7 @@ describe('分隔线拖动：内容屏幕位置不变，只裁剪窗格', () => {
         assert.equal(state.canvasY, -8);
     });
 
-    test('拖动分隔线：cover 变化的笔迹重绘延后到松手收尾提交', async () => {
+    test('拖动分隔线：视图仅平移（scale 不变），全程不触发笔迹重绘', async () => {
         const { manager, fixture } = makeManager();
         const dom = fixture.domElements;
         dom.compareView._rect = { left: 0, top: 0, width: 1600, height: 600 };
@@ -628,17 +624,19 @@ describe('分隔线拖动：内容屏幕位置不变，只裁剪窗格', () => {
         try {
             const totalRender = () => fixture.scheduler.instances.reduce((n, i) => n + i.renderCalls.length, 0);
             const before = totalRender();
-            // 拖到 25%：右窗格宽度 1191 超过画布显示宽度 1000，cover 提升到 1.191
+            // 拖到 25%：右窗格宽度 1191 超过画布显示宽度 1000 → scale 保持 1（不随布局变化），画布重新居中（纯平移）
             simulateLayout(dom, 0.25);
             dom.compareDivider.emit('pointerdown', { button: 0, pointerId: 1, clientX: 400, preventDefault() {} });
             assert.equal(manager.split_ratio, 0.25);
-            assert.ok(Math.abs(manager.panes.right.view.scale - 1.191) < 1e-9,
-                `cover 即时生效，scale=${manager.panes.right.view.scale}`);
-            assert.equal(totalRender(), before, '拖動中不触发笔迹重绘（延后到收尾）');
+            assert.ok(Math.abs(manager.panes.right.view.scale - 1) < 1e-9,
+                `scale 保持 1：${manager.panes.right.view.scale}`);
+            assert.ok(Math.abs(manager.panes.right.view.canvasX - (409 + (1191 - 1000) / 2)) < 1e-9,
+                `画布重新居中 canvasX=${manager.panes.right.view.canvasX}`);
+            assert.equal(totalRender(), before, 'scale 未变，拖动全程不触发笔迹重绘');
             dom.compareDivider.emit('pointerup', { pointerId: 1 });
             while (queue.length) queue.shift()();
             await new Promise((r) => setTimeout(r, 0));
-            assert.ok(totalRender() > before, '松手后 finish_resize 提交渲染');
+            assert.equal(totalRender(), before, '纯平移无需重栅格化，收尾也不触发重绘');
         } finally {
             globalThis.requestAnimationFrame = prevRaf;
         }
@@ -686,7 +684,43 @@ describe('分隔线拖动：内容屏幕位置不变，只裁剪窗格', () => {
     });
 });
 
-describe('窗口尺寸变化（resize 保持 cover 覆盖，退出移除监听）', () => {
+describe('enter/load_pane_image 播种既有笔迹（loadStrokesFor）', () => {
+    test('enter 左窗格按 leftMeta.sourceId 播种；load_pane_image 按 meta.sourceId 播种/不播种', async () => {
+        const { manager } = makeManager({
+            loadStrokesFor: (meta) => (meta && meta.sourceId === 'src-1')
+                ? [{ type: 'draw', color: '#seed' }]
+                : null,
+        });
+        await manager.enter({ leftSrc: 'blob:left', leftMeta: { imageIndex: 0, sourceId: 'src-1' } });
+        const leftSnap = manager.panes.left.snapshot();
+        assert.equal(leftSnap.strokes.length, 1, '播种 1 笔');
+        assert.equal(leftSnap.seededFromRecord, true, '播种标记置位');
+
+        // 右窗格经 load_pane_image 直载：meta.sourceId 未匹配 → 不播种
+        await manager.load_pane_image('right', 'blob:right', { imageIndex: 1, sourceId: 'src-x' });
+        const rightSnap = manager.panes.right.snapshot();
+        assert.equal(rightSnap.strokes.length, 0);
+        assert.equal(rightSnap.seededFromRecord, false);
+
+        // 直载 + sourceId 匹配 → 播种
+        await manager.load_pane_image('right', 'blob:right2', { imageIndex: 2, sourceId: 'src-1' });
+        const rightSnap2 = manager.panes.right.snapshot();
+        assert.equal(rightSnap2.strokes.length, 1, 'load_pane_image 播种 1 笔');
+        assert.equal(rightSnap2.seededFromRecord, true);
+    });
+
+    test('未注入 loadStrokesFor：行为与旧版一致（不播种）', async () => {
+        const { manager } = makeManager({});
+        await manager.enter({ leftSrc: 'blob:left', leftMeta: { imageIndex: 0, sourceId: 'src-1' } });
+        const snap = manager.panes.left.snapshot();
+        assert.equal(snap.strokes.length, 0);
+        assert.equal(snap.seededFromRecord, false);
+    });
+
+});
+
+describe('窗口尺寸变化（resize 缩放不变仅夹紧平移，退出移除监听）', () => {
+
     function makeResizeTarget() {
         const listeners = new Map();
         const added = [];
@@ -735,7 +769,7 @@ describe('窗口尺寸变化（resize 保持 cover 覆盖，退出移除监听�
         await manager.exit();
     });
 
-    test('enter 挂 window resize，窗格变大后 cover 提升、两窗格独立；exit 移除监听', async () => {
+    test('enter 挂 window resize，窗格变化仅夹紧平移（scale 不变）、两窗格独立；exit 移除监听', async () => {
         const resizeTarget = makeResizeTarget();
         const cfg = {
             canvasW: 3200, canvasH: 1800, screenW: 1600, screenH: 900,
@@ -758,39 +792,34 @@ describe('窗口尺寸变化（resize 保持 cover 覆盖，退出移除监听�
         const left = manager.panes.left;
         const right = manager.panes.right;
         assert.equal(resizeTarget.listenerCount('resize'), 1, 'enter 挂载 resize 监听');
-        // 初始 cover = max(800/3200, 900/1800)=0.5
-        assert.ok(Math.abs(left.view.scale - 0.5) < 1e-9);
-        assert.ok(Math.abs(right.view.scale - 0.5) < 1e-9);
-        assert.ok(Math.abs(right.view.canvasX - 400) < 1e-9, '右窗格 canvasX=800+(800-1600)/2=400');
+        // 初始 1x 居中（主路径同款）：左 canvasX=(800-3200)/2=-1200，右 canvasX=800+(800-3200)/2=-400
+        assert.ok(Math.abs(left.view.scale - 1) < 1e-9);
+        assert.ok(Math.abs(right.view.scale - 1) < 1e-9);
+        assert.ok(Math.abs(left.view.canvasX + 1200) < 1e-9, '左窗格 canvasX=-1200');
+        assert.ok(Math.abs(right.view.canvasX + 400) < 1e-9, '右窗格 canvasX=-400');
 
         // 模拟窗口变大：两窗格都变为 1600×900（保持 root 宽 3200）
         dom.compareView._rect = { left: 0, top: 0, width: 3200, height: 900 };
         dom.comparePaneLeft._rect = { left: 0, top: 0, width: 1600, height: 900 };
         dom.comparePaneRight._rect = { left: 1600, top: 0, width: 1600, height: 900 };
         resizeTarget.emit('resize');
-        // 新 cover = max(1600/3200, 900/1800)=0.5；scale 已等于 cover，只需重新居中/夹紧
-        assert.ok(Math.abs(left.view.scale - 0.5) < 1e-9);
-        assert.ok(Math.abs(left.view.canvasX - 0) < 1e-9, '左窗格重新居中 canvasX=0');
-        assert.ok(Math.abs(right.view.canvasX - 1600) < 1e-9, '右窗格重新居中 canvasX=1600');
+        // 缩放不变（resize 不改 scale）；左画布显示宽 3200 仍覆盖 1600 窗格 → view 不变；
+        // 右画布原 canvasX=-400 时右缘 2800 < 窗格右缘 3200 露出 → 夹紧到 canvasX=0
+        assert.ok(Math.abs(left.view.scale - 1) < 1e-9);
+        assert.ok(Math.abs(left.view.canvasX + 1200) < 1e-9, '左窗格 view 不变');
+        assert.ok(Math.abs(right.view.canvasX - 0) < 1e-9, '右窗格夹紧 canvasX=0');
 
-        // 窗格进一步变高变宽 → 新 cover 超过旧 scale，必须提升并保持覆盖
+        // 窗格进一步变高变宽：scale 仍不变，仅夹紧平移（画布 ≥ 窗格时贴边跟随）
         dom.comparePaneLeft._rect = { left: 0, top: 0, width: 2400, height: 1350 };
         dom.comparePaneRight._rect = { left: 2400, top: 0, width: 800, height: 900 };
         resizeTarget.emit('resize');
-        const leftCover = Math.max(2400 / 3200, 1350 / 1800);
-        assert.ok(Math.abs(left.view.scale - leftCover) < 1e-9, '左窗格 scale 提升到新 cover');
-        const leftSw = left.view.canvasW * left.view.scale;
-        const leftSh = left.view.canvasH * left.view.scale;
-        assert.ok(left.view.canvasX <= 0 + 1e-9 && left.view.canvasX + leftSw >= 2400 - 1e-9, '左画布横向覆盖窗格');
-        assert.ok(left.view.canvasY <= 0 + 1e-9 && left.view.canvasY + leftSh >= 1350 - 1e-9, '左画布纵向覆盖窗格');
-        // 右窗格独立：只按自己的新视口计算，未受左窗格 scale 提升影响
-        assert.ok(Math.abs(right.view.scale - 0.5) < 1e-9, '右窗格独立保持自身 cover scale');
-        const rightSw = right.view.canvasW * right.view.scale;
-        const rightSh = right.view.canvasH * right.view.scale;
-        assert.ok(right.view.canvasX <= 2400 + 1e-9 && right.view.canvasX + rightSw >= 3200 - 1e-9,
-            '右画布仍横向覆盖自身窗格');
-        assert.ok(right.view.canvasY <= 0 + 1e-9 && right.view.canvasY + rightSh >= 900 - 1e-9,
-            '右画布仍纵向覆盖自身窗格');
+        assert.ok(Math.abs(left.view.scale - 1) < 1e-9, '左窗格 scale 保持 1');
+        assert.ok(Math.abs(left.view.canvasX + 800) < 1e-9, '左画布夹紧 canvasX=-800（右缘贴住窗格右缘 2400）');
+        assert.ok(Math.abs(left.view.canvasY + 450) < 1e-9, '左画布纵向不变 canvasY=-450');
+        // 右窗格独立：只按自己的视口夹紧，未受左窗格变化影响
+        assert.ok(Math.abs(right.view.scale - 1) < 1e-9, '右窗格独立保持 scale 1');
+        assert.ok(Math.abs(right.view.canvasX - 0) < 1e-9, '右窗格 view 不变 canvasX=0');
+        assert.ok(Math.abs(right.view.canvasY + 450) < 1e-9, '右画布纵向不变 canvasY=-450');
 
         await manager.exit();
         assert.equal(resizeTarget.listenerCount('resize'), 0, 'exit 移除 resize 监听');
@@ -829,7 +858,7 @@ describe('窗口尺寸变化（resize 保持 cover 覆盖，退出移除监听�
         assert.equal(left.view.canvasH, 2160);
         assert.equal(dom.comparePaneLeftWrapper.style.width, '3840px', 'wrapper 同步新画布宽');
         assert.equal(dom.comparePaneLeftWrapper.style.height, '2160px');
-        // 新 cover = max(960/3840, 1080/2160)=0.5；图片按新 canvas 居中尺寸 1920×1080 → 摆位 (960,540)
+        // scale 不变（1x）；图片按新 canvas 居中尺寸 1920×1080 → 摆位 (960,540)
         assert.equal(dom.comparePaneLeftImage.style.left, '960px');
         assert.equal(dom.comparePaneLeftImage.style.top, '540px');
         assert.equal(dom.comparePaneLeftImage.style.width, '1920px');
