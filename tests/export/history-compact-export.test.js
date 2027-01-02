@@ -119,7 +119,7 @@ function build(options = {}) {
         historyValidateCompact: () => true,
         historyFetchUndoStack: () => [{ can_compact: canCompact, stroke: state.strokeHistory[0] }],
         historyFetchCommandsToCompact: () => state.strokeHistory
-            .map((s) => ({ stroke: s }))
+            .map((s) => ({ stroke: s, type: 'draw', can_compact: canCompact }))
             .slice(0, options.commandCount ?? state.strokeHistory.length),
         historyFormatCompact: (cmd, count) => formatted.push({ cmd, count }),
         SnapshotCommand: class SnapshotCommand {
@@ -363,12 +363,145 @@ describe('历史压缩 — 早退路径', () => {
 
     test('initCompaction 排空转后调用 handleCompactStrokes（GPU 读回路径）', async () => {
         const env = build({ bypass: true });
+        globalThis.cancelIdleCallback = () => {};
+        env.compactor.cancelCompaction();
         let scheduled = null;
         globalThis.requestIdleCallback = (cb) => { scheduled = cb; return 7; };
         env.compactor.initCompaction();
         assert.equal(typeof scheduled, 'function');
         scheduled();
         assert.deepEqual(env.exportCalls.map((o) => o.strokes.length), [2]);
+        env.compactor.cancelCompaction();
         globalThis.requestIdleCallback = undefined;
+        globalThis.cancelIdleCallback = undefined;
+    });
+});
+
+// ==================== 1000 笔压缩自锁与检查点回归 ====================
+
+describe('历史压缩 — 防自锁与 WGPU 检查点', () => {
+    test('栈首 SnapshotCommand（can_compact=false）不再阻断后续压缩', async () => {
+        const env = build({ bypass: true });
+        env.deps.historyFetchUndoStack = () => [
+            { type: 'snapshot', can_compact: () => false },
+            { type: 'draw', can_compact: () => true },
+        ];
+        await env.compactor.handleCompactStrokes();
+        assert.equal(env.exportCalls.length, 1, '旧快照不应阻断新压缩');
+        assert.equal(env.formatted.length, 1);
+        assert.equal(env.formatted[0].count, 2);
+    });
+
+    test('待压缩子集含 ClearCommand（不可压缩）→ 仍跳过压缩', async () => {
+        const env = build({ bypass: true });
+        env.deps.historyFetchUndoStack = () => [
+            { type: 'clear', can_compact: () => false },
+        ];
+        env.deps.historyFetchCommandsToCompact = () => [
+            { type: 'clear', can_compact: () => false },
+        ];
+        await env.compactor.handleCompactStrokes();
+        assert.equal(env.fetched.length, 0);
+        assert.equal(env.exportCalls.length, 0);
+    });
+
+    test('compactBatchMin 未达阈值不排 idle，达阈值才触发', () => {
+        const env = build({ bypass: true, commandCount: 2 });
+        env.deps.compactBatchMin = 3;
+        globalThis.cancelIdleCallback = () => {};
+        env.compactor.cancelCompaction();
+        let scheduled = 0;
+        globalThis.requestIdleCallback = () => { scheduled++; return 1; };
+        env.compactor.initCompaction();
+        assert.equal(scheduled, 0);
+        env.deps.historyFetchCommandsToCompact = () => [
+            { type: 'draw', can_compact: () => true },
+            { type: 'draw', can_compact: () => true },
+            { type: 'draw', can_compact: () => true },
+        ];
+        env.compactor.initCompaction();
+        assert.equal(scheduled, 1);
+        env.compactor.cancelCompaction();
+        globalThis.requestIdleCallback = undefined;
+        globalThis.cancelIdleCallback = undefined;
+    });
+
+    test('WGPU 检查点合并：零 PNG 导出、strokeHistory 保留、undo/redo 等价', async () => {
+        const strokes = [drawStroke(), drawStroke({ color: '#ef4444' })];
+        class FakeCheckpoint {
+            constructor(opts) { Object.assign(this, opts); this.type = 'checkpoint'; }
+            undo() {
+                for (const cmd of this.commands) {
+                    const i = this.strokeHistoryRef.indexOf(cmd.stroke);
+                    if (i > -1) this.strokeHistoryRef.splice(i, 1);
+                }
+                return this.redrawFn && this.redrawFn();
+            }
+            redo() {
+                for (const cmd of this.commands) {
+                    if (!this.strokeHistoryRef.includes(cmd.stroke)) this.strokeHistoryRef.push(cmd.stroke);
+                }
+                return this.redrawFn && this.redrawFn();
+            }
+        }
+        const env = build({ bypass: true, strokes, commandCount: 2 });
+        env.deps.CheckpointCommand = FakeCheckpoint;
+        await env.compactor.handleCompactStrokes();
+
+        assert.equal(env.exportCalls.length, 0, 'WGPU 下不得做 PNG 读回编码');
+        assert.equal(env.fetched.length, 0, 'WGPU 下不得取离屏画布');
+        assert.equal(env.formatted.length, 1);
+        assert.deepEqual(env.state.strokeHistory, strokes, '检查点不裁剪 strokeHistory');
+        const cp = env.formatted[0].cmd;
+        assert.equal(cp.commands.length, 2);
+        await cp.undo();
+        assert.deepEqual(env.state.strokeHistory, []);
+        await cp.redo();
+        assert.deepEqual(env.state.strokeHistory, strokes);
+        assert.equal(env.redraws.length, 2);
+    });
+
+    test('待压缩子集含旧检查点 → 按原序展开合并，不回退底图压缩', async () => {
+        const strokes = [drawStroke(), drawStroke({ color: '#ef4444' }), drawStroke({ color: '#22c55e' })];
+        class FakeCheckpoint {
+            constructor(opts) { Object.assign(this, opts); this.type = 'checkpoint'; }
+            undo() {
+                for (const cmd of this.commands) {
+                    const i = this.strokeHistoryRef.indexOf(cmd.stroke);
+                    if (i > -1) this.strokeHistoryRef.splice(i, 1);
+                }
+                return this.redrawFn && this.redrawFn();
+            }
+            redo() {
+                for (const cmd of this.commands) {
+                    if (!this.strokeHistoryRef.includes(cmd.stroke)) this.strokeHistoryRef.push(cmd.stroke);
+                }
+                return this.redrawFn && this.redrawFn();
+            }
+        }
+        const env = build({ bypass: true, strokes, commandCount: 3 });
+        env.deps.CheckpointCommand = FakeCheckpoint;
+        const oldCmds = [
+            { type: 'draw', stroke: strokes[0] },
+            { type: 'draw', stroke: strokes[1] },
+        ];
+        const oldCheckpoint = new FakeCheckpoint({
+            commands: oldCmds, strokeHistoryRef: env.state.strokeHistory, redrawFn: () => {},
+        });
+        env.deps.historyFetchCommandsToCompact = () => [
+            oldCheckpoint,
+            { type: 'draw', stroke: strokes[2], can_compact: () => true },
+        ];
+        await env.compactor.handleCompactStrokes();
+
+        assert.equal(env.exportCalls.length, 0, '含旧检查点也不得回退 PNG');
+        assert.equal(env.formatted.length, 1);
+        const cp = env.formatted[0].cmd;
+        assert.equal(env.formatted[0].count, 2, '替换 2 条原命令（旧检查点 + 新笔画）');
+        assert.deepEqual(cp.commands.map(c => c.stroke), strokes, '按原序展开');
+        await cp.undo();
+        assert.deepEqual(env.state.strokeHistory, []);
+        await cp.redo();
+        assert.deepEqual(env.state.strokeHistory, strokes);
     });
 });

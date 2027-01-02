@@ -22,6 +22,7 @@ import {
     DrawCommand,
     ClearCommand,
     SnapshotCommand,
+    CheckpointCommand,
     history_state,
 } from '../src/modules/history.js';
 
@@ -493,5 +494,52 @@ describe('SnapshotCommand', () => {
         });
         assert.deepEqual(cmd.beforeStrokes, []);
         assert.deepEqual(cmd.afterStrokes, []);
+    });
+});
+
+describe('CheckpointCommand（WGPU 轻量压缩）', () => {
+    function makeCheckpoint(n = 3) {
+        const strokeHistory = [];
+        const cmds = [];
+        let redraws = 0;
+        for (let i = 0; i < n; i++) {
+            const stroke = { i };
+            strokeHistory.push(stroke);
+            cmds.push(new DrawCommand({
+                stroke,
+                strokeHistoryRef: strokeHistory,
+                redrawFn: async () => { redraws++; },
+            }));
+        }
+        const cp = new CheckpointCommand({
+            commands: cmds,
+            strokeHistoryRef: strokeHistory,
+            redrawFn: async () => { redraws++; },
+        });
+        return { cp, cmds, strokeHistory, get redraws() { return redraws; } };
+    }
+
+    test('can_compact 为 false（自身不可再压缩）', () => {
+        assert.equal(makeCheckpoint().cp.can_compact(), false);
+    });
+
+    test('undo 批量移除合并的笔画，redo 按原序加回，各只重绘一次', async () => {
+        const env = makeCheckpoint();
+        await env.cp.undo();
+        assert.deepEqual(env.strokeHistory, []);
+        assert.equal(env.redraws, 1, '批量撤销只重绘一次');
+        await env.cp.redo();
+        assert.deepEqual(env.strokeHistory, env.cmds.map(c => c.stroke), '按原序恢复');
+        assert.equal(env.redraws, 2, '批量重做只重绘一次');
+    });
+
+    test('通过 history_execute_command / history_handle_undo 与正常命令栈协同', async () => {
+        history_init_manager();
+        const env = makeCheckpoint(2);
+        await history_execute_command(env.cp, false);
+        assert.equal(history_validate_undo(), true);
+        await history_handle_undo();
+        assert.deepEqual(env.strokeHistory, []);
+        assert.equal(history_validate_redo(), true, '撤销后进入 redo 栈');
     });
 });

@@ -168,6 +168,51 @@ export class SnapshotCommand extends Command {
     }
 }
 
+/**
+ * 检查点命令：WGPU 驻留管线下的轻量历史压缩。
+ *
+ * WGPU 接管时笔画几何已常驻 GPU 缓冲，追加成本 O(1)，不需要把旧笔画烘进
+ * PNG 底图（既贵，又会让「后来的全量重绘只画 strokeHistory」丢掉已烘笔画）。
+ * 这里只把 undo 栈里连续的可压缩 DrawCommand 合并成一条命令：笔画本身保留在
+ * strokeHistory / 驻留缓冲中，撤销时按原序批量移除、重做时按原序批量加回，
+ * 语义等价于逐条撤销/重做，但只占一次 undo 步数、零 PNG 编码与零深拷贝。
+ */
+export class CheckpointCommand extends Command {
+    constructor(options) {
+        super('checkpoint');
+        this.commands = options.commands || [];
+        this.strokeHistoryRef = options.strokeHistoryRef;
+        this.redrawFn = options.redrawFn;
+    }
+
+    execute() {
+        // 检查点创建时笔画已在 strokeHistory 中，执行为 no-op
+    }
+
+    undo() {
+        for (const cmd of this.commands) {
+            const stroke = cmd && cmd.stroke;
+            if (!stroke) continue;
+            const index = this.strokeHistoryRef.indexOf(stroke);
+            if (index > -1) this.strokeHistoryRef.splice(index, 1);
+        }
+        if (this.redrawFn) return this.redrawFn();
+    }
+
+    redo() {
+        for (const cmd of this.commands) {
+            const stroke = cmd && cmd.stroke;
+            if (!stroke) continue;
+            if (!this.strokeHistoryRef.includes(stroke)) this.strokeHistoryRef.push(stroke);
+        }
+        if (this.redrawFn) return this.redrawFn();
+    }
+
+    can_compact() {
+        return false;
+    }
+}
+
 const _history_pending_queue = [];
 
 /**

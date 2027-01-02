@@ -11,6 +11,7 @@ import {
     DrawCommand,
     ClearCommand,
     SnapshotCommand,
+    CheckpointCommand,
     history_validate_undo,
     history_handle_undo,
     history_delete_all,
@@ -1552,6 +1553,9 @@ window.cameraManager = cameraManager;
 
 const historyCompactor = createHistoryCompactor({
     state,
+    // 积压 25 笔才烘一次，避免每笔触发整张画布编码 / 检查点重建
+    compactBatchMin: 25,
+    CheckpointCommand,
     cloneStrokeDeep: (strokes) => main_main_stroke_clone_deep(strokes),
     fetchOffscreenCanvas: () => main_fetch_offscreen_canvas(),
     releaseOffscreenCanvas: (c) => main_release_offscreen_canvas(c),
