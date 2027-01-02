@@ -1282,6 +1282,33 @@ let currentSourceId = null;
 
 let sourceDataStore = {};
 
+// ===== 摄像头批注镜像（直连存储，v2 重写）=====
+// 舊方案借道 sourceDataStore['cam'] + currentSourceId 生命週期（切源/開關攝像頭
+// 時才保存），任何一環漏調即丟批注——已廢棄。新方案：主路徑每條歷史命令完成
+// （init.js on_state_change → main_sync_camera_stroke_mirror）即時同步鏡像與
+// store['cam']，攝像頭批注在任何時刻都有最新快照，讀取方（分屏播種/重開恢復/
+// 窗格回存）只認鏡像，不再依賴保存時機。
+let cameraStrokeMirror = [];
+
+/** 攝像頭模式即時同步：每條歷史命令完成後調用（非攝像頭源 no-op） */
+function main_sync_camera_stroke_mirror() {
+    if (currentSourceId !== 'cam' || !state.isCameraOpen) {
+        if (state.isCameraOpen && currentSourceId !== 'cam') {
+            console.warn(`[鏡像] 異常：攝像頭開著但 currentSourceId=${currentSourceId}，鏡像未同步`);
+        }
+        return;
+    }
+    main_save_current_source_data();   // 深拷貝 live → store['cam']（含視圖字段）
+    cameraStrokeMirror = sourceDataStore['cam'].strokeHistory;  // 復用剛拷貝的數組
+    console.log(`[鏡像] cam 批注同步 ${cameraStrokeMirror.length} 筆`);
+}
+
+/** 攝像頭批注鏡像讀取（始終返回有效數組） */
+function main_camera_strokes() {
+    return Array.isArray(cameraStrokeMirror) ? cameraStrokeMirror : [];
+}
+window.main_sync_camera_stroke_mirror = main_sync_camera_stroke_mirror;
+
 const MAX_SOURCE_CACHE = 50;
 
 // 生成源ID
@@ -1382,14 +1409,31 @@ async function main_update_source(newSourceId) {
         // strokeHistory 清空（首笔丢失的直接原因）。首个源直接登记 id，保留现有
         // 笔画与画布（随后的提交/渲染照常）。
         currentSourceId = newSourceId;
+        // 首源接管後接回 store 記錄的既有批注：攝像頭 close 的無圖恢復分支會清空
+        // live strokeHistory 並 resetSourceId，重開攝像頭（updateSource('cam')）落入
+        // 本分支時 live 恒為空——不接回的話筆跡「消失」，且下次 close 保存會把
+        // store 記錄覆蓋成空（永久丟失）。啟動期場景 sourceDataStore 為空（僅内存、
+        // 冷啟動無記錄）不受影響；live 已有筆跡時不動（防重複接回）。
+        let firstRestored = false;
+        const firstRecord = sourceDataStore[newSourceId];
+        if (firstRecord && Array.isArray(firstRecord.strokeHistory) && firstRecord.strokeHistory.length
+            && state.strokeHistory.length === 0) {
+            state.strokeHistory = main_main_stroke_clone_deep(firstRecord.strokeHistory);
+            const frScale = Number(firstRecord.scale);
+            if (Number.isFinite(frScale) && frScale > 0) state.scale = frScale;
+            if (Number.isFinite(Number(firstRecord.canvasX))) state.canvasX = Number(firstRecord.canvasX);
+            if (Number.isFinite(Number(firstRecord.canvasY))) state.canvasY = Number(firstRecord.canvasY);
+            firstRestored = true;
+        }
         main_update_move_bound();
         main_update_canvas_position();
         main_update_canvas_transform();
         main_update_history_button_status();
         // 纵深防御：若某路径漏绑 sourceId 落入本分支，常驻 GPU 表面可能与当前历史不一致
-        // —— WGPU 下重渲染对齐（空历史 + 无表面 → render_all([]) 隐藏 no-op）；
-        // Canvas2D 路径逐字零变化（不进本分支）。
-        if (main_wgpu_bypasses_tiles()) {
+        // —— WGPU 下重渲染对齐（空历史 + 无表面 → render_all([]) 隐藏 no-op）。
+        // 接回記錄筆跡後必須無條件全量重繪：camera.close 無圖分支已 deleteDrawCanvas
+        // 銷毀瓦片，Canvas2D 不重繪 = 筆跡接回了但不顯示（用戶視角「批注丟失」）。
+        if (firstRestored || main_wgpu_bypasses_tiles()) {
             await main_render_all_strokes();
         }
         return;
@@ -4113,6 +4157,10 @@ function main_save_photo() {
                 state.currentImage = null;
                 main_delete_image_layer();
                 main_delete_draw_canvas();
+                // 補全量重繪：open() → updateSource('cam') 已把 cam 記錄筆跡載入 live
+                // 並渲染，但本流程在其後 delete_draw_canvas 銷毀了瓦片（Canvas2D），
+                // 不補繪 = 返回攝像頭後既有批注不顯示（用戶視角「打開攝像頭批注丟失」）。
+                await main_render_all_strokes();
                 main_update_sidebar_selection();
                 main_update_photo_button_state();
             } catch (error) {
@@ -4780,9 +4828,13 @@ function main_show_error_dialog(title, message, retryCallback = null) {
 async function main_update_camera_state(open, options = {}) {
     if (open) {
         await cameraManager.open();
+        // 開啟後鏡像對齊 live（open → updateSource('cam') 已把記錄載入 live）
+        main_sync_camera_stroke_mirror();
     } else {
         await cameraManager.close();
     }
+    // 分屏窗格摄像头模式跟随流状态（流关闭→窗格退回空窗格；镜像变化→刷新 transform）
+    main_compare_sync_camera_panes();
 }
 
 async function main_init_camera() { await cameraManager.toggle(); }

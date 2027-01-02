@@ -455,6 +455,9 @@ async function main_init_all() {
         const t_history = performance.now();
         history_init_manager({
             on_state_change: () => {
+                // 摄像头批注镜像即时同步（v2）：每条历史命令完成后调用，
+                // 非摄像头源 no-op——分屏播种/重开恢复不再依赖切源保存时机
+                window.main_sync_camera_stroke_mirror?.();
                 history_update_button_status();
             }
         });
